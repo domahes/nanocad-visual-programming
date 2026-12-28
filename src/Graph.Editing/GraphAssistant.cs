@@ -5,9 +5,34 @@ using System.Linq;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Graph.Core;
 
 namespace Graph.Editing;
+
+public interface IGraphModelAdapter
+{
+    string Name { get; }
+    string GenerateGraphJson(string description, IReadOnlyList<NodeDescriptor> catalog, CancellationToken ct = default);
+}
+
+public sealed class DelegateGraphModelAdapter : IGraphModelAdapter
+{
+    private readonly Func<string, IReadOnlyList<NodeDescriptor>, CancellationToken, string> _handler;
+    public string Name { get; }
+
+    public DelegateGraphModelAdapter(
+        string name,
+        Func<string, IReadOnlyList<NodeDescriptor>, CancellationToken, string> handler)
+    {
+        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Adapter name is required.", nameof(name));
+        Name = name;
+        _handler = handler ?? throw new ArgumentNullException(nameof(handler));
+    }
+
+    public string GenerateGraphJson(string description, IReadOnlyList<NodeDescriptor> catalog, CancellationToken ct = default) =>
+        _handler(description, catalog, ct);
+}
 
 public sealed record GeneratedGraphProposal(
     string Description,
@@ -17,7 +42,7 @@ public sealed record GeneratedGraphProposal(
     BoundsDto? Bounds,
     string Summary);
 
-/// <summary>Offline template generator. No network access or language model.</summary>
+/// <summary>Offline template generator with optional pluggable model adapter.</summary>
 public static class GraphAssistant
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -26,10 +51,25 @@ public static class GraphAssistant
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    public static GeneratedGraphProposal GenerateFromDescription(string description)
+    public static GeneratedGraphProposal GenerateFromDescription(string description) =>
+        GenerateFromDescription(description, null, CancellationToken.None);
+
+    public static GeneratedGraphProposal GenerateFromDescription(
+        string description,
+        IGraphModelAdapter? modelAdapter,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(description))
             throw new GraphException("Укажите текстовое описание требуемой модели.", "invalid_arguments");
+
+        if (modelAdapter != null)
+        {
+            ct.ThrowIfCancellationRequested();
+            string modelJson = modelAdapter.GenerateGraphJson(description, NodeCatalog.All, ct);
+            if (string.IsNullOrWhiteSpace(modelJson))
+                throw new GraphException($"Адаптер «{modelAdapter.Name}» вернул пустой ответ.", "invalid_model_output");
+            return BuildProposal(description, $"model:{modelAdapter.Name}", modelJson, $"{modelAdapter.Name}: {description.Trim()}");
+        }
 
         string lower = description.ToLowerInvariant();
         double? trussSpan = ExtractDimension(lower,
@@ -93,6 +133,11 @@ public static class GraphAssistant
             "Не найден шаблон. Укажите ферму, сетку колонн или радиальный массив либо предложите JSON.",
             "unsupported_template");
 
+        return BuildProposal(description, template, json, summary);
+    }
+
+    private static GeneratedGraphProposal BuildProposal(string description, string template, string json, string summary)
+    {
         var result = GraphEngine.Evaluate(json);
         var eval = new EvaluationReport(
             true,

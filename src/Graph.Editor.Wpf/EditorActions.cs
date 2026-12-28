@@ -21,10 +21,65 @@ internal sealed partial class EditorView
 
     private void LoadDocument(Workspace next)
     {
+        StopSessionServer();
+        workspace.ExternalProposalReceived -= OnExternalProposal;
+        workspace.ExternalStateChanged -= OnExternalStateChanged;
         workspace = next;
+        workspace.ExternalProposalReceived += OnExternalProposal;
+        workspace.ExternalStateChanged += OnExternalStateChanged;
         Select(Document.Nodes.FirstOrDefault(n => n.Type == "Number" && n.Value != 0)?.Id
             ?? Document.Nodes.FirstOrDefault()?.Id);
         canvas.Fit();
+    }
+
+    private void OnExternalProposal()
+    {
+        Refresh();
+        canvas.Fit();
+    }
+
+    private void OnExternalStateChanged() => Refresh();
+
+    private void ToggleSession()
+    {
+        if (workspace.SessionAccessGranted)
+        {
+            StopSessionServer();
+            Message("Доступ MCP к графу отозван", false);
+        }
+        else
+        {
+            string pipeName = Environment.GetEnvironmentVariable("NVP_SESSION_PIPE")
+                ?? GraphSessionConstants.DefaultPipeName;
+            workspace.GrantSessionAccess();
+            sessionServer = new GraphSessionServer(workspace, pipeName, (action, _) =>
+            {
+                var tcs = new System.Threading.Tasks.TaskCompletionSource<object?>(
+                    System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try { tcs.SetResult(action()); }
+                    catch (Exception ex) { tcs.SetException(ex); }
+                }));
+                return tcs.Task;
+            });
+            sessionServer.Start();
+            Message($"Общая сессия MCP открыта · канал {pipeName}", false);
+        }
+        Refresh();
+    }
+
+    internal void StopSessionServer()
+    {
+        workspace.RevokeSessionAccess();
+        sessionServer?.Dispose();
+        sessionServer = null;
+        if (sessionButton != null)
+        {
+            sessionButton.Opacity = 0.65;
+            sessionButton.ToolTip = "Общая сессия MCP: доступ закрыт";
+            System.Windows.Automation.AutomationProperties.SetName(sessionButton, (string)sessionButton.ToolTip);
+        }
     }
 
     private void Refresh(GraphPreview? preview = null)
@@ -45,6 +100,12 @@ internal sealed partial class EditorView
             ? "Автопересчёт: включён"
             : "Автопересчёт: вручную";
         System.Windows.Automation.AutomationProperties.SetName(autoButton, (string)autoButton.ToolTip);
+        bool shared = workspace.SessionAccessGranted && sessionServer?.IsRunning == true;
+        sessionButton.Opacity = shared ? 1.0 : 0.6;
+        sessionButton.ToolTip = shared
+            ? "Общая сессия MCP: открыт для текущего графа"
+            : "Общая сессия MCP: доступ закрыт";
+        System.Windows.Automation.AutomationProperties.SetName(sessionButton, (string)sessionButton.ToolTip);
         stopButton.IsEnabled = isRunning;
         runButton.IsEnabled = !isRunning;
         var shown = activePreview?.Nodes ?? Document.Nodes;
@@ -625,14 +686,16 @@ internal sealed partial class EditorView
     public bool MayClose()
     {
         if (!CommitNumber() || !CommitRename()) return false;
-        if (!workspace.Dirty) return true;
-        return MessageBox.Show(Host, "Сохранить изменения графа?", "Graph Editor",
+        if (!workspace.Dirty) { StopSessionServer(); return true; }
+        bool close = MessageBox.Show(Host, "Сохранить изменения графа?", "Graph Editor",
             MessageBoxButton.YesNoCancel, MessageBoxImage.Question) switch
         {
             MessageBoxResult.Yes => Save(false),
             MessageBoxResult.No => true,
             _ => false
         };
+        if (close) StopSessionServer();
+        return close;
     }
 
     private void New()

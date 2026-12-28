@@ -28,6 +28,7 @@ public sealed class McpServer
     };
 
     private readonly GraphApplication _app;
+    private readonly GraphSessionClient? _sessionClient;
     private readonly TextReader _input;
     private readonly TextWriter _output;
     private readonly int _testDelayMs;
@@ -36,9 +37,15 @@ public sealed class McpServer
     private readonly ConcurrentDictionary<int, Task> _activeTasks = new();
     private int _nextTaskId;
 
-    public McpServer(GraphApplication app, TextReader input, TextWriter output, int testDelayMs = 0)
+    public McpServer(
+        GraphApplication app,
+        TextReader input,
+        TextWriter output,
+        int testDelayMs = 0,
+        GraphSessionClient? sessionClient = null)
     {
         _app = app;
+        _sessionClient = sessionClient;
         _input = input;
         _output = output;
         _testDelayMs = testDelayMs;
@@ -158,7 +165,7 @@ public sealed class McpServer
                 resources = new { subscribe = false, listChanged = false },
                 prompts = new { listChanged = false }
             },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "0.4.2" }
+            serverInfo = new { name = "nanocad-graph-mcp", version = "0.5.0" }
         };
     }
 
@@ -322,7 +329,7 @@ public sealed class McpServer
                 {
                     node = _app.DescribeNode(RequireString(args, "type"))
                 },
-                "graph_get" => _app.GetGraph(RequireString(args, "path")),
+                "graph_get" => HandleGraphGet(args, cancellationToken),
                 "graph_validate" => _app.ValidateGraph(TryGetString(args, "path"), TryGetString(args, "json")),
                 "graph_evaluate" => _app.EvaluateGraph(
                     TryGetString(args, "path"),
@@ -335,18 +342,13 @@ public sealed class McpServer
                     TryGetBool(args, "includeSvg"),
                     cancellationToken,
                     onProgress),
-                "graph_propose_changes" => _app.ProposeChanges(
-                    RequireGuid(args, "documentId"),
-                    RequireLong(args, "baseRevision"),
-                    ParseCommands(args),
-                    cancellationToken,
-                    TryGetString(args, "description")),
+                "graph_propose_changes" => HandleProposeChanges(args, cancellationToken),
                 "graph_compare" => _app.CompareGraphs(
                     TryGetString(args, "beforePath"),
                     TryGetString(args, "beforeJson"),
                     TryGetString(args, "afterPath"),
                     TryGetString(args, "afterJson")),
-                "graph_reject_proposal" => _app.RejectProposal(RequireGuid(args, "proposalId")),
+                "graph_reject_proposal" => HandleRejectProposal(args, cancellationToken),
                 "graph_generate_proposal" => _app.GenerateProposal(RequireString(args, "description")),
                 _ => throw new ArgumentException($"Unknown tool: {name}")
             };
@@ -366,6 +368,10 @@ public sealed class McpServer
         catch (ArgumentException)
         {
             throw;
+        }
+        catch (GraphSessionException ex)
+        {
+            return ToolErrorResponse(id, ex.Code, ex.Message, null, null);
         }
         catch (GraphException ex)
         {
@@ -414,15 +420,14 @@ public sealed class McpServer
                     additionalProperties = false
                 }),
             Tool("graph_get",
-                "Прочитать граф JSON v1 из разрешённого каталога и получить его структуру и диагностики.",
+                "Прочитать граф JSON v1 из разрешённого каталога или из открытой общей сессии WPF (path=\"session\" или без path при --session-pipe).",
                 new
                 {
                     type = "object",
                     properties = new
                     {
-                        path = new { type = "string", description = "Путь к файлу .json внутри разрешённого каталога" }
+                        path = new { type = "string", description = "Путь к файлу .json внутри разрешённого каталога либо \"session\"" }
                     },
-                    required = new[] { "path" },
                     additionalProperties = false
                 }),
             Tool("graph_validate",
@@ -495,6 +500,45 @@ public sealed class McpServer
                 })
         }
     };
+
+    private object HandleGraphGet(JsonObject? args, CancellationToken ct)
+    {
+        string? path = TryGetString(args, "path");
+        if (_sessionClient != null && (string.IsNullOrWhiteSpace(path) || string.Equals(path, "session", StringComparison.OrdinalIgnoreCase)))
+            return _sessionClient.GetGraphAsync(ct).GetAwaiter().GetResult();
+        return _app.GetGraph(RequireString(args, "path"));
+    }
+
+    private object HandleProposeChanges(JsonObject? args, CancellationToken ct)
+    {
+        Guid docId = RequireGuid(args, "documentId");
+        long baseRev = RequireLong(args, "baseRevision");
+        var commands = ParseCommands(args);
+        string? description = TryGetString(args, "description");
+        if (_sessionClient != null)
+        {
+            var ping = _sessionClient.PingAsync(ct).GetAwaiter().GetResult();
+            if (!ping.AccessGranted)
+                throw new GraphSessionException(GraphSessionErrorCodes.AccessRevoked, "Доступ к общей сессии WPF закрыт пользователем.");
+            if (ping.DocumentId == docId)
+                return _sessionClient.ProposeChangesAsync(docId, baseRev, commands, description, ct).GetAwaiter().GetResult();
+        }
+        return _app.ProposeChanges(docId, baseRev, commands, ct, description);
+    }
+
+    private object HandleRejectProposal(JsonObject? args, CancellationToken ct)
+    {
+        Guid proposalId = RequireGuid(args, "proposalId");
+        if (_sessionClient != null)
+        {
+            try { return _sessionClient.RejectProposalAsync(proposalId, ct).GetAwaiter().GetResult(); }
+            catch (GraphSessionException ex) when (ex.Code == GraphSessionErrorCodes.MissingProposal)
+            {
+                // Fall back to local MCP proposals when id belongs to this process.
+            }
+        }
+        return _app.RejectProposal(proposalId);
+    }
 
     private static string ToolErrorResponse(JsonNode? id, string code, string message, string? nodeId, string? port)
     {

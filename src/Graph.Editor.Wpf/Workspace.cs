@@ -11,7 +11,7 @@ using Graph.Editing;
 namespace Graph.Editor.Wpf;
 
 // View positions belong to the editor. Moving a node never invalidates a graph revision.
-internal sealed class Workspace
+internal sealed class Workspace : IGraphSessionHost
 {
     public const double Width = 212, Height = 122, Column = 292, Row = 184;
     private sealed record Frame(Dictionary<string, Point> Positions, int Serial);
@@ -22,6 +22,11 @@ internal sealed class Workspace
     private Frame frame;
     private int serial, saved;
     public GraphDocument Graph { get; }
+    public IGraphModelAdapter? ModelAdapter { get; set; }
+    public bool SessionAccessGranted { get; private set; }
+    bool IGraphSessionHost.AccessGranted => SessionAccessGranted;
+    public event Action? ExternalProposalReceived;
+    public event Action? ExternalStateChanged;
     public IReadOnlyDictionary<string, Point> Positions => frame.Positions;
     public bool CanUndo => past.Count != 0;
     public bool CanRedo => future.Count != 0;
@@ -79,10 +84,103 @@ internal sealed class Workspace
         return proposal;
     }
 
-    public PendingWorkspaceProposal ProposeFromDescription(string description)
+    public PendingWorkspaceProposal ProposeFromDescription(string description, IGraphModelAdapter? modelAdapter = null)
     {
-        var generated = GraphAssistant.GenerateFromDescription(description);
+        var generated = GraphAssistant.GenerateFromDescription(description, modelAdapter ?? ModelAdapter);
         return ProposeReplacement(generated.GraphJson, generated.Summary);
+    }
+
+    public void GrantSessionAccess() => SessionAccessGranted = true;
+    public void RevokeSessionAccess() => SessionAccessGranted = false;
+
+    public GraphSessionPingInfo Ping() => new(
+        GraphSessionConstants.ProtocolVersion,
+        SessionAccessGranted,
+        SessionAccessGranted ? Graph.Id : null,
+        SessionAccessGranted ? Graph.Revision : null,
+        SessionAccessGranted ? Title : null,
+        SessionAccessGranted && PendingProposal != null && !IsProposalStale);
+
+    public GraphSnapshot GetSharedGraph()
+    {
+        EnsureSessionAccess();
+        return new GraphSnapshot(Graph.Id, Source, Graph.Revision, Graph.Nodes, Graph.Outputs, Graph.Diagnostics);
+    }
+
+    public ProposalReport SubmitProposal(Guid documentId, long baseRevision, IReadOnlyList<GraphCommand> commands, string? description)
+    {
+        EnsureSessionAccess();
+        if (documentId != Graph.Id)
+            throw new GraphSessionException(GraphSessionErrorCodes.DocumentMismatch,
+                $"Открыт другой документ ({Graph.Id}); ожидался {documentId}.");
+        if (baseRevision != Graph.Revision)
+            throw new GraphSessionException(GraphSessionErrorCodes.StaleRevision,
+                $"Предложение устарело: базовая ревизия {baseRevision}, текущая {Graph.Revision}.");
+        if (PendingProposal != null && !IsProposalStale)
+            throw new GraphSessionException(GraphSessionErrorCodes.CompetingProposal,
+                "В редакторе уже есть активное предложение на проверке.");
+        var proposal = Propose(new GraphChangeSet(documentId, baseRevision, commands),
+            string.IsNullOrWhiteSpace(description) ? "Предложение агента MCP" : description);
+        ExternalProposalReceived?.Invoke();
+        return ToProposalReport(proposal, "pending");
+    }
+
+    public ProposalReport CompareProposal(Guid proposalId)
+    {
+        EnsureSessionAccess();
+        if (PendingProposal is not { } proposal || proposal.ProposalId != proposalId)
+            throw new GraphSessionException(GraphSessionErrorCodes.MissingProposal,
+                $"Предложение {proposalId} не найдено.");
+        return ToProposalReport(proposal, IsProposalStale ? "stale" : "pending");
+    }
+
+    public ProposalReport RejectProposal(Guid proposalId)
+    {
+        EnsureSessionAccess();
+        if (PendingProposal is not { } proposal || proposal.ProposalId != proposalId)
+            throw new GraphSessionException(GraphSessionErrorCodes.MissingProposal,
+                $"Предложение {proposalId} не найдено.");
+        PendingProposal = null;
+        ExternalStateChanged?.Invoke();
+        return ToProposalReport(proposal, "rejected");
+    }
+
+    private void EnsureSessionAccess()
+    {
+        if (!SessionAccessGranted)
+            throw new GraphSessionException(GraphSessionErrorCodes.AccessRevoked,
+                "Доступ к общей сессии WPF закрыт пользователем.");
+    }
+
+    private ProposalReport ToProposalReport(PendingWorkspaceProposal proposal, string status)
+    {
+        var bounds = proposal.Geometry.BoundsAfter;
+        string? graphJson = null;
+        if (proposal.Preview.Error == null)
+        {
+            var nodes = proposal.Preview.Nodes.Select(n => n.Type switch
+            {
+                "Number" => (object)new { id = n.Id, type = n.Type, value = n.Value },
+                "Boolean" => new { id = n.Id, type = n.Type, value = n.BoolValue },
+                "String" => new { id = n.Id, type = n.Type, value = n.StringValue },
+                _ => new { id = n.Id, type = n.Type, inputs = n.Inputs }
+            }).ToArray();
+            graphJson = JsonSerializer.Serialize(
+                new { version = 1, nodes, outputs = proposal.Preview.Outputs },
+                new JsonSerializerOptions { WriteIndented = true });
+        }
+        return new ProposalReport(
+            proposal.ProposalId,
+            Graph.Id,
+            proposal.BaseRevision,
+            proposal.Preview.Error == null,
+            proposal.Diff,
+            bounds,
+            proposal.Preview.Diagnostics,
+            proposal.Geometry,
+            status,
+            proposal.Description,
+            graphJson);
     }
 
     public PendingWorkspaceProposal ProposeFile(string path)

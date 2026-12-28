@@ -29,7 +29,8 @@ internal sealed partial class EditorView : DockPanel
     private readonly TextBlock nodeCount = Label("", 12, Muted);
     private readonly Border statusLight = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4) };
     private Button undo = null!, redo = null!, export = null!;
-    private Button runButton = null!, autoButton = null!, stopButton = null!, aiButton = null!;
+    private Button runButton = null!, autoButton = null!, stopButton = null!, aiButton = null!, sessionButton = null!;
+    private GraphSessionServer? sessionServer;
     private Border assistantBar = null!, proposalCard = null!;
     private TextBox aiPrompt = null!;
     private TextBlock proposalSummary = null!, aiPlaceholder = null!;
@@ -99,7 +100,9 @@ internal sealed partial class EditorView : DockPanel
         DockItem(bar, stopButton, Dock.Left);
         DockItem(bar, Rule(true), Dock.Left);
         aiButton = Tool("spark", "AI-ассистент · локальные шаблоны и проверка JSON", ToggleAssistant, "AI", Purple);
+        sessionButton = Tool("auto", "Общая сессия MCP: доступ закрыт", ToggleSession, "MCP", Muted);
         DockItem(bar, aiButton, Dock.Left);
+        DockItem(bar, sessionButton, Dock.Left);
         export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
             "Экспорт JSON", Gold, Ink("413627"));
         export.Padding = new Thickness(14, 9, 14, 9);
