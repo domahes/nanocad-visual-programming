@@ -166,27 +166,36 @@ internal static class Program
                 builtLines[0].End == new Point2(80, 50) &&
                 builtLines[2].End == new Point2(160, 0));
 
-            // v0.3: Manual/Auto mode, Run button, and Watch inspector
+            // v0.3: Manual/Auto mode, Run button, and Watch inspector (+ v0.4.3 BUG-001 live Watch)
             var runWs = Workspace.Open(Example);
             var runView = new EditorView(runWs);
             Layout(runView, 1440, 865);
             var runExport = Button(runView, "Экспорт готового");
             Check("Watch отображается в инспекторе",
                 Find<TextBlock>(runView).Any(t => t.Text == "Вычисление (Watch)"));
+            var halfBox = Find<TextBox>(runView).Single(t => t.Text == "60");
+            halfBox.Text = "70";
+            Submit(halfBox);
+            runView.UpdateLayout();
+            Check("Watch обновляется сразу после правки числа (BUG-001)",
+                Find<TextBlock>(runView).Any(t => t.Text == "70") &&
+                !Find<TextBlock>(runView).Any(t => t.Text == "60"));
             Button(runView, "Автопересчёт: включён").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             Check("Переключение в ручной режим", runWs.Graph.Mode == ExecutionMode.Manual);
-            var halfBox = Find<TextBox>(runView).Single(t => t.Text == "60");
+            halfBox = Find<TextBox>(runView).Single(t => t.Text == "70");
             halfBox.Text = "75";
             Submit(halfBox);
             runView.UpdateLayout();
-            Check("В ручном режиме граф помечается устаревшим",
+            Check("В ручном режиме граф и Watch помечаются устаревшими",
                 runWs.Graph.IsEvaluationStale && !runExport.IsEnabled &&
-                Find<TextBlock>(runView).Any(t => t.Text.Contains("нажмите «Запуск»")));
+                Find<TextBlock>(runView).Any(t => t.Text.Contains("нажмите «Запуск»")) &&
+                Find<TextBlock>(runView).Any(t => t.Text == "Ожидает запуска (F5)"));
             Button(runView, "Выполнить граф").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             runView.UpdateLayout();
-            Check("Кнопка «Запуск» пересчитывает граф и включает экспорт",
+            Check("Кнопка «Запуск» пересчитывает граф, обновляет Watch и включает экспорт",
                 !runWs.Graph.IsEvaluationStale && runExport.IsEnabled &&
-                runWs.Graph.Result!.Lines[2].End.X == 150);
+                runWs.Graph.Result!.Lines[2].End.X == 150 &&
+                Find<TextBlock>(runView).Any(t => t.Text == "75"));
 
             // v0.4: open and render extended benchmark graphs in WPF editor
             var trussN = Workspace.Open("examples/parametric-truss.json");
@@ -274,6 +283,32 @@ internal static class Program
             Layout(invalidView, 1440, 865);
             Check("Ошибочное предложение не принимается", !Button(invalidView, "Принять предложение").IsEnabled &&
                 local.PendingProposal!.Preview.Error?.Code == "zero_length" && local.Graph.Result!.Circles.Count == 12);
+
+            // v0.4.3: BUG-002 card width, BUG-003 refit on Undo of accepted proposal, BUG-005 distinct badge
+            Check("Ширина карточек увеличена для полных подписей портов (BUG-002)",
+                Workspace.Width >= 200 &&
+                mixed.Graph.Nodes.All(a => mixed.Graph.Nodes.All(b => a.Id == b.Id ||
+                    !new Rect(mixed.Positions[a.Id], new Size(Workspace.Width, GraphCanvas.CardHeight(a.Type)))
+                        .IntersectsWith(new Rect(mixed.Positions[b.Id], new Size(Workspace.Width, GraphCanvas.CardHeight(b.Type)))))));
+            var bugWs = Workspace.Open("examples/column-grid.json");
+            var bugView = new EditorView(bugWs);
+            Layout(bugView, 1440, 865);
+            Button(bugView, "AI-ассистент").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            bugWs.ProposeFile("examples/mixed-geometry.json");
+            Layout(bugView, 1440, 865);
+            var bugCanvas = Find<GraphCanvas>(bugView).Single();
+            var refreshMethod = typeof(EditorView).GetMethod("Refresh",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            refreshMethod!.Invoke(bugView, new object?[] { null });
+            bugView.UpdateLayout();
+            Check("Бейдж разделяет исходный граф и предложение (BUG-005)",
+                Find<TextBlock>(bugView).Any(t => t.Text.Contains("Исходно:") && t.Text.Contains("Предложение:")));
+            Button(bugView, "Принять предложение").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Layout(bugView, 1440, 865);
+            Undo(bugView);
+            Layout(bugView, 1440, 865);
+            Check("Undo принятого предложения вписывает граф без обрезания сверху (BUG-003)",
+                bugWs.Graph.Nodes.All(n => bugCanvas.ScreenRect(n.Id) is { Top: >= 0 }));
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

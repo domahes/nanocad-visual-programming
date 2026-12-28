@@ -9,7 +9,7 @@ namespace Graph.NanoCad;
 
 public sealed class Commands
 {
-    [CommandMethod("NVPPREVIEW")]
+    [CommandMethod("NVPPREVIEW", CommandFlags.Session | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
     public void Preview() => Run(draw: false);
 
     [CommandMethod("NVPDRAW")]

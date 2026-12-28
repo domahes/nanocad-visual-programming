@@ -48,8 +48,21 @@ internal sealed partial class EditorView
         stopButton.IsEnabled = isRunning;
         runButton.IsEnabled = !isRunning;
         var shown = activePreview?.Nodes ?? Document.Nodes;
-        nodeCount.Text = $"Узлы  {shown.Count}     Связи  {shown.Sum(n => n.Inputs.Count)}";
+        bool previewingProposal = workspace.PendingProposal != null && !workspace.IsProposalStale
+            && activePreview == workspace.PendingProposal.Preview;
+        if (previewingProposal)
+        {
+            nodeCount.Text = $"Исходно: {Document.Nodes.Count} / {Document.Nodes.Sum(n => n.Inputs.Count)}   ·   " +
+                $"Предложение: Узлы  {shown.Count}   Связи  {shown.Sum(n => n.Inputs.Count)}";
+            nodeCount.Foreground = Purple;
+        }
+        else
+        {
+            nodeCount.Text = $"Узлы  {shown.Count}     Связи  {shown.Sum(n => n.Inputs.Count)}";
+            nodeCount.Foreground = Muted;
+        }
         summary.Text = $"{FormatGeometrySummary(result)}      •      Ревизия  {Document.Revision}";
+        UpdateWatch(activePreview);
         UpdateProposalUi();
         if (workspace.PendingProposal != null)
         {
@@ -277,6 +290,7 @@ internal sealed partial class EditorView
         var header = Row(Icon(node.Type, Accent(node.Type), 20), title);
         properties.Children.Add(header);
         var type = Label($"{desc.DisplayName}  /  {desc.Type}  ·  {desc.Category}", 12, Muted);
+        type.TextWrapping = TextWrapping.Wrap;
         type.Margin = new Thickness(30, 2, 0, 4);
         properties.Children.Add(type);
         var description = Label(desc.Description, 11.5, Muted);
@@ -324,8 +338,8 @@ internal sealed partial class EditorView
             Subheading("Входы");
             foreach (var port in desc.Inputs)
             {
-                var name = Label(port.DisplayName, 13, Muted);
-                name.Width = 46;
+                var name = Label(port.DisplayName, 12, Muted);
+                name.Width = 84;
                 name.FontFamily = Mono;
                 var row = new DockPanel
                 {
@@ -365,30 +379,37 @@ internal sealed partial class EditorView
                 }
             if (count == 0) properties.Children.Add(Label("Нет исходящих связей", 12, Muted));
         }
-        WatchSection(node.Id);
+        properties.Children.Add(watchPanel);
+        UpdateWatch(null);
     }
 
-    private void WatchSection(string nodeId)
+    private void UpdateWatch(GraphPreview? activePreview)
     {
-        Subheading("Вычисление (Watch)");
-        if (Document.Watch.TryGetValue(nodeId, out var eval))
+        watchPanel.Children.Clear();
+        if (Current is not { } node) return;
+        var header = Label("Вычисление (Watch)", 13, Muted, true);
+        header.Margin = new Thickness(0, 8, 0, 6);
+        watchPanel.Children.Add(header);
+        if (activePreview == null && Document.IsEvaluationStale)
+        {
+            watchPanel.Children.Add(Label("Ожидает запуска (F5)", 12, Gold));
+            return;
+        }
+        var watch = activePreview?.Watch ?? Document.Watch;
+        if (watch.TryGetValue(node.Id, out var eval))
         {
             var valueLabel = Label(eval.Label, 13, Gold, true);
             valueLabel.FontFamily = Mono;
             valueLabel.TextWrapping = TextWrapping.Wrap;
-            properties.Children.Add(valueLabel);
+            watchPanel.Children.Add(valueLabel);
             string cacheTag = eval.FromCache ? " (кэш)" : "";
             var meta = Label($"{eval.ValueType}  ·  {eval.DurationMs:0.###} мс{cacheTag}", 11.5, Muted);
             meta.Margin = new Thickness(0, 2, 0, 4);
-            properties.Children.Add(meta);
-        }
-        else if (Document.IsEvaluationStale)
-        {
-            properties.Children.Add(Label("Ожидает запуска (F5)", 12, Gold));
+            watchPanel.Children.Add(meta);
         }
         else
         {
-            properties.Children.Add(Label("Нет значения", 12, Muted));
+            watchPanel.Children.Add(Label("Нет значения", 12, Muted));
         }
     }
 
@@ -397,7 +418,7 @@ internal sealed partial class EditorView
         var target = Document.Nodes.First(n => n.Id == id);
         var name = Label(text);
         name.Margin = new Thickness(7, 0, 0, 0);
-        name.MaxWidth = 136;
+        name.MaxWidth = 104;
         var button = Action(Row(Icon(target.Type, Accent(target.Type), 14), name),
             "Перейти к " + id, () => Select(id, true));
         button.HorizontalContentAlignment = HorizontalAlignment.Left;
@@ -566,9 +587,11 @@ internal sealed partial class EditorView
             RejectPendingProposal();
             return;
         }
+        var beforeIds = Document.Nodes.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
         if (forward) workspace.Redo();
         else workspace.Undo();
         Select(Current?.Id);
+        if (!beforeIds.SetEquals(Document.Nodes.Select(n => n.Id))) canvas.Fit();
     }
 
     private void Shortcut(object sender, KeyEventArgs e)

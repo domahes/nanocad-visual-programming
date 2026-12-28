@@ -18,6 +18,7 @@ internal sealed partial class EditorView : DockPanel
     private readonly GraphCanvas canvas = new();
     private readonly Projection projection = new();
     private readonly StackPanel properties = new();
+    private readonly StackPanel watchPanel = new();
     private readonly StackPanel reviewDetails = new() { Visibility = Visibility.Collapsed };
     private UIElement library = null!;
     private Button arrange = null!;
@@ -140,7 +141,7 @@ internal sealed partial class EditorView : DockPanel
             help.Children.Add(hint);
         }
         DockItem(pane, help, Dock.Bottom);
-        var list = new StackPanel { Margin = new Thickness(12, 18, 12, 0) };
+        var list = new StackPanel { Margin = new Thickness(12, 18, 12, 12) };
         list.Children.Add(Heading("Библиотека"));
         var search = Input();
         var placeholder = Label("Поиск узлов", 12, Muted);
@@ -310,7 +311,8 @@ internal sealed partial class EditorView : DockPanel
 
     private static ScrollViewer Scroll(UIElement child) => new()
     {
-        Content = child, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        Content = child, ClipToBounds = true,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     };
 

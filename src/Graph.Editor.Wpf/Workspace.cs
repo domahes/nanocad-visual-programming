@@ -13,7 +13,7 @@ namespace Graph.Editor.Wpf;
 // View positions belong to the editor. Moving a node never invalidates a graph revision.
 internal sealed class Workspace
 {
-    public const double Width = 166, Height = 122, Column = 246, Row = 184;
+    public const double Width = 212, Height = 122, Column = 292, Row = 184;
     private sealed record Frame(Dictionary<string, Point> Positions, int Serial);
     private sealed record Step(Frame Before, Frame After, bool EditsGraph);
 

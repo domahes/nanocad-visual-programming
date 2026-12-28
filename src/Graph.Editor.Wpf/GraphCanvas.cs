@@ -163,6 +163,13 @@ internal sealed class GraphCanvas : Surface
         UpdateView();
     }
 
+    internal Rect? ScreenRect(string id)
+    {
+        if (!nodes.Any(n => n.Id == id)) return null;
+        var p = At(id);
+        return new Rect(p.X * Zoom + offset.X, p.Y * Zoom + offset.Y, W * Zoom, HeightOf(id) * Zoom);
+    }
+
     private void UpdateView()
     {
         InvalidateVisual();
@@ -364,8 +371,8 @@ internal sealed class GraphCanvas : Surface
         dc.PushTransform(new TranslateTransform(11, 11));
         dc.DrawGeometry(null, new Pen(color, 1.9), Symbols[node.Type]);
         dc.Pop();
-        Caption(dc, node.Id, 37, 20, 14, Text, 72, true);
-        Caption(dc, node.Type, 106, 21, 11, color, 50, align: TextAlignment.Right);
+        Caption(dc, node.Id, 37, 20, 14, Text, 82, true);
+        Caption(dc, node.Type, 118, 21, 11, color, 84, align: TextAlignment.Right);
         dc.DrawLine(new Pen(Line, 1), new Point(1, 41), new Point(W - 1, 41));
 
         if (node.Type == "Number")
@@ -391,13 +398,13 @@ internal sealed class GraphCanvas : Surface
             bool filled = node.Inputs.TryGetValue(port, out string? input);
             Brush outline = diagnostics.Any(d => d.NodeId == node.Id && d.Port == port) ? Red : typed;
             dc.DrawEllipse(filled ? outline : Body, new Pen(outline, 2), new Point(0, y), 4.5, 4.5);
-            Caption(dc, port, 14, y, 13, Muted, 46, mono: true);
+            Caption(dc, port, 14, y, 12.5, Muted, 82, mono: true);
             string value = input == null ? "—" : values.GetValueOrDefault(input, input);
-            Caption(dc, value, 60, y, 12.5, Text, node.Type == "Add" ? 34 : 92, mono: true,
+            Caption(dc, value, 98, y, 12, Text, node.Type == "Add" ? 36 : 102, mono: true,
                 align: node.Type == "Add" ? TextAlignment.Left : TextAlignment.Right);
         }
         if (node.Type == "Add")
-            Caption(dc, values.GetValueOrDefault(node.Id, "—"), 85, SocketY, 15, Purple, 65,
+            Caption(dc, values.GetValueOrDefault(node.Id, "—"), 134, SocketY, 15, Purple, 66,
                 true, true, TextAlignment.Right);
         if (outputs.Contains(node.Id))
             dc.DrawRoundedRectangle(Green, null, new Rect(W - 2, 61, 4, cardH - 86), 2, 2);
