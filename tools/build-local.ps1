@@ -88,8 +88,8 @@ if ($Editor) {
     Build-GraphAssembly 'tests/Graph.Editing.Tests' -ProjectReferences $sharedRefs
 }
 if ($Mcp) {
-    Build-GraphAssembly 'src/Graph.Mcp.Server' 'ConsoleApplication' -ProjectReferences $sharedRefs
-    Build-GraphAssembly 'tests/Graph.Mcp.Server.Tests' 'ConsoleApplication' -ProjectReferences $sharedRefs
+    Build-GraphAssembly 'src/Graph.Mcp.Server' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.CadBridge')
+    Build-GraphAssembly 'tests/Graph.Mcp.Server.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.CadBridge')
 }
 
 if ($Editor -or $SdkZip) {

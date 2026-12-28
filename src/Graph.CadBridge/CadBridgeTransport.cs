@@ -249,6 +249,24 @@ public sealed class CadBridgeServer : IDisposable
                     var p = DeserializeParams<CadDocumentRequestParams>(request.Params);
                     return preview.ClearPreview(p?.ExpectedDocumentId);
                 },
+                CadBridgeConstants.MethodGetBindings when _adapter is ICadSyncAdapter sync => () =>
+                {
+                    var p = DeserializeParams<CadDocumentRequestParams>(request.Params);
+                    return sync.GetBindings(p?.ExpectedDocumentId);
+                },
+                CadBridgeConstants.MethodPlanChanges when _adapter is ICadSyncAdapter sync => () =>
+                {
+                    var p = DeserializeParams<CadPlanRequestParams>(request.Params)
+                        ?? throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest, "Missing plan params.");
+                    return sync.PlanChanges(p.ExpectedDocumentId, p.GraphKey, p.GraphRevision, p.Entities ?? Array.Empty<CadSyncEntity>());
+                },
+                CadBridgeConstants.MethodRequestApply when _adapter is ICadSyncAdapter sync => () =>
+                {
+                    var p = DeserializeParams<CadRequestApplyParams>(request.Params)
+                        ?? throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest, "Missing request_apply params.");
+                    return sync.RequestApply(p.ExpectedDocumentId, p.RequestId, p.GraphKey, p.GraphRevision,
+                        p.Entities ?? Array.Empty<CadSyncEntity>(), p.OverwriteConflicts);
+                },
                 _ => throw new CadBridgeException(CadBridgeErrorCodes.UnknownMethod,
                     $"Unknown method '{request.Method}'.")
             };
@@ -362,6 +380,38 @@ public sealed class CadBridgeClient
         await InvokeAsync<CadPreviewStatus>(
             CadBridgeConstants.MethodPreviewClear,
             new CadDocumentRequestParams(expectedDocumentId),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadBindingStoreState> GetBindingsAsync(
+        string? expectedDocumentId = null,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadBindingStoreState>(
+            CadBridgeConstants.MethodGetBindings,
+            new CadDocumentRequestParams(expectedDocumentId),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadChangePlan> PlanChangesAsync(
+        string graphKey,
+        long graphRevision,
+        IReadOnlyList<CadSyncEntity> entities,
+        string? expectedDocumentId = null,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadChangePlan>(
+            CadBridgeConstants.MethodPlanChanges,
+            new CadPlanRequestParams(expectedDocumentId, graphKey, graphRevision, entities),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadApplyRequestStatus> RequestApplyAsync(
+        string requestId,
+        string graphKey,
+        long graphRevision,
+        IReadOnlyList<CadSyncEntity> entities,
+        string? expectedDocumentId = null,
+        bool overwriteConflicts = false,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadApplyRequestStatus>(
+            CadBridgeConstants.MethodRequestApply,
+            new CadRequestApplyParams(expectedDocumentId, requestId, graphKey, graphRevision, entities, overwriteConflicts),
             ct).ConfigureAwait(false);
 
     public async Task<CadBridgeResponse> SendRawAsync(CadBridgeRequest request, CancellationToken ct = default)

@@ -25,6 +25,7 @@ internal static class Program
             await Test("Чистый отказ при отсутствии/остановке канала (disconnected/timeout)", TestDisconnectHandlingAsync);
             await Test("Передача ошибки host_busy из диспетчера хоста", TestDispatcherHostBusyAsync);
             await Test("Временная геометрия: замена при пересчёте, очистка, смена документа и таймер аренды", TestTransientPreviewLifecycleAsync);
+            await Test("Синхронизация v0.6: 10× без дубликатов, обновление тех же Handle, конфликт, идемпотентность, откат и чанки Xrecord", TestParametricSyncLifecycleAsync);
 
             Console.WriteLine($"Пройдено {_passed} из {_passed}");
             return 0;
@@ -304,6 +305,77 @@ internal static class Program
             Check(adapter.HasActivePreview);
         }
         Check(!adapter.HasActivePreview);
+    }
+
+    private static async Task TestParametricSyncLifecycleAsync()
+    {
+        var adapter = new FakeCadReadAdapter();
+        adapter.AddDocument("sync-doc", "truss.dwg",
+            new[] { new CadLayerInfo("0", false, false, false, 7) },
+            Array.Empty<CadEntitySnapshot>(), makeActive: true, bind: true);
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+        var client = new CadBridgeClient(pipe);
+
+        CadSyncEntity[] Truss(double half, double rise) => new[]
+        {
+            new CadSyncEntity("leftSlope", "Line", "0", Start: new CadPoint2(0, 0), End: new CadPoint2(half, rise)),
+            new CadSyncEntity("rightSlope", "Line", "0", Start: new CadPoint2(half, rise), End: new CadPoint2(half * 2, 0)),
+            new CadSyncEntity("base", "Line", "0", Start: new CadPoint2(0, 0), End: new CadPoint2(half * 2, 0))
+        };
+
+        // 1. Apply 10x -> strictly 3 objects, identical handles, 0 duplicates.
+        var initial = adapter.ApplySyncDirect("req-0", "truss", 0, Truss(60, 35));
+        Check(initial.Created == 3 && initial.ModelEntityCount == 3);
+        string[] handles = initial.Bindings.OrderBy(b => b.OutputId).Select(b => b.Handle).ToArray();
+        for (int i = 1; i <= 9; i++)
+        {
+            var repeat = adapter.ApplySyncDirect($"req-{i}", "truss", 0, Truss(60, 35));
+            Check(repeat.Created == 0 && repeat.Updated == 0 && repeat.Unchanged == 3 && repeat.ModelEntityCount == 3);
+            Check(repeat.Bindings.OrderBy(b => b.OutputId).Select(b => b.Handle).SequenceEqual(handles));
+        }
+
+        // 2. Parametric resize -> updates SAME 3 handles in-place.
+        var planResize = await client.PlanChangesAsync("truss", 1, Truss(80, 50), "sync-doc");
+        Check(planResize.UpdateCount == 3 && planResize.CreateCount == 0 && planResize.DeleteCount == 0 && planResize.ConflictCount == 0);
+        var reqStatus = await client.RequestApplyAsync("req-resize", "truss", 1, Truss(80, 50), "sync-doc");
+        Check(reqStatus.Status == "pending_approval");
+        var resized = adapter.ApprovePendingApply();
+        Check(resized.Updated == 3 && resized.ModelEntityCount == 3);
+        Check(resized.Bindings.OrderBy(b => b.OutputId).Select(b => b.Handle).SequenceEqual(handles));
+
+        // 3. Idempotent requestId -> duplicate_ignored.
+        var dup = await client.RequestApplyAsync("req-resize", "truss", 1, Truss(80, 50), "sync-doc");
+        Check(dup.Status == "duplicate_ignored");
+
+        // 4. Manual edit conflict detection blocks overwrite until explicitly forced.
+        var baseBinding = resized.Bindings.Single(b => b.OutputId == "base");
+        adapter.ReplaceEntity("sync-doc", new CadEntitySnapshot(baseBinding.Handle, "Line", "0", 256, 200, null, false,
+            Start: new CadPoint2(0, 10), End: new CadPoint2(200, 10)));
+        var conflictPlan = await client.PlanChangesAsync("truss", 2, Truss(60, 35), "sync-doc");
+        Check(conflictPlan.ConflictCount >= 1);
+        await ExpectError(() => Task.Run(() => adapter.ApplySyncDirect("req-conflict", "truss", 2, Truss(60, 35), overwriteConflicts: false)),
+            CadBridgeErrorCodes.ManualEditConflict);
+        var forced = adapter.ApplySyncDirect("req-force", "truss", 2, Truss(60, 35), overwriteConflicts: true);
+        Check(forced.Updated == 3 && forced.ModelEntityCount == 3);
+
+        // 5. Mid-transaction rollback leaves model & bindings intact.
+        var beforeRollback = await client.GetBindingsAsync("sync-doc");
+        await ExpectError(() => Task.Run(() => adapter.ApplySyncDirect("req-rb", "rollback", 0, Truss(10, 5), failAfterIndex: 1)),
+            CadBridgeErrorCodes.TransactionFailed);
+        var afterRollback = await client.GetBindingsAsync("sync-doc");
+        Check(afterRollback.Bindings.Count == beforeRollback.Bindings.Count &&
+              afterRollback.AppliedRequestIds.Count == beforeRollback.AppliedRequestIds.Count);
+
+        // 6. Xrecord chunk serialization round-trip + remote cad/apply still forbidden.
+        var chunks = afterRollback.ToChunks(64);
+        Check(chunks.Count > 2);
+        var restored = CadBindingStoreState.FromChunks(chunks);
+        Check(restored.Bindings.Count == afterRollback.Bindings.Count &&
+              restored.AppliedRequestIds.SequenceEqual(afterRollback.AppliedRequestIds));
+        var forbidden = await client.SendRawAsync(new CadBridgeRequest(CadBridgeConstants.ProtocolVersion, "x", "cad/apply"));
+        Check(!forbidden.Ok && forbidden.Error?.Code == CadBridgeErrorCodes.ReadOnlyViolation);
     }
 
     private static async Task ExpectError(Func<Task> action, params string[] expectedCodes)

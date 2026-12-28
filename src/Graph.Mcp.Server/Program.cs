@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using Graph.CadBridge;
 using Graph.Editing;
 
 namespace Graph.Mcp.Server;
@@ -13,6 +14,7 @@ internal static class Program
         var roots = new List<string>();
         int testDelayMs = 0;
         string? sessionPipe = null;
+        string? cadPipe = null;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--root" && i + 1 < args.Length)
@@ -23,12 +25,16 @@ internal static class Program
             {
                 sessionPipe = args[++i];
             }
+            else if (args[i] == "--cad-pipe" && i + 1 < args.Length)
+            {
+                cadPipe = args[++i];
+            }
             else if (args[i] == "--test-delay-ms" && i + 1 < args.Length &&
                      int.TryParse(args[++i], out int delay) && delay is >= 0 and <= 5000)
             {
                 testDelayMs = delay;
             }
-            else if (args[i] is "--root" or "--test-delay-ms" or "--session-pipe")
+            else if (args[i] is "--root" or "--test-delay-ms" or "--session-pipe" or "--cad-pipe")
             {
                 Console.Error.WriteLine($"Option {args[i]} requires a valid argument.");
                 return 2;
@@ -49,7 +55,10 @@ internal static class Program
         var sessionClient = !string.IsNullOrWhiteSpace(sessionPipe)
             ? new GraphSessionClient(sessionPipe)
             : null;
-        var server = new McpServer(new GraphApplication(roots), Console.In, Console.Out, testDelayMs, sessionClient);
+        var cadClient = !string.IsNullOrWhiteSpace(cadPipe)
+            ? new CadBridgeClient(cadPipe)
+            : null;
+        var server = new McpServer(new GraphApplication(roots), Console.In, Console.Out, testDelayMs, sessionClient, cadClient);
         server.Run();
         return 0;
     }

@@ -17,12 +17,21 @@ internal static class Program
             return RunCadInspect(args);
         if (args.Length > 0 && string.Equals(args[0], "cad-preview", StringComparison.OrdinalIgnoreCase))
             return RunCadPreview(args);
+        if (args.Length > 0 && string.Equals(args[0], "cad-bindings", StringComparison.OrdinalIgnoreCase))
+            return RunCadBindings(args);
+        if (args.Length > 0 && string.Equals(args[0], "cad-plan", StringComparison.OrdinalIgnoreCase))
+            return RunCadSyncCommand(args, requestApply: false);
+        if (args.Length > 0 && string.Equals(args[0], "cad-request-apply", StringComparison.OrdinalIgnoreCase))
+            return RunCadSyncCommand(args, requestApply: true);
 
         if (args.Length != 1 && (args.Length != 3 || args[1] != "--svg"))
         {
             Console.Error.WriteLine("Graph.Cli <graph.json> [--svg <preview.svg>]");
             Console.Error.WriteLine("Graph.Cli cad-inspect [--pipe <name>] [--doc <documentId>] [--model] [--json]");
             Console.Error.WriteLine("Graph.Cli cad-preview (<graph.json> | --clear) [--pipe <name>] [--doc <documentId>] [--color <aci>] [--lease-ms <ms>] [--json]");
+            Console.Error.WriteLine("Graph.Cli cad-bindings [--pipe <name>] [--doc <documentId>] [--json]");
+            Console.Error.WriteLine("Graph.Cli cad-plan <graph.json> [--key <name>] [--pipe <name>] [--doc <documentId>] [--json]");
+            Console.Error.WriteLine("Graph.Cli cad-request-apply <graph.json> --request-id <id> [--key <name>] [--overwrite] [--pipe <name>] [--doc <documentId>] [--json]");
             return 2;
         }
         try
@@ -243,5 +252,119 @@ internal static class Program
             Console.Error.WriteLine($"[internal_error] {ex.Message}");
             return 1;
         }
+    }
+
+    private static int RunCadBindings(string[] args)
+    {
+        string pipeName = CadBridgeConstants.DefaultPipeName;
+        string? expectedDoc = null;
+        bool asJson = false;
+        for (int i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--pipe" when i + 1 < args.Length: pipeName = args[++i]; break;
+                case "--doc" when i + 1 < args.Length: expectedDoc = args[++i]; break;
+                case "--json": asJson = true; break;
+                default: Console.Error.WriteLine($"Неизвестный аргумент: {args[i]}"); return 2;
+            }
+        }
+        try
+        {
+            var store = new CadBridgeClient(pipeName).GetBindingsAsync(expectedDoc).GetAwaiter().GetResult();
+            if (asJson)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(store, new JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    WriteIndented = true,
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                }));
+            }
+            else
+            {
+                Console.WriteLine($"Привязок: {store.Bindings.Count}, применено запросов: {store.AppliedRequestIds.Count}, записей аудита: {store.AuditLog.Count}");
+                foreach (var b in store.Bindings)
+                    Console.WriteLine($"  [{b.GraphKey}] {b.OutputId} -> Handle={b.Handle} ({b.EntityType}, hash={b.GeometryHash})");
+            }
+            return 0;
+        }
+        catch (CadBridgeException ex) { Console.Error.WriteLine($"[{ex.Code}] {ex.Message}"); return 1; }
+    }
+
+    private static int RunCadSyncCommand(string[] args, bool requestApply)
+    {
+        string pipeName = CadBridgeConstants.DefaultPipeName;
+        string? expectedDoc = null;
+        string? graphPath = null;
+        string? graphKey = null;
+        string? requestId = null;
+        bool overwrite = false;
+        bool asJson = false;
+
+        for (int i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--pipe" when i + 1 < args.Length: pipeName = args[++i]; break;
+                case "--doc" when i + 1 < args.Length: expectedDoc = args[++i]; break;
+                case "--key" when i + 1 < args.Length: graphKey = args[++i]; break;
+                case "--request-id" when i + 1 < args.Length: requestId = args[++i]; break;
+                case "--overwrite": overwrite = true; break;
+                case "--json": asJson = true; break;
+                default:
+                    if (!args[i].StartsWith("--", StringComparison.Ordinal) && graphPath == null)
+                        graphPath = args[i];
+                    else { Console.Error.WriteLine($"Неизвестный аргумент: {args[i]}"); return 2; }
+                    break;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(graphPath)) { Console.Error.WriteLine("Укажите путь к графу JSON."); return 2; }
+        if (requestApply && string.IsNullOrWhiteSpace(requestId)) { Console.Error.WriteLine("Укажите --request-id <id>."); return 2; }
+
+        try
+        {
+            var graph = GraphEngine.Load(graphPath);
+            string key = string.IsNullOrWhiteSpace(graphKey) ? Path.GetFileNameWithoutExtension(graphPath) : graphKey;
+            var entities = new System.Collections.Generic.List<CadSyncEntity>();
+            foreach (var l in graph.Lines)
+                entities.Add(new CadSyncEntity(l.Id, "Line", "0",
+                    Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y)));
+            foreach (var c in graph.Circles)
+                entities.Add(new CadSyncEntity(c.Id, "Circle", "0",
+                    Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius));
+            foreach (var a in graph.Arcs)
+                entities.Add(new CadSyncEntity(a.Id, "Arc", "0",
+                    Center: new CadPoint2(a.Center.X, a.Center.Y), Radius: a.Radius,
+                    StartAngleDeg: a.StartAngleDeg, EndAngleDeg: a.EndAngleDeg));
+            foreach (var p in graph.Polylines)
+            {
+                var pts = new System.Collections.Generic.List<CadPoint2>(p.Points.Count);
+                foreach (var pt in p.Points) pts.Add(new CadPoint2(pt.X, pt.Y));
+                entities.Add(new CadSyncEntity(p.Id, "Polyline", "0", Points: pts, Closed: p.Closed));
+            }
+
+            var client = new CadBridgeClient(pipeName);
+            var jsonOpts = new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                WriteIndented = true,
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            };
+            if (requestApply)
+            {
+                var status = client.RequestApplyAsync(requestId!, key, 0, entities, expectedDoc, overwrite).GetAwaiter().GetResult();
+                if (asJson) Console.WriteLine(JsonSerializer.Serialize(status, jsonOpts));
+                else Console.WriteLine($"Запрос {status.RequestId} ({status.GraphKey}): status={status.Status}, create={status.Plan?.CreateCount ?? 0}, update={status.Plan?.UpdateCount ?? 0}, delete={status.Plan?.DeleteCount ?? 0}, unchanged={status.Plan?.UnchangedCount ?? 0}, conflicts={status.Plan?.ConflictCount ?? 0}");
+            }
+            else
+            {
+                var plan = client.PlanChangesAsync(key, 0, entities, expectedDoc).GetAwaiter().GetResult();
+                if (asJson) Console.WriteLine(JsonSerializer.Serialize(plan, jsonOpts));
+                else Console.WriteLine($"План «{plan.GraphKey}»: создать {plan.CreateCount}, обновить {plan.UpdateCount}, удалить {plan.DeleteCount}, без изменений {plan.UnchangedCount}, конфликтов {plan.ConflictCount}");
+            }
+            return 0;
+        }
+        catch (CadBridgeException ex) { Console.Error.WriteLine($"[{ex.Code}] {ex.Message}"); return 1; }
     }
 }

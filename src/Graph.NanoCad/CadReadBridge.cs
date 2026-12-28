@@ -15,8 +15,17 @@ using Teigha.DatabaseServices;
 namespace Graph.NanoCad;
 
 /// <summary>Singleton read-only Named Pipes bridge hosted inside nanoCAD 26.</summary>
-internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter
+internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter
 {
+    private sealed record PendingApply(
+        string DocumentId,
+        string RequestId,
+        string GraphKey,
+        long GraphRevision,
+        IReadOnlyList<CadSyncEntity> Entities,
+        bool OverwriteConflicts,
+        CadChangePlan Plan);
+
     private sealed class WorkItem
     {
         public Func<object?> Action { get; init; } = null!;
@@ -35,6 +44,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter
     private static Dispatcher? UiDispatcher;
     private static string? BoundDocId;
     private static bool IdleHooked;
+    private static PendingApply? PendingApplyRequest;
 
     private CadReadBridge() { }
 
@@ -269,6 +279,83 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter
 
     public void ClearAllOnDisconnect() => CadTransientPreview.Clear();
 
+    public CadBindingStoreState GetBindings(string? expectedDocumentId)
+    {
+        Document doc = ResolveActiveDocument(expectedDocumentId);
+        return CadBindingStore.ReadReadOnly(doc.Database);
+    }
+
+    public CadChangePlan PlanChanges(
+        string? expectedDocumentId,
+        string graphKey,
+        long graphRevision,
+        IReadOnlyList<CadSyncEntity> entities)
+    {
+        Document doc = ResolveActiveDocument(expectedDocumentId);
+        return CadSyncEngine.Plan(doc, GetDocumentId(doc.Database), graphKey, graphRevision, entities);
+    }
+
+    public CadApplyRequestStatus RequestApply(
+        string? expectedDocumentId,
+        string requestId,
+        string graphKey,
+        long graphRevision,
+        IReadOnlyList<CadSyncEntity> entities,
+        bool overwriteConflicts = false)
+    {
+        Document doc = ResolveActiveDocument(expectedDocumentId);
+        string docId = GetDocumentId(doc.Database);
+        var state = CadBindingStore.ReadReadOnly(doc.Database);
+        if (state.AppliedRequestIds.Contains(requestId, StringComparer.Ordinal))
+        {
+            return new CadApplyRequestStatus(requestId, Guid.Empty, docId, graphKey, graphRevision,
+                "duplicate_ignored", null, DateTimeOffset.UtcNow, "Запрос уже был применён ранее.");
+        }
+        lock (Sync)
+        {
+            if (PendingApplyRequest != null &&
+                string.Equals(PendingApplyRequest.DocumentId, docId, StringComparison.Ordinal) &&
+                !string.Equals(PendingApplyRequest.RequestId, requestId, StringComparison.Ordinal))
+            {
+                throw new CadBridgeException(CadBridgeErrorCodes.PendingRequestExists,
+                    "В документе уже ожидает подтверждения другой запрос (NVPAPPLY).");
+            }
+        }
+        var plan = CadSyncEngine.Plan(doc, docId, graphKey, graphRevision, entities);
+        lock (Sync)
+        {
+            PendingApplyRequest = new PendingApply(docId, requestId, graphKey, graphRevision, entities.ToArray(), overwriteConflicts, plan);
+        }
+        try
+        {
+            doc.Editor.WriteMessage(
+                $"\nПолучен запрос NVPAPPLY ({requestId}, граф «{graphKey}»): " +
+                $"создать {plan.CreateCount}, обновить {plan.UpdateCount}, удалить {plan.DeleteCount}, " +
+                $"без изменений {plan.UnchangedCount}, конфликтов {plan.ConflictCount}. Выполните NVPAPPLY для подтверждения.");
+        }
+        catch { }
+        return new CadApplyRequestStatus(requestId, plan.PlanId, docId, graphKey, graphRevision,
+            "pending_approval", plan, DateTimeOffset.UtcNow, "Ожидает подтверждения человеком (NVPAPPLY).");
+    }
+
+    public static CadApplyResult ApprovePendingApply(Document doc, bool? overwriteOverride = null)
+    {
+        PendingApply pending;
+        string docId = GetDocumentId(doc.Database);
+        lock (Sync)
+        {
+            if (PendingApplyRequest is not { } req || !string.Equals(req.DocumentId, docId, StringComparison.Ordinal))
+                throw new CadBridgeException(CadBridgeErrorCodes.NoPendingRequest,
+                    "Нет ожидающего запроса NVPAPPLY для активного документа.");
+            pending = req;
+        }
+        var result = CadSyncEngine.Apply(
+            doc, docId, pending.RequestId, pending.GraphKey, pending.GraphRevision,
+            pending.Entities, overwriteOverride ?? pending.OverwriteConflicts);
+        lock (Sync) { PendingApplyRequest = null; }
+        return result;
+    }
+
     public static string GetStableDocumentId(Document doc) => GetDocumentId(doc.Database);
 
     private static Document ResolveActiveDocument(string? expectedDocumentId)
@@ -346,7 +433,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter
         return list;
     }
 
-    private static CadEntitySnapshot SnapshotEntity(Entity entity)
+    internal static CadEntitySnapshot SnapshotEntity(Entity entity)
     {
         string handle = entity.Handle.ToString();
         string layer = entity.Layer ?? "0";

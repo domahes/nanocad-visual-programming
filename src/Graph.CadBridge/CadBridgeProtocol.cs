@@ -19,6 +19,9 @@ public static class CadBridgeConstants
     public const string MethodGetSelection = "cad/get_selection";
     public const string MethodPreviewShow = "cad/preview_show";
     public const string MethodPreviewClear = "cad/preview_clear";
+    public const string MethodGetBindings = "cad/get_bindings";
+    public const string MethodPlanChanges = "cad/plan_changes";
+    public const string MethodRequestApply = "cad/request_apply";
 }
 
 public static class CadBridgeErrorCodes
@@ -32,6 +35,11 @@ public static class CadBridgeErrorCodes
     public const string Timeout = "timeout";
     public const string Disconnected = "disconnected";
     public const string HostBusy = "host_busy";
+    public const string ManualEditConflict = "manual_edit_conflict";
+    public const string DuplicateRequest = "duplicate_request";
+    public const string PendingRequestExists = "pending_request_exists";
+    public const string NoPendingRequest = "no_pending_request";
+    public const string TransactionFailed = "transaction_failed";
     public const string InternalError = "internal_error";
 }
 
@@ -181,4 +189,11 @@ public interface ICadPreviewAdapter
     CadPreviewStatus ShowPreview(string? expectedDocumentId, IReadOnlyList<CadPreviewEntity> entities, int colorIndex, int leaseMs = 0);
     CadPreviewStatus ClearPreview(string? expectedDocumentId);
     void ClearAllOnDisconnect();
+}
+
+public interface ICadSyncAdapter
+{
+    CadBindingStoreState GetBindings(string? expectedDocumentId);
+    CadChangePlan PlanChanges(string? expectedDocumentId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities);
+    CadApplyRequestStatus RequestApply(string? expectedDocumentId, string requestId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities, bool overwriteConflicts = false);
 }

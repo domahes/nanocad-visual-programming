@@ -2,7 +2,7 @@
 
 Цель проекта — дать инженеру возможность собрать параметрический граф вручную или с помощью AI-агента, проверить результат и управляемо применить его к чертежу. Граф должен оставаться понятным и редактируемым без подключения к модели ИИ.
 
-**Реализовано v0.5C — временная геометрия в nanoCAD 26 (`TransientManager`).** Завершены приёмка v0.4.2, стабилизация v0.4.3, чтение nanoCAD v0.5A, общая сессия WPF ↔ MCP v0.5B и временная геометрия v0.5C (135/135 автотестов + живая проверка в nanoCAD 26 с `dbMod = 0` и `modelCount = 0`). Следующий шаг — **v0.6 (параметрическая связь с DWG без дублирования)**.
+**Реализовано v0.6 — параметрическая связь с DWG без дублирования.** Завершены приёмка v0.4.2, стабилизация v0.4.3, чтение nanoCAD v0.5A, общая сессия WPF ↔ MCP v0.5B, временная геометрия v0.5C и параметрическая синхронизация v0.6 (136/136 автотестов + полный живой прогон в nanoCAD 26: 10× `NVPSYNC`, переоткрытие DWG, конфликт ручной правки, `requestId` и откат транзакции). Следующий шаг — **v0.7 (расширения: подграфы, внешние библиотеки C#)**.
 
 ## Цели и инварианты
 
@@ -164,6 +164,21 @@ P0 нужен для первого редактора и доступа к яд
 - [x] Оверлей [CadTransientPreview.cs](src/Graph.NanoCad/CadTransientPreview.cs) на базе `TransientManager` (`TransientDrawingMode.Main`, цвет ACI 4): замена при пересчёте (`gen 1 → 2 → 3`), автоочистка при переключении/закрытии документа, истечении аренды (`leaseMs`) и остановке моста (`NVPBRIDGESTOP`).
 - [x] Команды `NVPPREVIEW` (обновляет временный просмотр + текст), `NVPCLEAR` и `Graph.Cli cad-preview (<graph.json> | --clear)`.
 - [x] Подтверждено вживую в nanoCAD 26: после серии просмотров (`column-grid` 12 → `parametric-truss` 13 → `mixed-geometry` 4 → `--clear` 0) `modelCount=0`, `dbMod=0`, заголовок без `*`, стек отмены пуст, закрытие без запроса сохранения. Причина исходного `dbMod=1` найдена и устранена (замена `doc.LockDocument(Read)` + `StartTransaction` на `StartOpenCloseTransaction`).
+
+### Параметрическая связь с DWG · v0.6
+
+Выполнено: 136/136 автономных проверок (`Graph.CadBridge.Tests` 11/11) и живой сквозной прогон в отдельном сеансе nanoCAD `26.0.7714.4962` (`artifacts/v0.6/Graph.NanoCad.dll`).
+
+- [x] Привязки `OutputId → Handle` + отпечаток геометрии SHA-256 + журнал `AppliedRequestIds`/`AuditLog` в `NamedObjectsDictionary/NVP_BINDINGS_V1/STATE` (`Xrecord` чанками DXF, [CadBindingStore.cs](src/Graph.NanoCad/CadBindingStore.cs)).
+- [x] Планировщик diff и движок синхронизации ([CadBindingModel.cs](src/Graph.CadBridge/CadBindingModel.cs), [CadSyncEngine.cs](src/Graph.NanoCad/CadSyncEngine.cs)): `create`/`update`/`delete`/`unchanged`/`conflict`, обновление тех же `Handle` на месте в одной транзакции.
+- [x] Команды `NVPSYNC`, `NVPSYNCFORCE`, `NVPAPPLY`, `NVPTESTROLLBACK`; CLI `cad-plan`, `cad-request-apply`, `cad-bindings`; опциональный `--cad-pipe` в `Graph.Mcp.Server` (`cad_plan_changes`, `cad_request_apply` без автономного применения).
+- [x] Живая проверка в nanoCAD 26:
+  - 10× `NVPSYNC` на `truss.json`: строго **3** объекта, одинаковые `Handle=[536,537,538]`;
+  - изменение `60×35 → 80×50`: обновлены те же 3 `Handle` (`обновлено 3, объектов в модели 3`);
+  - `_SAVEAS → _CLOSE → _OPEN` (`truss-linked.dwg`): восстановлены 3 привязки и 11 записей аудита;
+  - ручная правка (`_MOVE _L`): `конфликтов 1`;
+  - `cad-request-apply req-v06-1` → `pending_approval` → `NVPAPPLY` → `applied` → повтор `req-v06-1` → `duplicate_ignored`;
+  - `NVPTESTROLLBACK`: откат внутри транзакции подтверждён (`объектов до = 3, после = 3`).
 
 ## Порядок работ после стабилизации
 

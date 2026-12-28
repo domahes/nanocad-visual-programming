@@ -6,7 +6,7 @@ using System.Threading;
 namespace Graph.CadBridge;
 
 /// <summary>Headless read-only CAD adapter for testing Named Pipes contracts without nanoCAD.</summary>
-public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter
+public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter
 {
     private sealed class FakeDoc
     {
@@ -16,7 +16,11 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter
         public List<CadLayerInfo> Layers { get; init; } = new();
         public List<CadEntitySnapshot> ModelEntities { get; init; } = new();
         public HashSet<string> SelectionHandles { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+        public CadBindingStoreState Store { get; set; } = CadBindingStoreState.Empty();
+        public int NextHandle { get; set; } = 1000;
     }
+
+    private sealed record PendingApply(string DocumentId, string RequestId, string GraphKey, long GraphRevision, IReadOnlyList<CadSyncEntity> Entities, bool OverwriteConflicts, CadChangePlan Plan);
 
     private readonly object _sync = new();
     private readonly Dictionary<string, FakeDoc> _docs = new(StringComparer.Ordinal);
@@ -27,6 +31,7 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter
     private List<CadPreviewEntity> _previewEntities = new();
     private int _previewGeneration;
     private Timer? _previewTimer;
+    private PendingApply? _pendingApply;
     public int DbMod { get; private set; }
     public bool HasActivePreview { get { lock (_sync) return _previewEntities.Count > 0; } }
 
@@ -196,6 +201,172 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter
         _previewTimer = null;
         _previewDocId = null;
         _previewEntities.Clear();
+    }
+
+    public void ReplaceEntity(string documentId, CadEntitySnapshot updated)
+    {
+        lock (_sync)
+        {
+            var doc = _docs[documentId];
+            int idx = doc.ModelEntities.FindIndex(e => string.Equals(e.Handle, updated.Handle, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) throw new InvalidOperationException($"Handle '{updated.Handle}' not found.");
+            doc.ModelEntities[idx] = updated;
+        }
+    }
+
+    public CadBindingStoreState GetBindings(string? expectedDocumentId)
+    {
+        ApplyDelay();
+        lock (_sync)
+        {
+            var doc = ResolveDocument(expectedDocumentId);
+            return CadBindingStoreState.FromChunks(doc.Store.ToChunks());
+        }
+    }
+
+    public CadChangePlan PlanChanges(string? expectedDocumentId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities)
+    {
+        ApplyDelay();
+        lock (_sync)
+        {
+            var doc = ResolveDocument(expectedDocumentId);
+            var live = doc.ModelEntities.ToDictionary(e => e.Handle, StringComparer.OrdinalIgnoreCase);
+            return CadPlanEngine.BuildPlan(doc.Id, graphKey, graphRevision, entities, doc.Store.Bindings, live);
+        }
+    }
+
+    public CadApplyRequestStatus RequestApply(
+        string? expectedDocumentId,
+        string requestId,
+        string graphKey,
+        long graphRevision,
+        IReadOnlyList<CadSyncEntity> entities,
+        bool overwriteConflicts = false)
+    {
+        ApplyDelay();
+        lock (_sync)
+        {
+            var doc = ResolveDocument(expectedDocumentId);
+            if (doc.Store.AppliedRequestIds.Contains(requestId, StringComparer.Ordinal))
+                return new CadApplyRequestStatus(requestId, Guid.Empty, doc.Id, graphKey, graphRevision, "duplicate_ignored", null, DateTimeOffset.UtcNow, "Запрос уже был применён ранее.");
+            if (_pendingApply != null && _pendingApply.DocumentId == doc.Id && _pendingApply.RequestId != requestId)
+                throw new CadBridgeException(CadBridgeErrorCodes.PendingRequestExists, "В документе уже ожидает подтверждения другой запрос.");
+            var live = doc.ModelEntities.ToDictionary(e => e.Handle, StringComparer.OrdinalIgnoreCase);
+            var plan = CadPlanEngine.BuildPlan(doc.Id, graphKey, graphRevision, entities, doc.Store.Bindings, live);
+            _pendingApply = new PendingApply(doc.Id, requestId, graphKey, graphRevision, entities.ToArray(), overwriteConflicts, plan);
+            return new CadApplyRequestStatus(requestId, plan.PlanId, doc.Id, graphKey, graphRevision, "pending_approval", plan, DateTimeOffset.UtcNow, "Ожидает подтверждения человеком (NVPAPPLY).");
+        }
+    }
+
+    /// <summary>Human-side approval (equivalent to NVPAPPLY/NVPSYNC inside nanoCAD).</summary>
+    public CadApplyResult ApprovePendingApply(bool? overwriteOverride = null, int failAfterIndex = -1)
+    {
+        lock (_sync)
+        {
+            if (_pendingApply is not { } req)
+                throw new CadBridgeException(CadBridgeErrorCodes.NoPendingRequest, "Нет ожидающего запроса.");
+            var doc = ResolveDocument(req.DocumentId);
+            bool overwrite = overwriteOverride ?? req.OverwriteConflicts;
+            var res = ApplyInternal(doc, req.RequestId, req.GraphKey, req.GraphRevision, req.Entities, overwrite, failAfterIndex);
+            _pendingApply = null;
+            return res;
+        }
+    }
+
+    public CadApplyResult ApplySyncDirect(string requestId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities, bool overwriteConflicts = false, int failAfterIndex = -1)
+    {
+        lock (_sync)
+        {
+            var doc = ResolveDocument(null);
+            return ApplyInternal(doc, requestId, graphKey, graphRevision, entities, overwriteConflicts, failAfterIndex);
+        }
+    }
+
+    private CadApplyResult ApplyInternal(FakeDoc doc, string requestId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities, bool overwriteConflicts, int failAfterIndex)
+    {
+        if (doc.Store.AppliedRequestIds.Contains(requestId, StringComparer.Ordinal))
+            return new CadApplyResult(requestId, doc.Id, graphKey, "duplicate_ignored", 0, 0, 0, 0, 0, doc.ModelEntities.Count, doc.Store.Bindings.ToArray(), "Повторный requestId проигнорирован.");
+
+        var live = doc.ModelEntities.ToDictionary(e => e.Handle, StringComparer.OrdinalIgnoreCase);
+        var plan = CadPlanEngine.BuildPlan(doc.Id, graphKey, graphRevision, entities, doc.Store.Bindings, live);
+        if (plan.ConflictCount > 0 && !overwriteConflicts)
+            throw new CadBridgeException(CadBridgeErrorCodes.ManualEditConflict, $"Обнаружено конфликтов ручной правки: {plan.ConflictCount}.");
+
+        // Snapshot for atomic rollback.
+        var backupEntities = doc.ModelEntities.ToList();
+        var backupStore = CadBindingStoreState.FromChunks(doc.Store.ToChunks());
+        int backupHandle = doc.NextHandle;
+
+        try
+        {
+            var nextBindings = doc.Store.Bindings.Where(b => !string.Equals(b.GraphKey, graphKey, StringComparison.Ordinal)).ToList();
+            int created = 0, updated = 0, deleted = 0, unchanged = 0, opIndex = 0;
+
+            foreach (var change in plan.Changes)
+            {
+                if (failAfterIndex >= 0 && opIndex == failAfterIndex)
+                    throw new InvalidOperationException("Simulated mid-transaction failure.");
+
+                if (change.Action == "unchanged" && change.Target != null && change.Handle != null)
+                {
+                    nextBindings.Add(new CadObjectBinding(graphKey, change.OutputId, change.Handle, change.EntityType,
+                        CadGeometryFingerprint.Compute(change.Target), DateTimeOffset.UtcNow));
+                    unchanged++;
+                }
+                else if (change.Action == "create" && change.Target != null)
+                {
+                    string h = (doc.NextHandle++).ToString("x");
+                    doc.ModelEntities.Add(ToSnapshot(h, change.Target));
+                    nextBindings.Add(new CadObjectBinding(graphKey, change.OutputId, h, change.EntityType,
+                        CadGeometryFingerprint.Compute(change.Target), DateTimeOffset.UtcNow));
+                    created++;
+                    opIndex++;
+                }
+                else if ((change.Action == "update" || (change.Action == "conflict" && change.Target != null)) && change.Target != null && change.Handle != null)
+                {
+                    int idx = doc.ModelEntities.FindIndex(e => string.Equals(e.Handle, change.Handle, StringComparison.OrdinalIgnoreCase));
+                    if (idx >= 0) doc.ModelEntities[idx] = ToSnapshot(change.Handle, change.Target);
+                    else doc.ModelEntities.Add(ToSnapshot(change.Handle, change.Target));
+                    nextBindings.Add(new CadObjectBinding(graphKey, change.OutputId, change.Handle, change.EntityType,
+                        CadGeometryFingerprint.Compute(change.Target), DateTimeOffset.UtcNow));
+                    updated++;
+                    opIndex++;
+                }
+                else if ((change.Action == "delete" || (change.Action == "conflict" && change.Target == null)) && change.Handle != null)
+                {
+                    doc.ModelEntities.RemoveAll(e => string.Equals(e.Handle, change.Handle, StringComparison.OrdinalIgnoreCase));
+                    deleted++;
+                    opIndex++;
+                }
+            }
+
+            doc.Store.Bindings.Clear();
+            doc.Store.Bindings.AddRange(nextBindings);
+            doc.Store.AppliedRequestIds.Add(requestId);
+            doc.Store.AuditLog.Add(new CadApplyLogEntry(requestId, graphKey, DateTimeOffset.UtcNow, created, updated, deleted, unchanged));
+            ClearPreviewInternal();
+            return new CadApplyResult(requestId, doc.Id, graphKey, "applied", created, updated, deleted, unchanged, 0, doc.ModelEntities.Count, doc.Store.Bindings.ToArray());
+        }
+        catch (Exception ex)
+        {
+            doc.ModelEntities.Clear();
+            doc.ModelEntities.AddRange(backupEntities);
+            doc.Store = backupStore;
+            doc.NextHandle = backupHandle;
+            throw new CadBridgeException(CadBridgeErrorCodes.TransactionFailed, $"Откат транзакции: {ex.Message}", ex);
+        }
+    }
+
+    private static CadEntitySnapshot ToSnapshot(string handle, CadSyncEntity e)
+    {
+        double? len = e.Type switch
+        {
+            "Line" when e.Start != null && e.End != null => Math.Sqrt(Math.Pow(e.End.X - e.Start.X, 2) + Math.Pow(e.End.Y - e.Start.Y, 2)),
+            "Circle" when e.Radius.HasValue => 2 * Math.PI * e.Radius.Value,
+            _ => null
+        };
+        return new CadEntitySnapshot(handle, e.Type, e.Layer, 256, len, null, e.Closed,
+            e.Start, e.End, e.Center, e.Radius, e.StartAngleDeg, e.EndAngleDeg, e.Points);
     }
 
     private FakeDoc ResolveDocument(string? expectedDocumentId)

@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Graph.CadBridge;
 using Graph.Core;
 using Graph.Editing;
 
@@ -29,6 +30,7 @@ public sealed class McpServer
 
     private readonly GraphApplication _app;
     private readonly GraphSessionClient? _sessionClient;
+    private readonly CadBridgeClient? _cadClient;
     private readonly TextReader _input;
     private readonly TextWriter _output;
     private readonly int _testDelayMs;
@@ -42,10 +44,12 @@ public sealed class McpServer
         TextReader input,
         TextWriter output,
         int testDelayMs = 0,
-        GraphSessionClient? sessionClient = null)
+        GraphSessionClient? sessionClient = null,
+        CadBridgeClient? cadClient = null)
     {
         _app = app;
         _sessionClient = sessionClient;
+        _cadClient = cadClient;
         _input = input;
         _output = output;
         _testDelayMs = testDelayMs;
@@ -165,7 +169,7 @@ public sealed class McpServer
                 resources = new { subscribe = false, listChanged = false },
                 prompts = new { listChanged = false }
             },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "0.5.0" }
+            serverInfo = new { name = "nanocad-graph-mcp", version = "0.6.0" }
         };
     }
 
@@ -350,6 +354,8 @@ public sealed class McpServer
                     TryGetString(args, "afterJson")),
                 "graph_reject_proposal" => HandleRejectProposal(args, cancellationToken),
                 "graph_generate_proposal" => _app.GenerateProposal(RequireString(args, "description")),
+                "cad_plan_changes" when _cadClient != null => HandleCadPlan(args, cancellationToken),
+                "cad_request_apply" when _cadClient != null => HandleCadRequestApply(args, cancellationToken),
                 _ => throw new ArgumentException($"Unknown tool: {name}")
             };
 
@@ -368,6 +374,10 @@ public sealed class McpServer
         catch (ArgumentException)
         {
             throw;
+        }
+        catch (CadBridgeException ex)
+        {
+            return ToolErrorResponse(id, ex.Code, ex.Message, null, null);
         }
         catch (GraphSessionException ex)
         {
@@ -391,9 +401,9 @@ public sealed class McpServer
         }
     }
 
-    private static object HandleToolsList() => new
+    private object HandleToolsList()
     {
-        tools = new object[]
+        var list = new List<object>
         {
             Tool("node_search",
                 "Поиск доступных типов узлов по названию, категории или описанию.",
@@ -498,8 +508,84 @@ public sealed class McpServer
                     required = new[] { "description" },
                     additionalProperties = false
                 })
+        };
+        if (_cadClient != null)
+        {
+            list.Add(Tool("cad_plan_changes",
+                "Построить diff-план параметрической синхронизации графа с привязанными объектами DWG без записи.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        path = new { type = "string", description = "Путь к графу .json" },
+                        json = new { type = "string", description = "Граф JSON v1" },
+                        graphKey = new { type = "string", description = "Логическое имя графа" },
+                        documentId = new { type = "string", description = "Ожидаемый ID документа nanoCAD" }
+                    },
+                    required = new[] { "graphKey" },
+                    additionalProperties = false
+                }));
+            list.Add(Tool("cad_request_apply",
+                "Запросить человеческое подтверждение (NVPAPPLY) для применения плана синхронизации к DWG с защитой от повторов по requestId.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        requestId = new { type = "string", description = "Уникальный ID запроса для идемпотентности" },
+                        path = new { type = "string", description = "Путь к графу .json" },
+                        json = new { type = "string", description = "Граф JSON v1" },
+                        graphKey = new { type = "string", description = "Логическое имя графа" },
+                        documentId = new { type = "string", description = "Ожидаемый ID документа nanoCAD" },
+                        overwriteConflicts = new { type = "boolean", description = "Запросить перезапись ручных правок" }
+                    },
+                    required = new[] { "requestId", "graphKey" },
+                    additionalProperties = false
+                }));
         }
-    };
+        return new { tools = list };
+    }
+
+    private object HandleCadPlan(JsonObject? args, CancellationToken ct)
+    {
+        var eval = _app.EvaluateGraph(TryGetString(args, "path"), TryGetString(args, "json"), ct);
+        if (!eval.Valid)
+            throw new GraphException("Граф содержит ошибки и не может быть запланирован для DWG.", "invalid_graph");
+        return _cadClient!.PlanChangesAsync(
+            RequireString(args, "graphKey"), 0, ToSyncEntities(eval), TryGetString(args, "documentId"), ct)
+            .GetAwaiter().GetResult();
+    }
+
+    private object HandleCadRequestApply(JsonObject? args, CancellationToken ct)
+    {
+        var eval = _app.EvaluateGraph(TryGetString(args, "path"), TryGetString(args, "json"), ct);
+        if (!eval.Valid)
+            throw new GraphException("Граф содержит ошибки и не может быть отправлен на применение в DWG.", "invalid_graph");
+        return _cadClient!.RequestApplyAsync(
+            RequireString(args, "requestId"), RequireString(args, "graphKey"), 0, ToSyncEntities(eval),
+            TryGetString(args, "documentId"), TryGetBool(args, "overwriteConflicts"), ct)
+            .GetAwaiter().GetResult();
+    }
+
+    private static IReadOnlyList<CadSyncEntity> ToSyncEntities(EvaluationReport eval)
+    {
+        var list = new List<CadSyncEntity>();
+        foreach (var l in eval.Lines)
+            list.Add(new CadSyncEntity(l.Id, "Line", "0",
+                Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y)));
+        foreach (var c in eval.Circles)
+            list.Add(new CadSyncEntity(c.Id, "Circle", "0",
+                Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius));
+        foreach (var a in eval.Arcs)
+            list.Add(new CadSyncEntity(a.Id, "Arc", "0",
+                Center: new CadPoint2(a.Center.X, a.Center.Y), Radius: a.Radius,
+                StartAngleDeg: a.StartAngleDeg, EndAngleDeg: a.EndAngleDeg));
+        foreach (var p in eval.Polylines)
+            list.Add(new CadSyncEntity(p.Id, "Polyline", "0",
+                Points: p.Points.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(), Closed: p.Closed));
+        return list;
+    }
 
     private object HandleGraphGet(JsonObject? args, CancellationToken ct)
     {

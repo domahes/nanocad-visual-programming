@@ -15,6 +15,97 @@ public sealed class Commands
     [CommandMethod("NVPDRAW")]
     public void Draw() => Run(draw: true);
 
+    [CommandMethod("NVPSYNC")]
+    public void Sync() => RunSync(overwriteConflicts: false);
+
+    [CommandMethod("NVPSYNCFORCE")]
+    public void SyncForce() => RunSync(overwriteConflicts: true);
+
+    [CommandMethod("NVPAPPLY")]
+    public void ApplyPending()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        try
+        {
+            var result = CadReadBridge.ApprovePendingApply(doc);
+            PrintApplyResult(doc.Editor, result);
+        }
+        catch (System.Exception e)
+        {
+            doc.Editor.WriteMessage($"\nОшибка NVPAPPLY — {e.Message}");
+        }
+    }
+
+    [CommandMethod("NVPTESTROLLBACK")]
+    public void TestRollback()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        int before = CadSyncEngine.CountModelEntities(doc.Database);
+        string docId = CadReadBridge.GetStableDocumentId(doc);
+        var testTargets = new[]
+        {
+            new Graph.CadBridge.CadSyncEntity("rb1", "Line", "0",
+                Start: new Graph.CadBridge.CadPoint2(0, -100), End: new Graph.CadBridge.CadPoint2(100, -100)),
+            new Graph.CadBridge.CadSyncEntity("rb2", "Line", "0",
+                Start: new Graph.CadBridge.CadPoint2(0, -200), End: new Graph.CadBridge.CadPoint2(100, -200))
+        };
+        try
+        {
+            CadSyncEngine.Apply(doc, docId, $"rollback-test-{System.Guid.NewGuid():N}",
+                "__rollback_test__", 0, testTargets, overwriteConflicts: true, failAfterIndex: 1);
+            doc.Editor.WriteMessage("\nОШИБКА: ожидалось исключение внутри транзакции.");
+        }
+        catch (System.Exception ex)
+        {
+            int after = CadSyncEngine.CountModelEntities(doc.Database);
+            doc.Editor.WriteMessage(
+                $"\nОткат транзакции подтверждён: объектов до = {before}, после = {after} (причина: {ex.Message}).");
+        }
+    }
+
+    private static void RunSync(bool overwriteConflicts)
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        Editor editor = doc.Editor;
+        try
+        {
+            var options = new PromptOpenFileOptions(overwriteConflicts
+                ? "\nВыберите граф для принудительной синхронизации (перезапись конфликтов)"
+                : "\nВыберите граф для параметрической синхронизации (без дублирования)")
+            {
+                Filter = "Граф JSON (*.json)|*.json",
+                AllowUrls = false
+            };
+            var choice = editor.GetFileNameForOpen(options);
+            if (choice.Status != PromptStatus.OK) return;
+
+            var plan = new CadPlan(GraphEngine.Load(choice.StringResult));
+            string graphKey = System.IO.Path.GetFileNameWithoutExtension(choice.StringResult);
+            string docId = CadReadBridge.GetStableDocumentId(doc);
+            var targets = CadSyncEngine.FromPlan(plan);
+            string requestId = $"sync-{System.Guid.NewGuid():N}";
+            var result = CadSyncEngine.Apply(doc, docId, requestId, graphKey, 0, targets, overwriteConflicts);
+            PrintApplyResult(editor, result);
+        }
+        catch (System.Exception e)
+        {
+            editor.WriteMessage($"\nОшибка синхронизации — {e.Message}");
+        }
+    }
+
+    private static void PrintApplyResult(Editor editor, Graph.CadBridge.CadApplyResult result)
+    {
+        editor.WriteMessage(
+            $"\nСинхронизация «{result.GraphKey}» ({result.Status}): " +
+            $"создано {result.Created}, обновлено {result.Updated}, удалено {result.Deleted}, " +
+            $"без изменений {result.Unchanged}, объектов в модели {result.ModelEntityCount}.");
+        foreach (var b in result.Bindings)
+            editor.WriteMessage($"\n  привязка {b.OutputId} -> Handle={b.Handle} ({b.EntityType})");
+    }
+
     [CommandMethod("NVPCLEAR", CommandFlags.Session | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
     public void ClearPreview()
     {
