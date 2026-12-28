@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+
+[assembly: InternalsVisibleTo("Graph.Extensions.Tests")]
 
 namespace Graph.Core;
 
@@ -45,6 +48,10 @@ public static class NodeCatalog
             PortsOf(), HasBooleanValue: true),
         new("String", "Текст", "Ввод", "Строковое значение.", "String",
             PortsOf(), HasStringValue: true),
+
+        // Only the previously captured value is available to the evaluator.
+        new("AiPromptNode", "Запрос к ИИ", "AI / MCP", "Текстовый ответ модели. Обновляется вручную.", "String", PortsOf()),
+        new("McpToolNode", "Инструмент MCP", "AI / MCP", "Ответ разрешённого инструмента MCP. Обновляется вручную.", "String", PortsOf()),
 
         // Математика (11)
         new("Add", "Сложение", "Математика", "Сумма двух чисел.", "Number",
@@ -210,14 +217,31 @@ public static class NodeCatalog
             Constraints: Rules("count — целое число от 1 до 4096"))
     };
 
-    private static readonly Dictionary<string, NodeDescriptor> Entries =
-        Descriptors.ToDictionary(d => d.Type, StringComparer.Ordinal);
+    // Publish a complete batch at once. Existing readers can safely finish enumerating
+    // the old snapshot while a host imports new types.
+    private sealed class Snapshot
+    {
+        public IReadOnlyList<NodeDescriptor> All { get; }
+        public IReadOnlyList<string> Types { get; }
+        public Dictionary<string, NodeDescriptor> Entries { get; }
+        public Dictionary<string, IReadOnlyList<string>> PortNames { get; }
+        public Dictionary<string, Func<NodeExecutionContext, object>> Functions { get; }
 
-    private static readonly Dictionary<string, IReadOnlyList<string>> PortNames =
-        Descriptors.ToDictionary(
-            d => d.Type,
-            d => (IReadOnlyList<string>)Array.AsReadOnly(d.Inputs.Select(p => p.Name).ToArray()),
-            StringComparer.Ordinal);
+        public Snapshot(NodeDescriptor[] descriptors, Dictionary<string, Func<NodeExecutionContext, object>> functions)
+        {
+            All = Array.AsReadOnly(descriptors);
+            Types = Array.AsReadOnly(descriptors.Select(d => d.Type).ToArray());
+            Entries = descriptors.ToDictionary(d => d.Type, StringComparer.Ordinal);
+            PortNames = descriptors.ToDictionary(
+                d => d.Type,
+                d => (IReadOnlyList<string>)Array.AsReadOnly(d.Inputs.Select(p => p.Name).ToArray()),
+                StringComparer.Ordinal);
+            Functions = functions;
+        }
+    }
+
+    private static readonly object RegistrationLock = new();
+    private static volatile Snapshot _catalog = new(Descriptors, new(StringComparer.Ordinal));
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -226,8 +250,35 @@ public static class NodeCatalog
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    public static IReadOnlyList<NodeDescriptor> All { get; } = Array.AsReadOnly(Descriptors);
-    public static IReadOnlyList<string> Types { get; } = Array.AsReadOnly(Descriptors.Select(d => d.Type).ToArray());
+    public static IReadOnlyList<NodeDescriptor> All => _catalog.All;
+    public static IReadOnlyList<string> Types => _catalog.Types;
+
+    internal static void RegisterBatch(IEnumerable<(NodeDescriptor Descriptor, Func<NodeExecutionContext, object> Execute)> nodes)
+    {
+        var batch = nodes.Select(n => (Descriptor: NodeContract.Freeze(n.Descriptor), n.Execute)).ToArray();
+        if (batch.Length == 0) return;
+        lock (RegistrationLock)
+        {
+            var current = _catalog;
+            var functions = new Dictionary<string, Func<NodeExecutionContext, object>>(current.Functions, StringComparer.Ordinal);
+            foreach (var (node, execute) in batch)
+            {
+                if (execute == null)
+                    throw new GraphException($"Не задан вычислитель «{node.Type}».", "invalid_node_descriptor");
+                if (current.Entries.ContainsKey(node.Type) || !functions.TryAdd(node.Type, execute))
+                    throw new GraphException($"Тип узла «{node.Type}» уже зарегистрирован.", "node_type_conflict");
+            }
+            _catalog = new Snapshot(current.All.Concat(batch.Select(n => n.Descriptor)).ToArray(), functions);
+        }
+    }
+
+    public static object Execute(NodeExecutionContext context)
+    {
+        var catalog = _catalog;
+        if (!catalog.Functions.TryGetValue(context.Type, out var execute))
+            throw new GraphException($"Внешний узел «{context.Type}» не зарегистрирован.", "unknown_type", context.Id);
+        return NodeContract.Run(catalog.Entries[context.Type], execute, context);
+    }
 
     public static NodeDescriptor Describe(string type) =>
         TryDescribe(type, out var entry)
@@ -235,7 +286,7 @@ public static class NodeCatalog
 
     public static bool TryDescribe(string? type, out NodeDescriptor? descriptor)
     {
-        if (type != null && Entries.TryGetValue(type, out var entry))
+        if (type != null && _catalog.Entries.TryGetValue(type, out var entry))
         {
             descriptor = entry;
             return true;
@@ -262,7 +313,7 @@ public static class NodeCatalog
     {
         string term = query?.Trim() ?? "";
         string cat = category?.Trim() ?? "";
-        return Descriptors.Where(d =>
+        return All.Where(d =>
             (cat.Length == 0 || string.Equals(d.Category, cat, StringComparison.OrdinalIgnoreCase)) &&
             (term.Length == 0 ||
                 d.Type.Contains(term, StringComparison.OrdinalIgnoreCase) ||
@@ -276,7 +327,9 @@ public static class NodeCatalog
     public static string ToJson() =>
         JsonSerializer.Serialize(new { schemaVersion = 1, nodes = All }, JsonOptions);
 
-    public static IReadOnlyList<string> Ports(string type) => PortNames[Describe(type).Type];
+    public static IReadOnlyList<string> Ports(string type) =>
+        _catalog.PortNames.TryGetValue(type, out var ports) ? ports
+            : throw new GraphException($"Неизвестный тип узла «{type}».", "unknown_type");
     public static string OutputType(string type) => Describe(type).OutputType;
 
     public static string InputType(string type, string port)

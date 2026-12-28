@@ -23,6 +23,7 @@ internal sealed class Workspace : IGraphSessionHost
     private int serial, saved;
     public GraphDocument Graph { get; }
     public IGraphModelAdapter? ModelAdapter { get; set; }
+    public IReadOnlyList<AllowedMcpTool>? AllowedMcpTools { get; set; }
     public bool SessionAccessGranted { get; private set; }
     bool IGraphSessionHost.AccessGranted => SessionAccessGranted;
     public event Action? ExternalProposalReceived;
@@ -163,6 +164,7 @@ internal sealed class Workspace : IGraphSessionHost
                 "Number" => (object)new { id = n.Id, type = n.Type, value = n.Value },
                 "Boolean" => new { id = n.Id, type = n.Type, value = n.BoolValue },
                 "String" => new { id = n.Id, type = n.Type, value = n.StringValue },
+                "AiPromptNode" or "McpToolNode" => new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() },
                 _ => new { id = n.Id, type = n.Type, inputs = n.Inputs }
             }).ToArray();
             graphJson = JsonSerializer.Serialize(
@@ -290,7 +292,7 @@ internal sealed class Workspace : IGraphSessionHost
 
     private sealed record PlacedNode(string Id, string Type, double Value,
         IReadOnlyDictionary<string, string> Inputs, double X, double Y,
-        bool BoolValue = false, string StringValue = "");
+        bool BoolValue = false, string StringValue = "", ManualNodeSettings? Manual = null);
     private sealed record ProjectData(int Version, PlacedNode[] Nodes, string[] Outputs);
 
     private static bool IsProject(string path) =>
@@ -317,7 +319,7 @@ internal sealed class Workspace : IGraphSessionHost
                 !double.IsFinite(n.X) || !double.IsFinite(n.Y) || Math.Max(Math.Abs(n.X), Math.Abs(n.Y)) > 1e7 ||
                 !positions.TryAdd(n.Id, new Point(n.X, n.Y)))
                 throw new InvalidDataException("Проверьте узлы и координаты проекта.");
-            commands.Add(new AddNode(n.Id, n.Type, n.Value, n.BoolValue, n.StringValue ?? ""));
+            commands.Add(new AddNode(n.Id, n.Type, n.Value, n.BoolValue, n.StringValue ?? "", n.Manual));
             if (NodeCatalog.IsOutputType(n.Type)) commands.Add(new SetOutput(n.Id, false));
         }
         foreach (var n in data.Nodes)
@@ -334,7 +336,7 @@ internal sealed class Workspace : IGraphSessionHost
     {
         if (!IsProject(path)) throw new InvalidDataException("Используйте расширение .nvp.");
         var data = new ProjectData(1, Graph.Nodes.Select(n => new PlacedNode(n.Id, n.Type, n.Value,
-            n.Inputs, Positions[n.Id].X, Positions[n.Id].Y, n.BoolValue, n.StringValue)).ToArray(), Graph.Outputs.ToArray());
+            n.Inputs, Positions[n.Id].X, Positions[n.Id].Y, n.BoolValue, n.StringValue, n.Manual)).ToArray(), Graph.Outputs.ToArray());
         Write(path, JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
         Source = Path.GetFullPath(path);
         saved = frame.Serial;

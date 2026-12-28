@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 
 namespace Graph.Core;
@@ -155,10 +156,16 @@ public static class GraphEngine
             if (cache != null)
             {
                 var key = new StringBuilder().Append(node.Type).Append('|');
-                if (NodeCatalog.IsOutputType(node.Type)) key.Append(node.Id).Append('|');
+                if (NodeCatalog.IsOutputType(node.Type) || !IsBuiltInType(node.Type))
+                    key.Append(node.Id).Append('|');
                 key.Append(BitConverter.DoubleToInt64Bits(node.Value)).Append('|');
                 key.Append(node.BoolValue ? '1' : '0').Append('|');
                 key.Append(node.StringValue.Length).Append(':').Append(node.StringValue).Append('|');
+                if (ManualNodeSettings.IsManual(node.Type))
+                {
+                    string manualJson = JsonSerializer.Serialize(node.Manual ?? new ManualNodeSettings());
+                    key.Append(manualJson.Length).Append(':').Append(manualJson).Append('|');
+                }
                 foreach (var (port, sourceId) in node.Inputs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
                     key.Append(port).Append('=').Append(fingerprints[sourceId]).Append(';');
                 fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())));
@@ -177,7 +184,7 @@ public static class GraphEngine
             else
             {
                 var sw = Stopwatch.StartNew();
-                result = ComputeNode(node, Num, Bool, Pt, NumList, PtList, Any);
+                result = ComputeNode(node, values, cancellationToken, Num, Bool, Pt, NumList, PtList, Any);
                 sw.Stop();
                 durationMs = sw.Elapsed.TotalMilliseconds;
 
@@ -201,8 +208,30 @@ public static class GraphEngine
         }
     }
 
+    private static bool IsBuiltInType(string type) => type switch
+    {
+        "Number" or "Boolean" or "String" or
+        "AiPromptNode" or "McpToolNode" or
+        "Add" or "Subtract" or "Multiply" or "Divide" or "Power" or "Abs" or "Round" or "Min" or "Max" or "Sin" or "Cos" or
+        "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" or "If" or
+        "Range" or "LinSpace" or "ListCount" or "ListGet" or "ListJoin" or "GridPoints" or "PointsZip" or
+        "Point" or "Line" or "Circle" or "Arc" or "Polyline" or "LineChain" or "LineZip" or "CircleAtPoints" or "TotalLength" or
+        "Move" or "Rotate" or "Scale" or "Mirror" or "ArrayLinear" or "ArrayRadial" => true,
+        _ => false
+    };
+
+    private static object ExecuteDynamicNode(Node node, IReadOnlyDictionary<string, object> values, CancellationToken cancellationToken)
+    {
+        var inputMap = new Dictionary<string, object>(node.Inputs.Count, StringComparer.Ordinal);
+        foreach (var (port, sourceId) in node.Inputs)
+            inputMap[port] = values[sourceId];
+        return NodeCatalog.Execute(new NodeExecutionContext(node.Id, node.Type, inputMap, cancellationToken));
+    }
+
     private static object ComputeNode(
         Node node,
+        IReadOnlyDictionary<string, object> values,
+        CancellationToken cancellationToken,
         Func<string, double> Num,
         Func<string, bool> Bool,
         Func<string, Point2> Pt,
@@ -216,6 +245,7 @@ public static class GraphEngine
             "Number" => node.Value,
             "Boolean" => node.BoolValue,
             "String" => node.StringValue,
+            "AiPromptNode" or "McpToolNode" => (node.Manual ?? new ManualNodeSettings()).ReadPinned(node.Type, node.Id),
 
             // Математика
             "Add" => Num("a") + Num("b"),
@@ -268,7 +298,7 @@ public static class GraphEngine
             "ArrayLinear" => MakeArrayLinear(node.Id, Any("geometry"), Num("dx"), Num("dy"), Num("count")),
             "ArrayRadial" => MakeArrayRadial(node.Id, Any("geometry"), Num("cx"), Num("cy"), Num("count"), Num("totalAngleDeg")),
 
-            _ => throw new InvalidOperationException(node.Type)
+            _ => ExecuteDynamicNode(node, values, cancellationToken)
         };
     }
 

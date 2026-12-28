@@ -2,7 +2,7 @@
 
 Цель проекта — дать инженеру возможность собрать параметрический граф вручную или с помощью AI-агента, проверить результат и управляемо применить его к чертежу. Граф должен оставаться понятным и редактируемым без подключения к модели ИИ.
 
-**Реализовано v0.6 — параметрическая связь с DWG без дублирования.** Завершены приёмка v0.4.2, стабилизация v0.4.3, чтение nanoCAD v0.5A, общая сессия WPF ↔ MCP v0.5B, временная геометрия v0.5C и параметрическая синхронизация v0.6 (136/136 автотестов + полный живой прогон в nanoCAD 26: 10× `NVPSYNC`, переоткрытие DWG, конфликт ручной правки, `requestId` и откат транзакции). Следующий шаг — **v0.7 (расширения: подграфы, внешние библиотеки C#)**.
+**Реализовано v0.7 — расширения: подграфы, внешние библиотеки C# и управляемые AI/MCP-узлы.** Завершены приёмка v0.4.2, стабилизация v0.4.3, чтение nanoCAD v0.5A, общая сессия WPF ↔ MCP v0.5B, временная геометрия v0.5C, параметрическая синхронизация v0.6 и расширения v0.7 (**150/150** автотестов в 8 наборах + живое подтверждение единой отмены `NVPSYNC 60×35 → 80×50 → 1× Ctrl+Z → 60×35` в nanoCAD 26). Следующий шаг — **v0.8 (3D и BIM)**.
 
 ## Цели и инварианты
 
@@ -179,6 +179,16 @@ P0 нужен для первого редактора и доступа к яд
   - ручная правка (`_MOVE _L`): `конфликтов 1`;
   - `cad-request-apply req-v06-1` → `pending_approval` → `NVPAPPLY` → `applied` → повтор `req-v06-1` → `duplicate_ignored`;
   - `NVPTESTROLLBACK`: откат внутри транзакции подтверждён (`объектов до = 3, после = 3`).
+
+### Расширения · v0.7
+
+Выполнено: **150/150** автономных проверок в 8 наборах (включая новый `Graph.Extensions.Tests` 13/13) и живое закрытие хвоста отмены v0.6 в отдельном сеансе nanoCAD `26.0.7714.4962` (`artifacts/v0.7/Graph.NanoCad.dll`).
+
+- [x] **Пакет 7.1 — Переиспользуемые подграфы (`.nvpsub.json`):** [Subgraphs.cs](src/Graph.Core/Subgraphs.cs) — сохранение/загрузка, атомарный импорт каталога, изоляция внутренних ID геометрии (`{nodeId}.{port}.{index}`) для нескольких экземпляров (включая тёплый кэш), запрет прямой и взаимной рекурсии (`subgraph_cycle`), лимиты глубины (`8`) и развёртки (`4096`).
+- [x] **Пакет 7.2 — Внешние библиотеки узлов C# (`.dll`):** [NodeModules.cs](src/Graph.Core/NodeModules.cs), [NodeModuleLoader.cs](src/Graph.Core/NodeModuleLoader.cs) — загрузка доверенных `IGraphNodeModule` через `AssemblyLoadContext` без пересборки `Graph.Core`, проверка `ContractVersion == 1`, защита от конфликтов типов и битых сборок. Пример расширения: [SampleNodeLibrary](examples/extensions/SampleNodeLibrary) (`Sample.Rectangle`, `Sample.DiagonalLength`).
+- [x] **Пакет 7.3 — Управляемые AI/MCP-узлы (`AiPromptNode`, `McpToolNode`):** [ManualNode.cs](src/Graph.Core/ManualNode.cs), [ManualNodeRunner.cs](src/Graph.Editing/ManualNodeRunner.cs) — строго ручной запуск (`ManualOnly = true`; `AutoRun` использует зафиксированный ответ и не вызывает внешние источники), `TimeoutMs` + отмена, сохранение предыдущего ответа при ошибке/тайм-ауте, защита от секретов/API-ключей (`sensitive_data`), round-trip в JSON v1 и NVP.
+- [x] **Пакет 7.4 — Интеграция в хосты:** флаги `--ext <dll>`, `--ext-dir <dir>`, `--subgraphs <dir>` в `Graph.Cli`, `Graph.Mcp.Server` и `Graph.Editor.Wpf`; динамическое обновление `node_search`, `node_describe`, `graph://catalog/nodes`, `graph://schema/version/1` (с сохранением инварианта L0–L4); в WPF — сохранение/импорт подграфа, загрузка `.dll`, ленивый fallback символов в `GraphCanvas`, инспектор ручного запуска/сброса фиксации (заголовок `Graph Editor · 0.7`).
+- [x] **Пакет 7.5 — Закрытие хвоста отмены v0.6:** в [CadReadBridge.cs](src/Graph.NanoCad/CadReadBridge.cs) 4 read-only метода (`CaptureInteractiveSelection`, `GetLayers`, `GetSelection`, `BuildDocumentInfo`) переведены с `doc.LockDocument(Read) + StartTransaction()` на `StartOpenCloseTransaction()`. Подтверждено вживую в nanoCAD 26: `NVPSYNC (60×35)` → `NVPSYNC (80×50)` → **`1× Ctrl+Z`** возвращает все 3 линии (`Handle=[536,537,538]`) точно к `120×35` (`totalLen=258.9244`).
 
 ## Порядок работ после стабилизации
 

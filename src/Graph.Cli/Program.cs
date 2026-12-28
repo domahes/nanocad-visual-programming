@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -13,6 +14,54 @@ internal static class Program
     private static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+        var extFiles = new List<string>();
+        var extDirs = new List<string>();
+        var subgraphDirs = new List<string>();
+        var remaining = new List<string>();
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--ext" when i + 1 < args.Length:
+                    extFiles.Add(args[++i]);
+                    break;
+                case "--ext-dir" when i + 1 < args.Length:
+                    extDirs.Add(args[++i]);
+                    break;
+                case "--subgraphs" when i + 1 < args.Length:
+                    subgraphDirs.Add(args[++i]);
+                    break;
+                case "--ext" or "--ext-dir" or "--subgraphs":
+                    Console.Error.WriteLine($"Опция {args[i]} требует путь.");
+                    return 2;
+                default:
+                    remaining.Add(args[i]);
+                    break;
+            }
+        }
+
+        try
+        {
+            foreach (string dll in extFiles)
+                NodeModuleLoader.LoadAssembly(dll);
+            foreach (string dir in extDirs)
+                NodeModuleLoader.LoadDirectory(dir);
+            foreach (string path in subgraphDirs)
+            {
+                if (path.EndsWith(".nvpsub.json", StringComparison.OrdinalIgnoreCase))
+                    Subgraphs.LoadFile(path);
+                else
+                    Subgraphs.LoadDirectory(path);
+            }
+        }
+        catch (Exception e) when (e is GraphException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Console.Error.WriteLine(e.Message);
+            return 1;
+        }
+
+        args = remaining.ToArray();
         if (args.Length > 0 && string.Equals(args[0], "cad-inspect", StringComparison.OrdinalIgnoreCase))
             return RunCadInspect(args);
         if (args.Length > 0 && string.Equals(args[0], "cad-preview", StringComparison.OrdinalIgnoreCase))
@@ -26,12 +75,12 @@ internal static class Program
 
         if (args.Length != 1 && (args.Length != 3 || args[1] != "--svg"))
         {
-            Console.Error.WriteLine("Graph.Cli <graph.json> [--svg <preview.svg>]");
+            Console.Error.WriteLine("Graph.Cli <graph.json> [--svg <preview.svg>] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
             Console.Error.WriteLine("Graph.Cli cad-inspect [--pipe <name>] [--doc <documentId>] [--model] [--json]");
-            Console.Error.WriteLine("Graph.Cli cad-preview (<graph.json> | --clear) [--pipe <name>] [--doc <documentId>] [--color <aci>] [--lease-ms <ms>] [--json]");
+            Console.Error.WriteLine("Graph.Cli cad-preview (<graph.json> | --clear) [--pipe <name>] [--doc <documentId>] [--color <aci>] [--lease-ms <ms>] [--json] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
             Console.Error.WriteLine("Graph.Cli cad-bindings [--pipe <name>] [--doc <documentId>] [--json]");
-            Console.Error.WriteLine("Graph.Cli cad-plan <graph.json> [--key <name>] [--pipe <name>] [--doc <documentId>] [--json]");
-            Console.Error.WriteLine("Graph.Cli cad-request-apply <graph.json> --request-id <id> [--key <name>] [--overwrite] [--pipe <name>] [--doc <documentId>] [--json]");
+            Console.Error.WriteLine("Graph.Cli cad-plan <graph.json> [--key <name>] [--pipe <name>] [--doc <documentId>] [--json] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
+            Console.Error.WriteLine("Graph.Cli cad-request-apply <graph.json> --request-id <id> [--key <name>] [--overwrite] [--pipe <name>] [--doc <documentId>] [--json] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
             return 2;
         }
         try

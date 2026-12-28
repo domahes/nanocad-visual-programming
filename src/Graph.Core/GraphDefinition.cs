@@ -25,13 +25,16 @@ internal sealed record Node(
     double Value,
     IReadOnlyDictionary<string, string> Inputs,
     bool BoolValue = false,
-    string StringValue = "");
+    string StringValue = "",
+    ManualNodeSettings? Manual = null);
 
 internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<string> Outputs)
 {
     internal const int MaxNodes = 256;
 
-    public static GraphDefinition Parse(string json)
+    // Directory imports can refer to other definitions in the same batch.
+    // Validate their ports before any new type becomes globally visible.
+    public static GraphDefinition Parse(string json, IReadOnlyDictionary<string, NodeDescriptor>? additional = null)
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -47,7 +50,7 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
         var nodes = new Dictionary<string, Node>(StringComparer.Ordinal);
         foreach (var item in source.EnumerateArray())
         {
-            var node = ReadNode(item, nodes.Count);
+            var node = ReadNode(item, nodes.Count, additional);
             if (!nodes.TryAdd(node.Id, node))
                 throw new GraphException($"Повторный id узла «{node.Id}».");
         }
@@ -59,7 +62,7 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
         foreach (var target in targets.EnumerateArray())
         {
             string id = ReadId(target, "outputs");
-            if (!nodes.TryGetValue(id, out var node) || !NodeCatalog.IsOutputType(node.Type))
+            if (!nodes.TryGetValue(id, out var node) || Describe(node.Type, additional)?.IsOutputCandidate != true)
                 throw new GraphException($"Выход «{id}» должен ссылаться на геометрический узел (Line, Circle, Arc, Polyline или GeometryList).");
             if (outputs.Contains(id))
                 throw new GraphException($"Повторный выход «{id}».");
@@ -68,7 +71,10 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
         return new GraphDefinition(nodes, outputs);
     }
 
-    private static Node ReadNode(JsonElement item, int index)
+    private static NodeDescriptor? Describe(string type, IReadOnlyDictionary<string, NodeDescriptor>? additional) =>
+        additional?.GetValueOrDefault(type) ?? (NodeCatalog.TryDescribe(type, out var known) ? known : null);
+
+    private static Node ReadNode(JsonElement item, int index, IReadOnlyDictionary<string, NodeDescriptor>? additional)
     {
         if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var key))
             throw new GraphException($"nodes[{index}] должен быть объектом с полем id.");
@@ -101,13 +107,20 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
                 throw new GraphException($"Узел «{id}» требует строковое значение в value.");
             return new Node(id, type, 0, inputs, StringValue: value.GetString()!);
         }
+        if (ManualNodeSettings.IsManual(type))
+        {
+            CheckFields(item, id, "id", "type", "manual");
+            var manual = ManualNodeSettings.Parse(item.GetProperty("manual"), type, id);
+            return new Node(id, type, 0, inputs, Manual: manual);
+        }
 
-        if (!NodeCatalog.Types.Contains(type))
+        var descriptor = Describe(type, additional);
+        if (descriptor == null)
             throw new GraphException($"Узел «{id}» имеет неизвестный тип «{type}».", "unknown_type", id);
-        var ports = NodeCatalog.Ports(type);
+        var ports = descriptor.Inputs.Select(p => p.Name).ToArray();
         CheckFields(item, id, "id", "type", "inputs");
         var links = item.GetProperty("inputs");
-        CheckFields(links, $"{id}.inputs", ports.ToArray());
+        CheckFields(links, $"{id}.inputs", ports);
         foreach (string port in ports)
             inputs.Add(port, ReadId(links.GetProperty(port), $"{id}.{port}"));
         return new Node(id, type, 0, inputs);
@@ -124,7 +137,7 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
         && s.All(c => char.IsLetterOrDigit(c) || c is '_' or '-');
 
     // JsonDocument accepts duplicate keys. Reject them before any value is used for drawing.
-    private static void CheckFields(JsonElement element, string path, params string[] names)
+    internal static void CheckFields(JsonElement element, string path, params string[] names)
     {
         if (element.ValueKind != JsonValueKind.Object)
             throw new GraphException($"Ожидался объект «{path}».");

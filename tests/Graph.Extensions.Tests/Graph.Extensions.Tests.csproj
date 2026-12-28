@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Graph.Core/Graph.Core.csproj" />
+    <ProjectReference Include="../../src/Graph.Editing/Graph.Editing.csproj" />
+    <ProjectReference Include="../../src/Graph.Editor.Wpf/Graph.Editor.Wpf.csproj" />
+    <ProjectReference Include="../../src/Graph.CadBridge/Graph.CadBridge.csproj" />
+  </ItemGroup>
+</Project>

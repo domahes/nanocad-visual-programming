@@ -6,12 +6,13 @@ using Graph.Core;
 namespace Graph.Editing;
 
 public abstract record GraphCommand;
-public sealed record AddNode(string Id, string Type, double Value = 0, bool BoolValue = false, string StringValue = "") : GraphCommand;
+public sealed record AddNode(string Id, string Type, double Value = 0, bool BoolValue = false, string StringValue = "", ManualNodeSettings? Manual = null) : GraphCommand;
 public sealed record RemoveNode(string Id) : GraphCommand;
 public sealed record RenameNode(string Id, string NewId) : GraphCommand;
 public sealed record SetNumber(string Id, double Value) : GraphCommand;
 public sealed record SetBoolean(string Id, bool Value) : GraphCommand;
 public sealed record SetString(string Id, string Value) : GraphCommand;
+public sealed record SetManualSettings(string Id, ManualNodeSettings Settings) : GraphCommand;
 public sealed record Connect(string Source, string Target, string Port) : GraphCommand;
 public sealed record Disconnect(string Target, string Port) : GraphCommand;
 public sealed record SetOutput(string Id, bool Enabled) : GraphCommand;
@@ -30,7 +31,8 @@ public sealed record EditorNode(
     double Value,
     IReadOnlyDictionary<string, string> Inputs,
     bool BoolValue = false,
-    string StringValue = "");
+    string StringValue = "",
+    ManualNodeSettings? Manual = null);
 public sealed record Diagnostic(string Code, string Message, string? NodeId = null, string? Port = null);
 public sealed record GraphPreview(
     IReadOnlyList<EditorNode> Nodes,

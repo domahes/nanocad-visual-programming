@@ -21,6 +21,9 @@ internal sealed partial class EditorView : DockPanel
     private readonly StackPanel watchPanel = new();
     private readonly StackPanel reviewDetails = new() { Visibility = Visibility.Collapsed };
     private UIElement library = null!;
+    private StackPanel libraryEntriesPanel = null!;
+    private TextBox librarySearch = null!;
+    private readonly HashSet<string> runningManualNodes = new(StringComparer.Ordinal);
     private Button arrange = null!;
     private readonly TextBlock zoom = Label("", 13, Text, true);
     private readonly TextBlock fileName = Label("", 14, Text, true);
@@ -146,7 +149,14 @@ internal sealed partial class EditorView : DockPanel
         DockItem(pane, help, Dock.Bottom);
         var list = new StackPanel { Margin = new Thickness(12, 18, 12, 12) };
         list.Children.Add(Heading("Библиотека"));
+        var extRow = Row(
+            Tool("subgraph", "Сохранить текущий граф как подграф (.nvpsub.json)", SaveAsSubgraph, "Подграф", Gold),
+            Tool("open", "Импортировать подграф (.nvpsub.json)", ImportSubgraph, null, Gold),
+            Tool("module", "Загрузить модуль узлов (.dll)", LoadNodeModule, null, Blue));
+        extRow.Margin = new Thickness(0, -4, 0, 10);
+        list.Children.Add(extRow);
         var search = Input();
+        librarySearch = search;
         var placeholder = Label("Поиск узлов", 12, Muted);
         placeholder.IsHitTestVisible = false;
         placeholder.Margin = new Thickness(4, 0, 0, 0);
@@ -160,7 +170,22 @@ internal sealed partial class EditorView : DockPanel
         box.Padding = new Thickness(9, 2, 5, 2);
         box.Margin = new Thickness(2, 0, 2, 14);
         list.Children.Add(box);
-        var entries = new Dictionary<string, Button>();
+        libraryEntriesPanel = new StackPanel();
+        list.Children.Add(libraryEntriesPanel);
+        RebuildLibraryList();
+        search.TextChanged += (_, _) =>
+        {
+            placeholder.Visibility = search.Text.Length > 0 ? Visibility.Hidden : Visibility.Visible;
+            FilterLibraryList();
+        };
+        pane.Children.Add(Scroll(list));
+        return new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 1, 0), Child = pane };
+    }
+
+    internal void RebuildLibraryList()
+    {
+        if (libraryEntriesPanel == null) return;
+        libraryEntriesPanel.Children.Clear();
         foreach (var desc in NodeCatalog.All)
         {
             string type = desc.Type;
@@ -174,18 +199,21 @@ internal sealed partial class EditorView : DockPanel
             var add = Action(content, $"Добавить узел «{desc.DisplayName}» — {desc.Description}", () => Add(type));
             add.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             add.Padding = new Thickness(9, 9, 9, 9);
-            entries.Add(type, add);
-            list.Children.Add(add);
+            add.Tag = type;
+            libraryEntriesPanel.Children.Add(add);
         }
-        search.TextChanged += (_, _) =>
+        FilterLibraryList();
+    }
+
+    private void FilterLibraryList()
+    {
+        if (libraryEntriesPanel == null || librarySearch == null) return;
+        var matched = NodeCatalog.Search(librarySearch.Text).Select(d => d.Type).ToHashSet(StringComparer.Ordinal);
+        foreach (UIElement child in libraryEntriesPanel.Children)
         {
-            placeholder.Visibility = search.Text.Length > 0 ? Visibility.Hidden : Visibility.Visible;
-            var matched = NodeCatalog.Search(search.Text).Select(d => d.Type).ToHashSet(StringComparer.Ordinal);
-            foreach (var (type, button) in entries)
-                button.Visibility = matched.Contains(type) ? Visibility.Visible : Visibility.Collapsed;
-        };
-        pane.Children.Add(Scroll(list));
-        return new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 1, 0), Child = pane };
+            if (child is Button b && b.Tag is string type)
+                b.Visibility = matched.Contains(type) ? Visibility.Visible : Visibility.Collapsed;
+        }
     }
 
     private UIElement Floor()

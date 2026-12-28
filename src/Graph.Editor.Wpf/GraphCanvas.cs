@@ -33,8 +33,13 @@ internal sealed class GraphCanvas : Surface
     private const double W = Workspace.Width, H = Workspace.Height;
     private const double SocketY = 79, FirstY = 63, Gap = 32;
     private static readonly Brush Body = Ink("222732"), Frame = Ink("424B5A"), InputFill = Ink("181D26");
-    private static readonly Dictionary<string, Geometry> Symbols =
-        NodeCatalog.Types.ToDictionary(t => t, t => Geometry.Parse(Glyph(t)));
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Geometry> Symbols = new(StringComparer.Ordinal);
+    private static Geometry SymbolOf(string type) => Symbols.GetOrAdd(type, t =>
+    {
+        var g = Geometry.Parse(Glyph(t));
+        if (g.CanFreeze) g.Freeze();
+        return g;
+    });
 
     private Workspace state = null!;
     private IReadOnlyList<EditorNode> nodes = Array.Empty<EditorNode>();
@@ -369,7 +374,7 @@ internal sealed class GraphCanvas : Surface
         dc.DrawRoundedRectangle(Shadow, null, new Rect(0, 4, W, cardH), 9, 9);
         dc.DrawRoundedRectangle(Body, new Pen(edge, chosen ? 2 : 1.1), rect, 9, 9);
         dc.PushTransform(new TranslateTransform(11, 11));
-        dc.DrawGeometry(null, new Pen(color, 1.9), Symbols[node.Type]);
+        dc.DrawGeometry(null, new Pen(color, 1.9), SymbolOf(node.Type));
         dc.Pop();
         Caption(dc, node.Id, 37, 20, 14, Text, 82, true);
         Caption(dc, node.Type, 118, 21, 11, color, 84, align: TextAlignment.Right);
@@ -389,6 +394,18 @@ internal sealed class GraphCanvas : Surface
         {
             dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
             Caption(dc, node.StringValue, 23, SocketY, 14, Text, W - 46, mono: true);
+        }
+        else if (ManualNodeSettings.IsManual(node.Type))
+        {
+            var manual = node.Manual ?? new ManualNodeSettings();
+            bool hasPin = manual.PinnedValue != null;
+            bool stale = hasPin && manual.IsStale(node.Type);
+            Brush stateColor = !hasPin ? Red : stale ? Gold : Green;
+            string statusText = !hasPin ? "Требуется запуск" : stale ? "Устарел · фикс." : "Зафиксирован";
+            string snippet = !hasPin ? "ручной режим" : manual.PinnedValue!.Replace('\r', ' ').Replace('\n', ' ');
+            dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
+            Caption(dc, statusText, 23, 70, 11.5, stateColor, W - 46, bold: true);
+            Caption(dc, snippet, 23, 89, 11.5, Muted, W - 46, mono: true);
         }
         int i = 0;
         foreach (var port in NodeCatalog.Ports(node.Type))

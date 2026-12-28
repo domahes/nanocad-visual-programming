@@ -60,7 +60,8 @@ public static class GraphDiffBuilder
             (b.Type != afterMap[id].Type ||
              b.Value != afterMap[id].Value ||
              b.BoolValue != afterMap[id].BoolValue ||
-             b.StringValue != afterMap[id].StringValue))
+             b.StringValue != afterMap[id].StringValue ||
+             b.Manual != afterMap[id].Manual))
             .OrderBy(x => x, StringComparer.Ordinal).ToArray();
 
         static HashSet<string> LinksOf(IReadOnlyList<EditorNode> list) =>
@@ -124,7 +125,7 @@ public static class GraphDiffBuilder
             commands.Add(new RemoveNode(existing.Id));
         foreach (var node in target.Nodes.Values)
         {
-            commands.Add(new AddNode(node.Id, node.Type, node.Value, node.BoolValue, node.StringValue));
+            commands.Add(new AddNode(node.Id, node.Type, node.Value, node.BoolValue, node.StringValue, node.Manual));
             if (NodeCatalog.IsOutputType(node.Type))
                 commands.Add(new SetOutput(node.Id, false));
         }

@@ -50,7 +50,7 @@ internal sealed class Draft
         if (diagnostics.Count > 0)
             return new(nodes, outputs, null, diagnostics.AsReadOnly(), IsStale: false, Watch: null);
 
-        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs, n.BoolValue, n.StringValue));
+        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs, n.BoolValue, n.StringValue, n.Manual));
         var trace = new Dictionary<string, EvaluatedNode>(StringComparer.Ordinal);
         try
         {
@@ -99,7 +99,17 @@ internal sealed class Draft
                     throw new GraphException($"Неизвестный тип «{add.Type}».", "unknown_type", add.Id);
                 if (!double.IsFinite(add.Value) || (add.Type != "Number" && add.Value != 0))
                     throw new GraphException($"Недопустимое значение узла «{add.Id}».", "invalid_value", add.Id);
-                if (!_nodes.TryAdd(add.Id, new EditorNode(add.Id, add.Type, add.Value, NoInputs, add.BoolValue, add.StringValue ?? "")))
+                ManualNodeSettings? manual = null;
+                if (ManualNodeSettings.IsManual(add.Type))
+                {
+                    manual = add.Manual ?? new ManualNodeSettings();
+                    manual.Validate(add.Type, add.Id);
+                }
+                else if (add.Manual != null)
+                {
+                    throw new GraphException("Параметры ручного запуска недоступны этому узлу.", "invalid_manual_node", add.Id);
+                }
+                if (!_nodes.TryAdd(add.Id, new EditorNode(add.Id, add.Type, add.Value, NoInputs, add.BoolValue, add.StringValue ?? "", manual)))
                     throw new GraphException($"Повторный id узла «{add.Id}».", "duplicate_id", add.Id);
                 if (NodeCatalog.IsOutputType(add.Type)) _outputs.Add(add.Id);
                 break;
@@ -123,6 +133,14 @@ internal sealed class Draft
                 if (strNode.Type != "String" || setStr.Value == null)
                     throw new GraphException("Требуется узел String и строка.", "invalid_value", setStr.Id);
                 _nodes[setStr.Id] = strNode with { StringValue = setStr.Value };
+                break;
+
+            case SetManualSettings setManual:
+                var manualNode = Get(setManual.Id);
+                if (setManual.Settings == null)
+                    throw new GraphException("Требуются параметры ручного запуска.", "invalid_manual_node", setManual.Id);
+                setManual.Settings.Validate(manualNode.Type, manualNode.Id);
+                _nodes[setManual.Id] = manualNode with { Manual = setManual.Settings };
                 break;
 
             case RenameNode rename:

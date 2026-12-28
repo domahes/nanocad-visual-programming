@@ -65,7 +65,7 @@ function Build-GraphAssembly(
         [IO.File]::WriteAllBytes("$output/$name.dll", $buffer.ToArray())
     } finally { $buffer.Dispose() }
     if ($kind -ne 'DynamicallyLinkedLibrary') {
-        $framework = if ($name -like 'Graph.Editor.Wpf*' -or $name -eq 'Graph.Session.Tests') { 'Microsoft.WindowsDesktop.App' } else { 'Microsoft.NETCore.App' }
+        $framework = if ($name -like 'Graph.Editor.Wpf*' -or $name -in 'Graph.Session.Tests', 'Graph.Extensions.Tests') { 'Microsoft.WindowsDesktop.App' } else { 'Microsoft.NETCore.App' }
         @{runtimeOptions = @{tfm = 'net6.0'; framework = @{name = $framework; version = '6.0.0'}}} |
             ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$output/$name.runtimeconfig.json" -Encoding utf8
     }
@@ -73,14 +73,35 @@ function Build-GraphAssembly(
 }
 
 Add-RuntimeReferences 'Microsoft.NETCore.App'
+Build-GraphAssembly 'src/Graph.Core' 'DynamicallyLinkedLibrary'
 Build-GraphAssembly 'src/Graph.CadBridge' 'DynamicallyLinkedLibrary'
 Build-GraphAssembly 'tests/Graph.CadBridge.Tests' -ProjectReferences 'Graph.CadBridge'
 Build-GraphAssembly 'tests/Graph.Tests' -LinkCore
-Build-GraphAssembly 'src/Graph.Cli' -LinkCore -ProjectReferences 'Graph.CadBridge'
-Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Cli', 'Graph.CadBridge'
+Build-GraphAssembly 'src/Graph.Cli' -ProjectReferences 'Graph.Core', 'Graph.CadBridge'
+Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Core', 'Graph.Cli', 'Graph.CadBridge'
+
+# Build sample external C# node module into <OutDir>/extensions/SampleNodeLibrary.dll
+$extOut = Join-Path $output 'extensions'
+[void][IO.Directory]::CreateDirectory($extOut)
+$sampleProj = Join-Path $root 'examples/extensions/SampleNodeLibrary'
+$sampleTrees = foreach ($file in Get-ChildItem -LiteralPath $sampleProj -Filter '*.cs' -File) {
+    [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file.FullName), $parse, $file.FullName)
+}
+$sampleRefs = [MetadataReference[]]$references.Values + [MetadataReference]::CreateFromFile("$output/Graph.Core.dll")
+$sampleComp = [CSharpCompilation]::Create('SampleNodeLibrary', [SyntaxTree[]]$sampleTrees, [MetadataReference[]]$sampleRefs,
+    [CSharpCompilationOptions]::new([OutputKind]::DynamicallyLinkedLibrary).WithNullableContextOptions([NullableContextOptions]::Enable))
+$sampleBuf = [IO.MemoryStream]::new()
+try {
+    $sampleRes = $sampleComp.Emit($sampleBuf)
+    foreach ($diag in $sampleRes.Diagnostics) {
+        if ($diag.Severity -in 'Warning', 'Error') { Write-Host $diag.ToString() }
+    }
+    if (!$sampleRes.Success) { throw "Compilation failed: SampleNodeLibrary" }
+    [IO.File]::WriteAllBytes("$extOut/SampleNodeLibrary.dll", $sampleBuf.ToArray())
+} finally { $sampleBuf.Dispose() }
+Write-Host "Built $extOut/SampleNodeLibrary.dll"
 
 if ($Editor -or $Mcp) {
-    Build-GraphAssembly 'src/Graph.Core' 'DynamicallyLinkedLibrary'
     Build-GraphAssembly 'src/Graph.Editing' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core'
     $sharedRefs = 'Graph.Core', 'Graph.Editing'
 }
@@ -100,6 +121,7 @@ if ($Editor) {
     Build-GraphAssembly 'tests/Graph.Editor.Wpf.Tests' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf')
     if ($Mcp) {
         Build-GraphAssembly 'tests/Graph.Session.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf')
+        Build-GraphAssembly 'tests/Graph.Extensions.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge')
     }
     $launcher = Join-Path $PSScriptRoot 'Start-Editor.cmd'
     $destination = Join-Path $output 'Start-Editor.cmd'

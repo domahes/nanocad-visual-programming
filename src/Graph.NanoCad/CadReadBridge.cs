@@ -103,15 +103,13 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     public static CadSelectionSnapshot CaptureInteractiveSelection(Document doc, ObjectId[] objectIds)
     {
         string docId = GetDocumentId(doc.Database);
-        using var lockDoc = doc.LockDocument(DocumentLockMode.Read, null, null, false);
-        using var tr = doc.Database.TransactionManager.StartTransaction();
+        using var tr = doc.Database.TransactionManager.StartOpenCloseTransaction();
         var entities = ReadEntities(tr, objectIds);
         var handles = entities.Select(e => e.Handle).ToArray();
         lock (Sync)
         {
             AuthorizedHandles[docId] = handles;
         }
-        tr.Commit();
 
         return new CadSelectionSnapshot(
             docId,
@@ -186,8 +184,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     public IReadOnlyList<CadLayerInfo> GetLayers(string? expectedDocumentId)
     {
         Document doc = ResolveActiveDocument(expectedDocumentId);
-        using var lockDoc = doc.LockDocument(DocumentLockMode.Read, null, null, false);
-        using var tr = doc.Database.TransactionManager.StartTransaction();
+        using var tr = doc.Database.TransactionManager.StartOpenCloseTransaction();
         var layerTable = (LayerTable)tr.GetObject(doc.Database.LayerTableId, OpenMode.ForRead);
         var layers = new List<CadLayerInfo>();
         foreach (ObjectId id in layerTable)
@@ -200,7 +197,6 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
                 layer.IsLocked,
                 layer.Color.ColorIndex));
         }
-        tr.Commit();
         return layers.OrderBy(l => l.Name, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
@@ -208,8 +204,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     {
         Document doc = ResolveActiveDocument(expectedDocumentId);
         string docId = GetDocumentId(doc.Database);
-        using var lockDoc = doc.LockDocument(DocumentLockMode.Read, null, null, false);
-        using var tr = doc.Database.TransactionManager.StartTransaction();
+        using var tr = doc.Database.TransactionManager.StartOpenCloseTransaction();
 
         string scope = "selection";
         var ids = new List<ObjectId>();
@@ -249,7 +244,6 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
         }
 
         var entities = ReadEntities(tr, ids);
-        tr.Commit();
         return new CadSelectionSnapshot(
             docId,
             SafeDocName(doc),
@@ -386,8 +380,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     private static CadDocumentInfo BuildDocumentInfo(Document doc)
     {
         string docId = GetDocumentId(doc.Database);
-        using var lockDoc = doc.LockDocument(DocumentLockMode.Read, null, null, false);
-        using var tr = doc.Database.TransactionManager.StartTransaction();
+        using var tr = doc.Database.TransactionManager.StartOpenCloseTransaction();
         var lt = (LayerTable)tr.GetObject(doc.Database.LayerTableId, OpenMode.ForRead);
         int layerCount = 0;
         foreach (ObjectId _ in lt) layerCount++;
@@ -395,7 +388,6 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
         var model = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
         int modelCount = 0;
         foreach (ObjectId oid in model) if (!oid.IsErased) modelCount++;
-        tr.Commit();
 
         var implied = doc.Editor.SelectImplied();
         int selCount = implied.Status == PromptStatus.OK && implied.Value != null

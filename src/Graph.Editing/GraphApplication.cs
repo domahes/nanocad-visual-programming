@@ -119,8 +119,6 @@ public sealed class GraphApplication
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    private static readonly string SchemaV1Json = BuildSchemaV1();
-
     private static string? LiteralType(NodeDescriptor node) =>
         node.HasNumericValue ? "number" :
         node.HasBooleanValue ? "boolean" :
@@ -139,6 +137,28 @@ public sealed class GraphApplication
             };
             if (LiteralType(node) is string literal)
                 properties["value"] = new { type = literal };
+            else if (ManualNodeSettings.IsManual(node.Type))
+            {
+                properties["manual"] = new
+                {
+                    type = "object",
+                    required = new[] { "manualOnly", "timeoutMs" },
+                    properties = new Dictionary<string, object>
+                    {
+                        ["manualOnly"] = new { @const = true },
+                        ["timeoutMs"] = new { type = "integer", minimum = 1, maximum = 120000 },
+                        ["prompt"] = new { type = "string" },
+                        ["serverId"] = new { type = "string" },
+                        ["toolName"] = new { type = "string" },
+                        ["argumentsJson"] = new { type = "string" },
+                        ["pinnedValue"] = new { type = "string" },
+                        ["pinnedAt"] = new { type = "string" },
+                        ["source"] = new { type = "string" },
+                        ["pinnedRequest"] = new { type = "string" }
+                    },
+                    additionalProperties = false
+                };
+            }
             else
             {
                 var ports = NodeCatalog.Ports(node.Type);
@@ -513,7 +533,7 @@ public sealed class GraphApplication
             return new ResourceContent(uri, "application/json", NodeCatalog.ToJson());
 
         if (string.Equals(uri, "graph://schema/version/1", StringComparison.Ordinal))
-            return new ResourceContent(uri, "application/schema+json", SchemaV1Json);
+            return new ResourceContent(uri, "application/schema+json", BuildSchemaV1());
 
         if (string.Equals(uri, "graph://examples/truss", StringComparison.Ordinal))
         {
@@ -638,7 +658,9 @@ public sealed class GraphApplication
                 {
                     string fields = LiteralType(node) is string literal
                         ? $"value ({literal})"
-                        : "inputs (" + string.Join(", ", node.Inputs.Select(p => $"{p.Name} → {p.Type}")) + ")";
+                        : ManualNodeSettings.IsManual(node.Type)
+                            ? "manual (manualOnly, timeoutMs, ...)"
+                            : "inputs (" + string.Join(", ", node.Inputs.Select(p => $"{p.Name} → {p.Type}")) + ")";
                     sb.AppendLine($"- {node.Type} ({node.DisplayName}) → {node.OutputType} | {fields}");
                 }
                 string outputTypes = string.Join(", ", NodeCatalog.All.Where(n => n.IsOutputCandidate).Select(n => n.Type));

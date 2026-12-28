@@ -172,6 +172,11 @@ internal static class Program
                         Check((string?)props["value"]!["type"] == node.Type.ToLowerInvariant() && props["inputs"] == null);
                         continue;
                     }
+                    if (ManualNodeSettings.IsManual(node.Type))
+                    {
+                        Check(props["manual"] != null && props["inputs"] == null && props["value"] == null);
+                        continue;
+                    }
                     var inputs = props["inputs"]!;
                     Check(!(bool)inputs["additionalProperties"]! && props["value"] == null);
                     var ports = NodeCatalog.Ports(node.Type);

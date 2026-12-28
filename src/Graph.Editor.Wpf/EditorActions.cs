@@ -394,6 +394,10 @@ internal sealed partial class EditorView
             box.Margin = new Thickness(0, 0, 0, 10);
             properties.Children.Add(box);
         }
+        else if (ManualNodeSettings.IsManual(node.Type))
+        {
+            ManualNodeInspector(node);
+        }
         else
         {
             Subheading("Входы");
@@ -748,6 +752,204 @@ internal sealed partial class EditorView
         {
             MessageBox.Show(Host, ex.Message, "Ошибка файла", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
+        }
+    }
+
+    private void SaveAsSubgraph()
+    {
+        if (workspace.PendingProposal != null || !CommitNumber() || !CommitRename()) return;
+        string json;
+        try { json = Document.ToJson(); }
+        catch (GraphException ex) { Message(ex.Message, true); return; }
+
+        var dialog = new SaveFileDialog
+        {
+            Filter = "Подграф (*.nvpsub.json)|*.nvpsub.json",
+            DefaultExt = ".nvpsub.json",
+            FileName = (Path.GetFileNameWithoutExtension(workspace.Source) ?? "subgraph") + ".nvpsub.json"
+        };
+        if (dialog.ShowDialog(Host) != true) return;
+        string path = dialog.FileName;
+        if (!path.EndsWith(".nvpsub.json", StringComparison.OrdinalIgnoreCase))
+            path += ".nvpsub.json";
+        string rawName = Path.GetFileName(path);
+        string idBase = rawName.EndsWith(".nvpsub.json", StringComparison.OrdinalIgnoreCase)
+            ? rawName.Substring(0, rawName.Length - ".nvpsub.json".Length)
+            : Path.GetFileNameWithoutExtension(path);
+        string subId = new string(idBase.Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' ? c : '_').ToArray());
+        if (subId.Length == 0) subId = "Subgraph";
+        if (subId.Length > 32) subId = subId.Substring(0, 32);
+
+        FileOperation(() =>
+        {
+            Subgraphs.Save(path, subId, idBase, json);
+            var desc = Subgraphs.LoadFile(path);
+            RebuildLibraryList();
+            Message($"Подграф «{desc.DisplayName}» ({desc.Type}) добавлен в библиотеку", false);
+        });
+    }
+
+    private void ImportSubgraph()
+    {
+        var dialog = new OpenFileDialog { Filter = "Подграфы (*.nvpsub.json)|*.nvpsub.json" };
+        if (dialog.ShowDialog(Host) != true) return;
+        FileOperation(() =>
+        {
+            var desc = Subgraphs.LoadFile(dialog.FileName);
+            RebuildLibraryList();
+            Message($"Импортирован подграф «{desc.DisplayName}» ({desc.Type})", false);
+        });
+    }
+
+    private void LoadNodeModule()
+    {
+        var dialog = new OpenFileDialog { Filter = "Библиотеки узлов (*.dll)|*.dll" };
+        if (dialog.ShowDialog(Host) != true) return;
+        FileOperation(() =>
+        {
+            var loaded = NodeModuleLoader.LoadAssembly(dialog.FileName);
+            RebuildLibraryList();
+            Message($"Загружен модуль «{loaded.ModuleId}» v{loaded.Version} ({loaded.NodeTypes.Count} узлов)", false);
+        });
+    }
+
+    private void ManualNodeInspector(EditorNode node)
+    {
+        var manual = node.Manual ?? new ManualNodeSettings();
+        bool running = runningManualNodes.Contains(node.Id);
+        bool hasPin = manual.PinnedValue != null;
+        bool stale = hasPin && manual.IsStale(node.Type);
+
+        Subheading("Ручной запуск (без автовыполнения)");
+        string badgeText = running ? "Выполняется…"
+            : !hasPin ? "Не зафиксирован · требуется ручной запуск"
+            : stale ? "Устарел · используется прошлый ответ"
+            : "Зафиксирован";
+        var badgeColor = running || stale ? Gold : hasPin ? Green : Red;
+        var badge = Label(badgeText, 12, badgeColor, true);
+        badge.TextWrapping = TextWrapping.Wrap;
+        badge.Margin = new Thickness(0, 0, 0, 4);
+        properties.Children.Add(badge);
+        if (hasPin && manual.PinnedAt is { } at)
+        {
+            var meta = Label($"{manual.Source} · {at.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC", 11, Muted);
+            meta.TextWrapping = TextWrapping.Wrap;
+            meta.Margin = new Thickness(0, 0, 0, 8);
+            properties.Children.Add(meta);
+        }
+
+        TextBox AddField(string title, string initial, Action<string> onCommit, bool multiline = false)
+        {
+            Subheading(title);
+            var boxInput = Input();
+            boxInput.Text = initial;
+            boxInput.FontFamily = Mono;
+            boxInput.FontSize = 12;
+            if (multiline)
+            {
+                boxInput.AcceptsReturn = true;
+                boxInput.TextWrapping = TextWrapping.Wrap;
+                boxInput.MinHeight = 54;
+                boxInput.VerticalContentAlignment = VerticalAlignment.Top;
+            }
+            boxInput.KeyDown += (_, e) =>
+            {
+                if (!multiline && e.Key == Key.Enter)
+                {
+                    onCommit(boxInput.Text);
+                    e.Handled = true;
+                }
+            };
+            boxInput.LostKeyboardFocus += (_, _) =>
+            {
+                if (Current?.Id == node.Id && boxInput.Text != initial)
+                    onCommit(boxInput.Text);
+            };
+            var box = Box(boxInput, Board, 6, 3);
+            box.BorderBrush = Line;
+            box.BorderThickness = new Thickness(1);
+            box.Margin = new Thickness(0, 0, 0, 6);
+            properties.Children.Add(box);
+            return boxInput;
+        }
+
+        void CommitManual(Func<ManualNodeSettings, ManualNodeSettings> update)
+        {
+            var latest = Document.Nodes.FirstOrDefault(n => n.Id == node.Id);
+            if (latest == null) return;
+            var currentManual = latest.Manual ?? new ManualNodeSettings();
+            var next = update(currentManual);
+            if (next == currentManual) return;
+            Apply(new SetManualSettings(node.Id, next));
+        }
+
+        if (node.Type == "AiPromptNode")
+        {
+            AddField("Запрос (Prompt)", manual.Prompt, text => CommitManual(m => m with { Prompt = text }), multiline: true);
+        }
+        else
+        {
+            AddField("Сервер MCP (serverId)", manual.ServerId, text => CommitManual(m => m with { ServerId = text.Trim() }));
+            AddField("Инструмент (toolName)", manual.ToolName, text => CommitManual(m => m with { ToolName = text.Trim() }));
+            AddField("Аргументы JSON", manual.ArgumentsJson, text => CommitManual(m => m with { ArgumentsJson = text }), multiline: true);
+        }
+
+        AddField("Тайм-аут, мс", manual.TimeoutMs.ToString(CultureInfo.InvariantCulture), text =>
+        {
+            if (int.TryParse(text.Trim(), out int ms)) CommitManual(m => m with { TimeoutMs = ms });
+            else Message("Тайм-аут должен быть целым числом (1..120000 мс).", true);
+        });
+
+        var actions = new StackPanel { Margin = new Thickness(0, 8, 0, 4) };
+        var runBtn = Tool("play", "Выполнить внешний запрос вручную и зафиксировать ответ",
+            () => _ = RunManualNodeAsync(node.Id), "Обновить вручную", Green, Ink("1E2B2A"));
+        runBtn.IsEnabled = !running;
+        runBtn.Margin = new Thickness(0, 0, 0, 6);
+        actions.Children.Add(runBtn);
+
+        var unpinBtn = Tool("close", "Сбросить зафиксированный ответ",
+            () => CommitManual(m => m.Unpin()), "Сбросить фиксацию", Muted, Field);
+        unpinBtn.IsEnabled = !running && hasPin;
+        actions.Children.Add(unpinBtn);
+        properties.Children.Add(actions);
+    }
+
+    private async System.Threading.Tasks.Task RunManualNodeAsync(string nodeId)
+    {
+        if (runningManualNodes.Contains(nodeId)) return;
+        var target = Document.Nodes.FirstOrDefault(n => n.Id == nodeId);
+        if (target == null || !ManualNodeSettings.IsManual(target.Type)) return;
+        Guid docId = Document.Id;
+        long baseRev = Document.Revision;
+        var settings = target.Manual ?? new ManualNodeSettings();
+        var model = workspace.ModelAdapter;
+        var tools = workspace.AllowedMcpTools;
+
+        runningManualNodes.Add(nodeId);
+        if (selected == nodeId) Select(nodeId);
+        try
+        {
+            var pinned = await ManualNodeRunner.RunAsync(target.Type, nodeId, settings, model, tools, CancellationToken.None);
+            if (Document.Id == docId && Document.Revision == baseRev)
+            {
+                runningManualNodes.Remove(nodeId);
+                workspace.Apply(workspace.Changes(new SetManualSettings(nodeId, pinned)));
+                Select(nodeId);
+                Message($"Ответ узла «{nodeId}» обновлён и зафиксирован", false);
+            }
+            else
+            {
+                Message($"Ответ узла «{nodeId}» отброшен: граф был изменён", true);
+            }
+        }
+        catch (GraphException ex)
+        {
+            Message($"{ex.Message} Предыдущий ответ сохранён.", true);
+        }
+        finally
+        {
+            if (runningManualNodes.Remove(nodeId) && selected == nodeId)
+                Select(nodeId);
         }
     }
 }

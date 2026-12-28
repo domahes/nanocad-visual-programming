@@ -1,6 +1,6 @@
 # Узловой граф для nanoCAD 26
 
-**v0.6 · параметрическая связь с DWG без дублирования.** В автономном редакторе WPF для Windows можно собрать граф из 43 типов узлов, открыть общую сессию кнопкой **MCP** для получения предложений агента и синхронизировать результат с объектами DWG по `Handle` (`NVPSYNC`, `NVPSYNCFORCE`, `NVPAPPLY`, `NVPTESTROLLBACK`). Плагин поддерживает чтение по Named Pipes (`NVPBRIDGE`, `NVPSELECT`, `NVPBRIDGESTOP`), временную геометрию (`NVPPREVIEW`, `NVPCLEAR`) и хранение привязок в `Xrecord` чертежа.
+**v0.7 · расширения (подграфы, внешние библиотеки C# и управляемые AI/MCP-узлы).** В автономном редакторе WPF для Windows можно собрать граф из 45 встроенных типов узлов (включая `AiPromptNode` и `McpToolNode` с ручным запуском и фиксацией ответа), переиспользовать подграфы `.nvpsub.json`, подключать внешние библиотеки узлов C# (`.dll`) без пересборки ядра, открывать общую сессию кнопкой **MCP** и синхронизировать результат с DWG по `Handle` (`NVPSYNC`, `NVPSYNCFORCE`, `NVPAPPLY`, `NVPTESTROLLBACK`).
 
 ![Редактор WPF с графом фермы, библиотекой узлов, свойствами и проекцией](docs/editor.png)
 
@@ -80,16 +80,30 @@ dotnet "$PWD\artifacts\v0.5B\Graph.Mcp.Server.dll" --root "$PWD\examples" --sess
 
 В этом режиме `graph_get` с `path: "session"` (или без `path`) возвращает живой документ WPF, а `graph_propose_changes` передаёт предложение прямо в окно редактора с проверкой `documentId`, `baseRevision` и защитой от конкурирующих предложений (`competing_proposal`). Удалённое принятие предложений запрещено (`forbidden`). Для подключения внешних серверов предусмотрен `McpStdioClient` (allowlist, тайм-ауты, проверка схемы), а для моделей ИИ — интерфейс `IGraphModelAdapter` с полным сохранением офлайн-режима.
 
+### Расширения (v0.7): подграфы, внешние модули `.dll` и управляемые AI/MCP-узлы
+
+- **Подграфы (`.nvpsub.json`)** — сохраните текущий граф кнопкой **Подграф** в библиотеке WPF (или через `Subgraphs.Save`), импортируйте через **Импорт** либо передайте `--subgraphs <dir>` в `Graph.Cli`, `Graph.Mcp.Server` или `Graph.Editor.Wpf`. Внутренние ID геометрии изолируются (`{nodeId}.{port}.{index}`), рекурсия (`subgraph_cycle`) и несовместимые порты отклоняются до регистрации.
+- **Внешние библиотеки узлов C# (`.dll`)** — реализуйте `IGraphNodeModule` (`ContractVersion = 1`) и загрузите сборку без пересборки `Graph.Core` через кнопку **Модуль .dll** или флаги `--ext <module.dll>` / `--ext-dir <dir>`. Пример расширения: [SampleNodeLibrary](examples/extensions/SampleNodeLibrary) (`Sample.Rectangle`, `Sample.DiagonalLength`), собираемый в `artifacts/v0.7/extensions/SampleNodeLibrary.dll`.
+- **Управляемые AI/MCP-узлы (`AiPromptNode`, `McpToolNode`)** — поддерживают только ручной запуск (`ManualOnly = true`), тайм-аут (`TimeoutMs`), сохранение прошлого ответа при ошибке/тайм-ауте и фиксацию результата в JSON v1 / `.nvp` без секретов (`sensitive_data`). Автопересчёт (`AutoRun`) использует зафиксированный ответ и не вызывает внешние источники.
+
+```powershell
+dotnet .\artifacts\v0.7\Graph.Cli.dll --ext .\artifacts\v0.7\extensions\SampleNodeLibrary.dll --subgraphs .\subgraphs .\graph.json
+dotnet .\artifacts\v0.7\Graph.Mcp.Server.dll --root .\examples --ext .\artifacts\v0.7\extensions\SampleNodeLibrary.dll --subgraphs .\subgraphs
+```
+
 ### Автономные проверки
 
 Выполните из корня репозитория после сборки с `-Editor -Mcp`. Тест WPF работает в STA, вызывает обработчики элементов управления, сохраняет тестовые проекты, экспорт и снимки в отдельном подкаталоге `artifacts/editor/`. MCP-тест запускает дочерний сервер по `stdio`. Ни один из этих тестов не запускает nanoCAD.
 
 ```powershell
-dotnet .\artifacts\local\Graph.Tests.dll
-dotnet .\artifacts\local\Graph.Cli.Tests.dll
-dotnet .\artifacts\local\Graph.Editing.Tests.dll
-dotnet .\artifacts\local\Graph.Editor.Wpf.Tests.dll
-dotnet .\artifacts\local\Graph.Mcp.Server.Tests.dll
+dotnet .\artifacts\v0.7\Graph.Tests.dll
+dotnet .\artifacts\v0.7\Graph.CadBridge.Tests.dll
+dotnet .\artifacts\v0.7\Graph.Cli.Tests.dll
+dotnet .\artifacts\v0.7\Graph.Editing.Tests.dll
+dotnet .\artifacts\v0.7\Graph.Editor.Wpf.Tests.dll
+dotnet .\artifacts\v0.7\Graph.Mcp.Server.Tests.dll
+dotnet .\artifacts\v0.7\Graph.Session.Tests.dll
+dotnet .\artifacts\v0.7\Graph.Extensions.Tests.dll
 ```
 
 Код возврата каждого процесса должен быть 0. Проверки WPF проходят без видимого окна. Диалоги, реальные жесты мышью и масштабирование Windows требуют ручной проверки. Проверки плана CAD охватывают преобразование данных до транзакции. Фактическое поведение платформы и совместимость со сторонними MCP-клиентами требуют отдельной приёмки.

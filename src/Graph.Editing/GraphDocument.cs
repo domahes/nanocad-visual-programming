@@ -46,7 +46,7 @@ public sealed class GraphDocument
         var commands = new List<GraphCommand>();
         foreach (var node in graph.Nodes.Values)
         {
-            commands.Add(new AddNode(node.Id, node.Type, node.Value, node.BoolValue, node.StringValue));
+            commands.Add(new AddNode(node.Id, node.Type, node.Value, node.BoolValue, node.StringValue, node.Manual));
             if (NodeCatalog.IsOutputType(node.Type)) commands.Add(new SetOutput(node.Id, false));
         }
         foreach (var node in graph.Nodes.Values)
@@ -85,10 +85,11 @@ public sealed class GraphDocument
             "Number" => (object)new { id = n.Id, type = n.Type, value = n.Value },
             "Boolean" => new { id = n.Id, type = n.Type, value = n.BoolValue },
             "String" => new { id = n.Id, type = n.Type, value = n.StringValue },
+            "AiPromptNode" or "McpToolNode" => new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() },
             _ => new { id = n.Id, type = n.Type, inputs = n.Inputs }
         });
         var json = JsonSerializer.Serialize(new { version = 1, nodes, outputs = preview.Outputs },
-            new JsonSerializerOptions { WriteIndented = true });
+            new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         if (System.Text.Encoding.UTF8.GetByteCount(json) > GraphApplication.MaxFileBytes)
             throw new GraphException("Экспортируемый граф больше 256 КиБ.", "file_too_large");
         return json;

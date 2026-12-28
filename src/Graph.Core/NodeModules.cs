@@ -1,0 +1,131 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+
+namespace Graph.Core;
+
+/// <summary>A trusted, in-process node library. All handlers must be deterministic and side-effect free.</summary>
+public interface IGraphNodeModule
+{
+    string ModuleId { get; }
+    Version Version { get; }
+    int ContractVersion { get; }
+    void RegisterNodes(IGraphNodeRegistry registry);
+}
+
+public interface IGraphNodeRegistry
+{
+    void Register(NodeDescriptor descriptor, Func<NodeExecutionContext, object> execute);
+}
+
+public sealed record NodeExecutionContext(
+    string Id,
+    string Type,
+    IReadOnlyDictionary<string, object> Inputs,
+    CancellationToken CancellationToken);
+
+internal static class NodeContract
+{
+    private static bool IsGeometry(string type) =>
+        type is "Line" or "Circle" or "Arc" or "Polyline" or "GeometryList" or "Geometry";
+
+    private static bool Known(string type) => IsGeometry(type) ||
+        type is "Number" or "Boolean" or "String" or "Point" or "NumberList" or "PointList" or "Any" or "List";
+
+    private static bool Identifier(string? text) => !string.IsNullOrWhiteSpace(text) &&
+        text.All(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.');
+
+    // A module must not be able to change its ports after registration.
+    internal static NodeDescriptor Freeze(NodeDescriptor d)
+    {
+        if (d == null || !Identifier(d.Type) || string.IsNullOrWhiteSpace(d.DisplayName) ||
+            string.IsNullOrWhiteSpace(d.Category) || d.Description == null || d.Inputs == null ||
+            !Known(d.OutputType) || (d.IsOutputCandidate && !IsGeometry(d.OutputType)) ||
+            d.HasBooleanValue || d.HasNumericValue || d.HasStringValue)
+            throw new GraphException("Недопустимое описание внешнего узла.", "invalid_node_descriptor");
+
+        var ports = d.Inputs.ToArray();
+        if (ports.Any(p => p == null || !GraphDefinition.IsValidId(p.Name) || !Known(p.Type) ||
+            string.IsNullOrWhiteSpace(p.DisplayName) || p.Description == null) ||
+            ports.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != ports.Length)
+            throw new GraphException($"Проверьте входы узла «{d.Type}».", "invalid_node_descriptor");
+        return d with
+        {
+            Inputs = Array.AsReadOnly(ports),
+            Constraints = Array.AsReadOnly(d.Constraints.ToArray())
+        };
+    }
+
+    internal static object Run(NodeDescriptor node, Func<NodeExecutionContext, object> execute, NodeExecutionContext context)
+    {
+        context.CancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            foreach (var port in node.Inputs)
+            {
+                if (!context.Inputs.TryGetValue(port.Name, out var value))
+                    throw new GraphException($"Нет входа «{context.Id}.{port.Name}».", "missing_input", context.Id, port.Name);
+                Check(value, port.Type, context.Id, port.Name);
+            }
+            if (context.Inputs.Count != node.Inputs.Count)
+                throw new GraphException($"Лишний вход узла «{context.Id}».", "unknown_port", context.Id);
+
+            var result = execute(context);
+            context.CancellationToken.ThrowIfCancellationRequested();
+            Check(result, node.OutputType, context.Id, null);
+            return Snapshot(result);
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested) { throw; }
+        catch (GraphException) { throw; }
+        catch (Exception ex)
+        {
+            throw new GraphException($"Вычисление узла «{context.Id}» ({node.Type}) завершилось ошибкой {ex.GetType().Name}.",
+                "node_execution_failed", context.Id);
+        }
+    }
+
+    private static bool Finite(Point2 p) => double.IsFinite(p.X) && double.IsFinite(p.Y);
+    private static bool ValidPoints(IReadOnlyList<Point2> points) =>
+        points.Count <= GraphEngine.MaxCollectionItems && points.All(Finite);
+
+    private static string? Shape(object item) => item switch
+    {
+        Segment s when Identifier(s.Id) && Finite(s.Start) && Finite(s.End) && s.Start != s.End => "Line",
+        Circle2 c when Identifier(c.Id) && Finite(c.Center) && double.IsFinite(c.Radius) && c.Radius > 0 => "Circle",
+        Arc2 a when Identifier(a.Id) && Finite(a.Center) && double.IsFinite(a.Radius) && a.Radius > 0 &&
+            double.IsFinite(a.EndAngleDeg - a.StartAngleDeg) && a.StartAngleDeg != a.EndAngleDeg => "Arc",
+        Polyline2 p when Identifier(p.Id) && p.Points is { Count: >= 2 } && ValidPoints(p.Points) => "Polyline",
+        _ => null
+    };
+
+    private static void Check(object value, string expected, string nodeId, string? port)
+    {
+        var actual = value switch
+        {
+            double d when double.IsFinite(d) => "Number",
+            bool => "Boolean",
+            string => "String",
+            Point2 p when Finite(p) => "Point",
+            IReadOnlyList<double> n when n.Count <= GraphEngine.MaxCollectionItems && n.All(double.IsFinite) => "NumberList",
+            IReadOnlyList<Point2> p when ValidPoints(p) => "PointList",
+            IReadOnlyList<object> g when g.Count <= GraphEngine.MaxCollectionItems && g.All(x => Shape(x) != null) => "GeometryList",
+            _ => Shape(value)
+        };
+        if (actual != null && (actual == expected || expected == "Any" ||
+            (expected == "Geometry" && IsGeometry(actual)) ||
+            (expected == "List" && actual is "NumberList" or "PointList" or "GeometryList"))) return;
+        string label = port == null ? $"Результат узла «{nodeId}»" : $"Вход «{nodeId}.{port}»";
+        throw new GraphException($"{label} должен иметь тип {expected} и допустимые значения.", "type_mismatch", nodeId, port);
+    }
+
+    // Never cache user-owned mutable arrays or retain user-defined list implementations.
+    private static object Snapshot(object value) => value switch
+    {
+        Polyline2 p => p with { Points = Array.AsReadOnly(p.Points.ToArray()) },
+        IReadOnlyList<double> n => Array.AsReadOnly(n.ToArray()),
+        IReadOnlyList<Point2> p => Array.AsReadOnly(p.ToArray()),
+        IReadOnlyList<object> g => Array.AsReadOnly(g.Select(Snapshot).ToArray()),
+        _ => value
+    };
+}
