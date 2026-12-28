@@ -55,7 +55,7 @@ internal sealed class Projection : Surface
         var dotPts = new List<Point2>();
         foreach (var s in segments) { Include(s.Start.X, s.Start.Y); Include(s.End.X, s.End.Y); dotPts.Add(s.Start); dotPts.Add(s.End); }
         foreach (var c in circles) { Include(c.Center.X - c.Radius, c.Center.Y - c.Radius); Include(c.Center.X + c.Radius, c.Center.Y + c.Radius); }
-        foreach (var a in arcs) { Include(a.Center.X - a.Radius, a.Center.Y - a.Radius); Include(a.Center.X + a.Radius, a.Center.Y + a.Radius); }
+        foreach (var a in arcs) foreach (var pt in GeometryOps.ArcExtents(a)) Include(pt.X, pt.Y);
         foreach (var p in polylines) foreach (var pt in p.Points) { Include(pt.X, pt.Y); dotPts.Add(pt); }
 
         double cx = x1 / 2 + x2 / 2, cy = y1 / 2 + y2 / 2;
@@ -80,7 +80,7 @@ internal sealed class Projection : Surface
         }
         foreach (var pl in polylines)
         {
-            var stroke = selection == pl.Id ? Gold : Gold;
+            var stroke = selection == pl.Id ? Gold : Green;
             var geom = new StreamGeometry();
             using (var g = geom.Open())
             {
@@ -92,20 +92,23 @@ internal sealed class Projection : Surface
         }
         foreach (var a in arcs)
         {
-            int steps = 24;
+            var pen = new Pen(selection == a.Id ? Gold : Purple, 2.0);
+            double sweep = a.EndAngleDeg - a.StartAngleDeg;
+            double r = a.Radius * pxScale;
+            if (Math.Abs(sweep) >= 360)
+            {
+                dc.DrawEllipse(null, pen, Map(a.Center), r, r);
+                continue;
+            }
             var geom = new StreamGeometry();
             using (var g = geom.Open())
             {
-                for (int i = 0; i <= steps; i++)
-                {
-                    double deg = a.StartAngleDeg + (a.EndAngleDeg - a.StartAngleDeg) * i / steps;
-                    double rad = deg * Math.PI / 180.0;
-                    var pt = Map(new Point2(a.Center.X + a.Radius * Math.Cos(rad), a.Center.Y + a.Radius * Math.Sin(rad)));
-                    if (i == 0) g.BeginFigure(pt, false, false);
-                    else g.LineTo(pt, true, false);
-                }
+                g.BeginFigure(Map(GeometryOps.ArcPoint(a, a.StartAngleDeg)), false, false);
+                g.ArcTo(Map(GeometryOps.ArcPoint(a, a.EndAngleDeg)), new Size(r, r), 0,
+                    Math.Abs(sweep) > 180, sweep > 0 ? SweepDirection.Counterclockwise : SweepDirection.Clockwise,
+                    true, false);
             }
-            dc.DrawGeometry(null, new Pen(selection == a.Id ? Gold : Purple, 2.0), geom);
+            dc.DrawGeometry(null, pen, geom);
         }
         if (dotPts.Count <= 40)
             foreach (var p in dotPts.Distinct()) dc.DrawEllipse(Board, new Pen(Green, 1.7), Map(p), 3.7, 3.7);

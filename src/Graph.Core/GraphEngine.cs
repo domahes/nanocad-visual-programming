@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
@@ -31,6 +32,7 @@ public sealed record GraphResult(
     public IReadOnlyList<Circle2> Circles { get; init; } = Circles ?? Array.Empty<Circle2>();
     public IReadOnlyList<Arc2> Arcs { get; init; } = Arcs ?? Array.Empty<Arc2>();
     public IReadOnlyList<Polyline2> Polylines { get; init; } = Polylines ?? Array.Empty<Polyline2>();
+    public IReadOnlyList<string> Outputs { get; init; } = Array.Empty<string>();
 }
 
 /// <summary>Content-addressed cache for unchanged graph subtrees across evaluations.</summary>
@@ -114,7 +116,7 @@ public static class GraphEngine
             totalSw.Elapsed.TotalMilliseconds,
             circles.AsReadOnly(),
             arcs.AsReadOnly(),
-            polylines.AsReadOnly());
+            polylines.AsReadOnly()) { Outputs = graph.Outputs.AsReadOnly() };
 
         void Visit(Node node)
         {
@@ -148,15 +150,20 @@ public static class GraphEngine
             IReadOnlyList<Point2> PtList(string port) => Input<IReadOnlyList<Point2>>(port, "список точек");
             object Any(string port) => values[node.Inputs[port]];
 
-            var fpBuilder = new StringBuilder();
-            fpBuilder.Append(node.Type).Append('|');
-            if (NodeCatalog.IsOutputType(node.Type)) fpBuilder.Append(node.Id).Append('|');
-            fpBuilder.Append(BitConverter.DoubleToInt64Bits(node.Value)).Append('|');
-            fpBuilder.Append(node.BoolValue ? '1' : '0').Append('|');
-            fpBuilder.Append(node.StringValue.Length).Append(':').Append(node.StringValue).Append('|');
-            foreach (var (port, sourceId) in node.Inputs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-                fpBuilder.Append(port).Append('=').Append(fingerprints[sourceId]).Append(';');
-            string fingerprint = fpBuilder.ToString();
+            // Fixed-size parent keys prevent exponential growth on shared subgraphs.
+            string fingerprint = "";
+            if (cache != null)
+            {
+                var key = new StringBuilder().Append(node.Type).Append('|');
+                if (NodeCatalog.IsOutputType(node.Type)) key.Append(node.Id).Append('|');
+                key.Append(BitConverter.DoubleToInt64Bits(node.Value)).Append('|');
+                key.Append(node.BoolValue ? '1' : '0').Append('|');
+                key.Append(node.StringValue.Length).Append(':').Append(node.StringValue).Append('|');
+                foreach (var (port, sourceId) in node.Inputs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                    key.Append(port).Append('=').Append(fingerprints[sourceId]).Append(';');
+                fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())));
+                fingerprints.Add(node.Id, fingerprint);
+            }
 
             object result;
             bool fromCache = false;
@@ -184,7 +191,6 @@ public static class GraphEngine
 
             visiting.Remove(node.Id);
             values.Add(node.Id, result);
-            fingerprints.Add(node.Id, fingerprint);
 
             string label = FormatValue(result);
             string valueType = InferRuntimeType(result, node.Type);
@@ -359,7 +365,12 @@ public static class GraphEngine
         int k = 0;
         for (int j = 0; j < cy; j++)
             for (int i = 0; i < cx; i++)
-                pts[k++] = new Point2(ox + sx * i, oy + sy * j);
+            {
+                var p = new Point2(ox + sx * i, oy + sy * j);
+                if (!double.IsFinite(p.X) || !double.IsFinite(p.Y))
+                    throw new GraphException($"Переполнение координат в узле «{id}».", "overflow", id);
+                pts[k++] = p;
+            }
         return Array.AsReadOnly(pts);
     }
 
@@ -385,7 +396,7 @@ public static class GraphEngine
     {
         if (!double.IsFinite(radius) || radius <= 0)
             throw new GraphException($"Радиус дуги «{id}» должен быть больше 0.", "invalid_radius", id, "radius");
-        if (!double.IsFinite(startDeg) || !double.IsFinite(endDeg) || startDeg == endDeg)
+        if (!double.IsFinite(endDeg - startDeg) || startDeg == endDeg)
             throw new GraphException($"Углы дуги «{id}» должны быть конечными и различными.", "invalid_angle", id);
         return new Arc2(id, center, radius, startDeg, endDeg);
     }
@@ -450,11 +461,13 @@ public static class GraphEngine
         if (!double.IsFinite(factor) || factor == 0)
             throw new GraphException($"Коэффициент масштаба узла «{id}» не должен быть 0.", "invalid_scale", id, "factor");
         var center = new Point2(cx, cy);
-        return GeometryOps.TransformGeometry(geom, id, p => GeometryOps.Scale(p, center, factor), uniformScale: factor);
+        return GeometryOps.TransformGeometry(geom, id, p => GeometryOps.Scale(p, center, factor),
+            uniformScale: factor, angleDeltaDeg: factor < 0 ? 180 : 0);
     }
 
     private static IReadOnlyList<object> MakeMirror(string id, object geom, Point2 p1, Point2 p2) =>
-        GeometryOps.TransformGeometry(geom, id, p => GeometryOps.Mirror(p, p1, p2, id), mirrored: true);
+        GeometryOps.TransformGeometry(geom, id, p => GeometryOps.Mirror(p, p1, p2, id),
+            angleDeltaDeg: 2 * Math.Atan2(p2.Y - p1.Y, p2.X - p1.X) * 180 / Math.PI, mirrored: true);
 
     private static IReadOnlyList<object> MakeArrayLinear(string id, object geom, double dx, double dy, double rawCount)
     {

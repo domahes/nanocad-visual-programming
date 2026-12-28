@@ -158,7 +158,7 @@ public sealed class McpServer
                 resources = new { subscribe = false, listChanged = false },
                 prompts = new { listChanged = false }
             },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "0.4.1" }
+            serverInfo = new { name = "nanocad-graph-mcp", version = "0.4.2" }
         };
     }
 
@@ -429,13 +429,13 @@ public sealed class McpServer
                 "Проверить корректность графа JSON v1 (передайте path или json).",
                 GraphInputSchema(includeSvg: false)),
             Tool("graph_evaluate",
-                "Вычислить граф JSON v1 и вернуть значения узлов и координаты отрезков (передайте path или json).",
+                "Вычислить граф JSON v1 и вернуть значения узлов, отрезки, окружности, дуги и полилинии (передайте path или json).",
                 GraphInputSchema(includeSvg: false)),
             Tool("graph_preview",
-                "Получить сводку, габариты, отрезки и опциональную SVG-схему графа (передайте path или json).",
+                "Получить сводку, габариты, всю выходную геометрию и по запросу SVG-схему (передайте path или json).",
                 GraphInputSchema(includeSvg: true)),
             Tool("graph_propose_changes",
-                "Предложить пакет изменений к загруженному документу без его изменения и получить структурный diff, diff геометрии и диагностику.",
+                "Проверить изменения без применения. Возвращает сравнение, диагностику и для корректного предложения полный граф graphJson для ручной проверки в редакторе.",
                 new
                 {
                     type = "object",
@@ -447,8 +447,9 @@ public sealed class McpServer
                         commands = new
                         {
                             type = "array",
-                            description = "Список команд редактирования",
-                            items = new { type = "object" }
+                            minItems = 1,
+                            description = "При добавлении Number, Boolean или String передайте в value число, логическое значение или строку соответственно.",
+                            items = CommandSchema()
                         }
                     },
                     required = new[] { "documentId", "baseRevision", "commands" },
@@ -481,7 +482,7 @@ public sealed class McpServer
                     additionalProperties = false
                 }),
             Tool("graph_generate_proposal",
-                "Сгенерировать вычислимый параметрический граф JSON v1 по текстовому описанию (ферма, сетка колонн, радиальный массив).",
+                "Сгенерировать граф JSON v1 по локальному шаблону (треугольная или секционная ферма, сетка колонн, радиальный массив).",
                 new
                 {
                     type = "object",
@@ -509,6 +510,40 @@ public sealed class McpServer
 
     private static object Tool(string name, string description, object inputSchema) =>
         new { name, description, inputSchema };
+
+    private static object CommandSchema()
+    {
+        var text = new { type = "string" };
+        var flag = new { type = "boolean" };
+        object Command(string op, params (string Name, object Schema)[] fields)
+        {
+            var properties = new Dictionary<string, object> { ["op"] = new { @const = op } };
+            foreach (var field in fields) properties.Add(field.Name, field.Schema);
+            var required = properties.Keys.ToArray();
+            if (op == "addNode")
+            {
+                properties["value"] = new { type = new[] { "number", "boolean", "string" } };
+                properties["boolValue"] = flag;
+                properties["stringValue"] = text;
+            }
+            return new { type = "object", properties, required, additionalProperties = false };
+        }
+        return new
+        {
+            oneOf = new[]
+            {
+                Command("addNode", ("id", text), ("type", new { type = "string", @enum = NodeCatalog.Types })),
+                Command("removeNode", ("id", text)),
+                Command("renameNode", ("id", text), ("newId", text)),
+                Command("setNumber", ("id", text), ("value", new { type = "number" })),
+                Command("setBoolean", ("id", text), ("value", flag)),
+                Command("setString", ("id", text), ("value", text)),
+                Command("connect", ("source", text), ("target", text), ("port", text)),
+                Command("disconnect", ("target", text), ("port", text)),
+                Command("setOutput", ("id", text), ("enabled", flag))
+            }
+        };
+    }
 
     private static object GraphInputSchema(bool includeSvg)
     {
@@ -556,10 +591,35 @@ public sealed class McpServer
         return num;
     }
 
-    private static double TryGetDouble(JsonObject? obj, string key, double fallback = 0)
+    private static T RequireValue<T>(JsonObject cmd, string key = "value")
     {
-        if (obj == null || !obj.TryGetPropertyValue(key, out var val) || val is not JsonValue jv) return fallback;
-        return jv.TryGetValue<double>(out var d) ? d : fallback;
+        if (cmd[key] is JsonValue field && field.TryGetValue<T>(out var value) && value != null &&
+            (value is not double number || double.IsFinite(number)))
+            return value;
+        throw new GraphException($"Отсутствует поле «{key}» команды или неверен тип его значения.", "invalid_arguments");
+    }
+
+    private static AddNode ParseAddNode(JsonObject cmd)
+    {
+        string id = RequireString(cmd, "id");
+        string type = RequireString(cmd, "type");
+        // v0.4.1 clients may still send boolValue/stringValue instead of JSON v1's value.
+        string? field = null;
+        foreach (string key in new[] { "value", "boolValue", "stringValue" })
+        {
+            if (!cmd.ContainsKey(key)) continue;
+            if (field != null || (key == "boolValue" && type != "Boolean") || (key == "stringValue" && type != "String"))
+                throw new GraphException($"Недопустимое поле «{key}» для узла «{id}».", "invalid_arguments");
+            field = key;
+        }
+        if (field == null) return new AddNode(id, type);
+        return type switch
+        {
+            "Number" => new AddNode(id, type, RequireValue<double>(cmd, field)),
+            "Boolean" => new AddNode(id, type, BoolValue: RequireValue<bool>(cmd, field)),
+            "String" => new AddNode(id, type, StringValue: RequireValue<string>(cmd, field)),
+            _ => throw new GraphException($"Тип «{type}» не принимает значение.", "invalid_arguments")
+        };
     }
 
     private static IReadOnlyList<GraphCommand> ParseCommands(JsonObject? args)
@@ -575,20 +635,15 @@ public sealed class McpServer
             string op = RequireString(cmd, "op");
             list.Add(op switch
             {
-                "addNode" => new AddNode(
-                    RequireString(cmd, "id"),
-                    RequireString(cmd, "type"),
-                    TryGetDouble(cmd, "value"),
-                    TryGetBool(cmd, "boolValue"),
-                    TryGetString(cmd, "stringValue") ?? ""),
+                "addNode" => ParseAddNode(cmd),
                 "removeNode" => new RemoveNode(RequireString(cmd, "id")),
                 "renameNode" => new RenameNode(RequireString(cmd, "id"), RequireString(cmd, "newId")),
-                "setNumber" => new SetNumber(RequireString(cmd, "id"), TryGetDouble(cmd, "value")),
-                "setBoolean" => new SetBoolean(RequireString(cmd, "id"), TryGetBool(cmd, "value")),
-                "setString" => new SetString(RequireString(cmd, "id"), TryGetString(cmd, "value") ?? ""),
+                "setNumber" => new SetNumber(RequireString(cmd, "id"), RequireValue<double>(cmd)),
+                "setBoolean" => new SetBoolean(RequireString(cmd, "id"), RequireValue<bool>(cmd)),
+                "setString" => new SetString(RequireString(cmd, "id"), RequireValue<string>(cmd)),
                 "connect" => new Connect(RequireString(cmd, "source"), RequireString(cmd, "target"), RequireString(cmd, "port")),
                 "disconnect" => new Disconnect(RequireString(cmd, "target"), RequireString(cmd, "port")),
-                "setOutput" => new SetOutput(RequireString(cmd, "id"), TryGetBool(cmd, "enabled")),
+                "setOutput" => new SetOutput(RequireString(cmd, "id"), RequireValue<bool>(cmd, "enabled")),
                 _ => throw new GraphException($"Неизвестная команда «{op}».", "invalid_arguments")
             });
         }

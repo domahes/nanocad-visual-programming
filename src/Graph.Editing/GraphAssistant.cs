@@ -17,7 +17,7 @@ public sealed record GeneratedGraphProposal(
     BoundsDto? Bounds,
     string Summary);
 
-/// <summary>Deterministic AI-assistant v1 that generates valid, computable JSON v1 graphs from engineering descriptions.</summary>
+/// <summary>Offline template generator. No network access or language model.</summary>
 public static class GraphAssistant
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -32,6 +32,9 @@ public static class GraphAssistant
             throw new GraphException("Укажите текстовое описание требуемой модели.", "invalid_arguments");
 
         string lower = description.ToLowerInvariant();
+        double? trussSpan = ExtractDimension(lower,
+            @"(?:прол[её]т\w*|span|длин\w*|ширин\w*)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)?")
+            ?? ExtractDimension(lower, @"(?:ферм\w*|truss)\s+(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)");
         string template;
         string json;
         string summary;
@@ -65,10 +68,9 @@ public static class GraphAssistant
             json = BuildRadialArrayJson(count, r1, r2, angle);
             summary = $"Радиальный массив из {count} элементов (r1={r1}, r2={r2}, угол {angle}°)";
         }
-        else if (ContainsAny(lower, "секц", "bay", "панел", "многопрол") ||
-                 (ContainsAny(lower, "ферм", "truss") && Regex.IsMatch(lower, @"\d+\s*(?:секц|bay|панел)")))
+        else if (ContainsAny(lower, "ферм", "truss") && ContainsAny(lower, "секц", "bay", "панел", "многопрол"))
         {
-            double span = ExtractDimension(lower, @"(?:прол[её]т\w*|span|длин\w*)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)?") ?? 12000;
+            double span = trussSpan ?? 12000;
             double height = ExtractDimension(lower, @"(?:высот\w*|height)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)?") ?? 1500;
             double bays = Math.Clamp(Math.Round(
                 ExtractAfter(lower, @"(\d+)\s*(?:секц|bay|панел)")
@@ -78,15 +80,18 @@ public static class GraphAssistant
             json = BuildParametricTrussJson(span, height, bays);
             summary = $"Параметрическая ферма: пролёт {span}, высота {height}, секций {bays}";
         }
-        else
+        else if (ContainsAny(lower, "ферм", "truss"))
         {
-            double span = ExtractDimension(lower, @"(?:прол[её]т\w*|span|ширин\w*)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)?") ?? 120;
+            double span = trussSpan ?? 120;
             double height = ExtractDimension(lower, @"(?:высот\w*|height)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)?") ?? 35;
 
             template = "simple_truss";
             json = BuildSimpleTrussJson(span / 2.0, height);
             summary = $"Треугольная ферма: пролёт {span}, высота {height}";
         }
+        else throw new GraphException(
+            "Не найден шаблон. Укажите ферму, сетку колонн или радиальный массив либо предложите JSON.",
+            "unsupported_template");
 
         var result = GraphEngine.Evaluate(json);
         var eval = new EvaluationReport(
@@ -207,12 +212,14 @@ public static class GraphAssistant
         double? val = ParseDouble(m.Groups[1].Value);
         if (val == null) return null;
         string unit = m.Groups[2].Value.ToLowerInvariant();
-        return unit switch
+        double scaled = unit switch
         {
             "м" or "m" => val.Value * 1000.0,
             "см" or "cm" => val.Value * 10.0,
             _ => val.Value
         };
+        if (!double.IsFinite(scaled)) throw new GraphException("Слишком большой размер.", "overflow");
+        return scaled;
     }
 
     private static double? ExtractFirstNumber(string text)
@@ -221,7 +228,10 @@ public static class GraphAssistant
         return m.Success ? ParseDouble(m.Groups[1].Value) : null;
     }
 
-    private static double? ParseDouble(string raw) =>
-        double.TryParse(raw.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
-            ? d : null;
+    private static double ParseDouble(string raw)
+    {
+        if (double.TryParse(raw.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
+            && double.IsFinite(d)) return d;
+        throw new GraphException("Слишком большое число в описании.", "overflow");
+    }
 }

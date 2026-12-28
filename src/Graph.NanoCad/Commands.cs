@@ -32,17 +32,16 @@ public sealed class Commands
             var choice = editor.GetFileNameForOpen(options);
             if (choice.Status != PromptStatus.OK) return;
 
-            var graph = GraphEngine.Load(choice.StringResult);
+            var plan = new CadPlan(GraphEngine.Load(choice.StringResult));
             if (!draw)
             {
-                editor.WriteMessage($"\nУзлов {graph.Nodes.Count}, отрезков {graph.Lines.Count}");
-                foreach (var line in graph.Lines)
-                    editor.WriteMessage($"\n{line.Id}  {line}");
+                foreach (var message in plan.Preview())
+                    editor.WriteMessage("\n" + message);
                 return;
             }
 
-            AppendToModel(doc.Database, graph);
-            editor.WriteMessage($"\nДобавлено отрезков в модель — {graph.Lines.Count}.");
+            if (plan.Count > 0) AppendToModel(doc.Database, plan);
+            editor.WriteMessage("\n" + plan.DrawSummary);
         }
         catch (System.Exception e)
         {
@@ -51,17 +50,49 @@ public sealed class Commands
         }
     }
 
-    private static void AppendToModel(Database db, GraphResult graph)
+    private static void AppendToModel(Database db, CadPlan plan)
     {
         using var transaction = db.TransactionManager.StartTransaction();
         var blocks = (BlockTable)transaction.GetObject(db.BlockTableId, OpenMode.ForRead);
         var model = (BlockTableRecord)transaction.GetObject(blocks[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
-        foreach (var segment in graph.Lines)
+
+        void Append(Entity entity)
+        {
+            entity.SetDatabaseDefaults(db);
+            model.AppendEntity(entity);
+            transaction.AddNewlyCreatedDBObject(entity, true);
+        }
+
+        foreach (var segment in plan.Lines)
         {
             using var line = new Line(ToWorld(segment.Start), ToWorld(segment.End));
-            line.SetDatabaseDefaults(db);
-            model.AppendEntity(line);
-            transaction.AddNewlyCreatedDBObject(line, true);
+            Append(line);
+        }
+        foreach (var circle in plan.Circles)
+        {
+            using var entity = new Circle(ToWorld(circle.Center), Vector3d.ZAxis, circle.Radius);
+            Append(entity);
+        }
+        foreach (var arc in plan.Arcs)
+        {
+            using var entity = new Arc(ToWorld(arc.Source.Center), Vector3d.ZAxis, arc.Source.Radius,
+                arc.StartRadians, arc.EndRadians);
+            Append(entity);
+        }
+        foreach (var path in plan.Polylines)
+        {
+            using var entity = new Polyline(path.Points.Count);
+            // AddVertexAt takes OCS coordinates. With +Z normal and zero
+            // elevation the polyline's axes coincide with the world XY plane.
+            entity.Normal = Vector3d.ZAxis;
+            entity.Elevation = 0;
+            for (int i = 0; i < path.Points.Count; i++)
+            {
+                var p = path.Points[i];
+                entity.AddVertexAt(i, new Point2d(p.X, p.Y), 0, 0, 0);
+            }
+            entity.Closed = path.Closed;
+            Append(entity);
         }
         transaction.Commit();
     }

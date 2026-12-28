@@ -103,7 +103,7 @@ public static class GraphDiffBuilder
             foreach (var c in r.Circles) sum += GeometryOps.Length(c);
             foreach (var a in r.Arcs) sum += GeometryOps.Length(a);
             foreach (var p in r.Polylines) sum += GeometryOps.Length(p);
-            return sum;
+            return double.IsFinite(sum) ? sum : null;
         }
 
         return new GeometryDiff(

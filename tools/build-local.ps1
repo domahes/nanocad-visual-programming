@@ -43,6 +43,10 @@ function Build-GraphAssembly(
             [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file.FullName), $parse, $file.FullName)
         }
     }
+    if ($name -eq 'Graph.Tests') {
+        $plan = Join-Path $root 'src/Graph.NanoCad/CadPlan.cs'
+        $trees += [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($plan), $parse, $plan)
+    }
     $options = [CSharpCompilationOptions]::new($kind).WithNullableContextOptions([NullableContextOptions]::Enable)
     if ($name -eq 'Graph.NanoCad') { $options = $options.WithPlatform([Platform]::X64) }
     $refs = [MetadataReference[]]$references.Values
@@ -70,6 +74,7 @@ function Build-GraphAssembly(
 Add-RuntimeReferences 'Microsoft.NETCore.App'
 Build-GraphAssembly 'tests/Graph.Tests' -LinkCore
 Build-GraphAssembly 'src/Graph.Cli' -LinkCore
+Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Cli'
 
 if ($Editor -or $Mcp) {
     Build-GraphAssembly 'src/Graph.Core' 'DynamicallyLinkedLibrary'
@@ -90,6 +95,11 @@ if ($Editor -or $SdkZip) {
 if ($Editor) {
     Build-GraphAssembly 'src/Graph.Editor.Wpf' 'WindowsApplication' -ProjectReferences $sharedRefs
     Build-GraphAssembly 'tests/Graph.Editor.Wpf.Tests' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf')
+    $launcher = Join-Path $PSScriptRoot 'Start-Editor.cmd'
+    $destination = Join-Path $output 'Start-Editor.cmd'
+    if ([IO.Path]::GetFullPath($destination) -ne [IO.Path]::GetFullPath($launcher)) {
+        Copy-Item -LiteralPath $launcher -Destination $destination
+    }
 }
 if ($SdkZip) {
     $archive = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $SdkZip).FullName)

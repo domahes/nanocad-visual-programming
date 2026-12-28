@@ -29,6 +29,9 @@ internal static class Program
             var numeric = Find<TextBox>(view).Single(t => t.Text == "60");
             var export = Button(view, "Экспорт готового");
             Check("Открыта ферма", doc.Graph.Result?.Lines.Count == 3 && !doc.Dirty && export.IsEnabled);
+            Check("Линии фермы в одной колонке правее всех входов",
+                doc.Graph.Outputs.Select(id => doc.Positions[id].X).Distinct().Count() == 1 &&
+                doc.Graph.Nodes.All(n => n.Inputs.Values.All(id => doc.Positions[id].X < doc.Positions[n.Id].X)));
             numeric.Text = "0";
             Check("Ошибочный предпросмотр без изменения ревизии", !export.IsEnabled && doc.Graph.Revision == 0);
             Submit(numeric);
@@ -231,6 +234,46 @@ internal static class Program
             catch (GraphException ex) when (ex.Code == "stale_revision") { staleBlocked = true; }
             Check("Предложение к старой ревизии отклоняется", propWs.IsProposalStale && staleBlocked);
 
+            var mixed = Workspace.Open("examples/mixed-geometry.json");
+            var mixedView = new EditorView(mixed);
+            Render(mixedView, folder, "mixed-geometry", 1440, 865);
+            var board = Find<GraphCanvas>(mixedView).Single();
+            Check("Геометрические выходы доступны как источники связей",
+                mixed.Graph.Outputs.All(id =>
+                {
+                    var type = mixed.Graph.Nodes.Single(n => n.Id == id).Type;
+                    var port = board.HitPort(mixed.Positions[id] + new Vector(Workspace.Width, GraphCanvas.CardHeight(type) / 2 + 18));
+                    return port != null && port.Name == null && port.Node == id;
+                }));
+            mixed.Apply(mixed.Changes(new AddNode("moved", "Move"), new Connect("quarter", "moved", "geometry"),
+                new Connect("step", "moved", "dx"), new Connect("zero", "moved", "dy"), new SetOutput("quarter", false)));
+            mixed.Rearrange();
+            Check("Перемещение дуги и раскладка по зависимостям",
+                mixed.Graph.Result!.Arcs.Single().Center == new Point2(40, 20) &&
+                mixed.Graph.Nodes.All(n => n.Inputs.Values.All(id => mixed.Positions[id].X < mixed.Positions[n.Id].X)));
+            var transfer = new GraphApplication(new[] { Directory.GetCurrentDirectory() });
+            var snapshot = transfer.GetGraph(Example);
+            var report = transfer.ProposeChanges(snapshot.DocumentId, 0, new GraphCommand[] { new SetNumber("half", 80) });
+            string proposalPath = Path.Combine(folder.FullName, "proposal.json");
+            File.WriteAllText(proposalPath, report.GraphJson!);
+            var local = Workspace.Open("examples/column-grid.json");
+            local.ProposeFile(proposalPath);
+            var review = new EditorView(local);
+            Render(review, folder, "review-json", 1440, 865);
+            Check("JSON на проверке не меняет открытый граф и не допускает перетаскивание новых узлов",
+                local.Graph.Result!.Circles.Count == 12 && !local.Dirty && Find<GraphCanvas>(review).Single().Reviewing &&
+                !Button(review, "Экспорт готового").IsEnabled);
+            Button(review, "Принять предложение").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check("Ручной перенос MCP → JSON → WPF", local.Graph.Result!.Lines.Last().End.X == 160);
+            Undo(review);
+            Check("Одна отмена возвращает исходную сетку", local.Graph.Result!.Circles.Count == 12 && !local.Dirty);
+            var invalidFile = Path.Combine(folder.FullName, "invalid-proposal.json");
+            File.WriteAllText(invalidFile, GraphAssistant.BuildSimpleTrussJson(0, 35));
+            local.ProposeFile(invalidFile);
+            var invalidView = new EditorView(local);
+            Layout(invalidView, 1440, 865);
+            Check("Ошибочное предложение не принимается", !Button(invalidView, "Принять предложение").IsEnabled &&
+                local.PendingProposal!.Preview.Error?.Code == "zero_length" && local.Graph.Result!.Circles.Count == 12);
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

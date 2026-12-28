@@ -75,15 +75,23 @@ public sealed class GraphDocument
             ? Draft.EvaluateNodes(_current.Nodes, _current.Outputs, _cache, CancellationToken.None)
             : _current;
         if (check.Error is { } e) throw new GraphException(e.Message, e.Code, e.NodeId, e.Port);
-        var nodes = Nodes.Select(n => n.Type switch
+        return Serialize(check);
+    }
+
+    internal static string Serialize(GraphPreview preview)
+    {
+        var nodes = preview.Nodes.Select(n => n.Type switch
         {
             "Number" => (object)new { id = n.Id, type = n.Type, value = n.Value },
             "Boolean" => new { id = n.Id, type = n.Type, value = n.BoolValue },
             "String" => new { id = n.Id, type = n.Type, value = n.StringValue },
             _ => new { id = n.Id, type = n.Type, inputs = n.Inputs }
         });
-        return JsonSerializer.Serialize(new { version = 1, nodes, outputs = Outputs },
+        var json = JsonSerializer.Serialize(new { version = 1, nodes, outputs = preview.Outputs },
             new JsonSerializerOptions { WriteIndented = true });
+        if (System.Text.Encoding.UTF8.GetByteCount(json) > GraphApplication.MaxFileBytes)
+            throw new GraphException("Экспортируемый граф больше 256 КиБ.", "file_too_large");
+        return json;
     }
 
     /// <summary>Validate and evaluate a proposal without changing history or document state.</summary>

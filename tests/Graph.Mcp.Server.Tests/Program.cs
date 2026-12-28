@@ -75,6 +75,7 @@ internal static class Program
                 var res = init["result"]!.AsObject();
                 Check((string?)res["protocolVersion"] == "2026-07-28");
                 Check((string?)res["serverInfo"]?["name"] == "nanocad-graph-mcp");
+                Check((string?)res["serverInfo"]?["version"] == "0.4.2");
                 var caps = res["capabilities"]!.AsObject();
                 Check(caps["tools"] != null && caps["resources"] != null && caps["prompts"] != null);
                 Notify(proc, "notifications/initialized");
@@ -82,7 +83,7 @@ internal static class Program
                 Check(ping["result"] != null && ping["error"] == null);
             });
 
-            Test("tools/list возвращает 10 инструментов v0.4.1 без автономного accept", () =>
+            Test("tools/list возвращает 10 инструментов без автономного accept и схему команд", () =>
             {
                 var list = Send(nextId++, "tools/list");
                 var tools = list["result"]!["tools"]!.AsArray()
@@ -96,6 +97,11 @@ internal static class Program
                 };
                 Check(expected.All(tools.Contains) && tools.Count == 10);
                 Check(!tools.Contains("graph_accept_proposal"));
+                var proposal = list["result"]!["tools"]!.AsArray().Single(t => (string?)t!["name"] == "graph_propose_changes");
+                var commands = proposal!["inputSchema"]!["properties"]!["commands"]!["items"]!["oneOf"]!.AsArray()
+                    .ToDictionary(c => (string)c!["properties"]!["op"]!["const"]!);
+                Check((string?)commands["setBoolean"]!["properties"]!["value"]!["type"] == "boolean");
+                Check((string?)commands["setString"]!["properties"]!["value"]!["type"] == "string");
             });
 
             Test("node_search и node_describe", () =>
@@ -147,6 +153,34 @@ internal static class Program
                 Check((int)missing["error"]!["code"]! == -32002);
             });
 
+            Test("Схема JSON v1 описывает все типы и обязательные входы из каталога", () =>
+            {
+                var response = Send(nextId++, "resources/read", new { uri = "graph://schema/version/1" });
+                var schema = JsonNode.Parse((string)response["result"]!["contents"]![0]!["text"]!)!;
+                var variants = schema["properties"]!["nodes"]!["items"]!["oneOf"]!.AsArray()
+                    .ToDictionary(v => (string)v!["properties"]!["type"]!["const"]!);
+                Check(variants.Count == NodeCatalog.All.Count);
+                foreach (var node in NodeCatalog.All)
+                {
+                    var variant = variants[node.Type]!;
+                    Check(!(bool)variant["additionalProperties"]!);
+                    var props = variant["properties"]!.AsObject();
+                    var required = variant["required"]!.AsArray().Select(n => (string)n!).ToHashSet();
+                    Check(required.SetEquals(props.Select(p => p.Key)) && required.Contains("id") && required.Contains("type"));
+                    if (node.Type is "Number" or "Boolean" or "String")
+                    {
+                        Check((string?)props["value"]!["type"] == node.Type.ToLowerInvariant() && props["inputs"] == null);
+                        continue;
+                    }
+                    var inputs = props["inputs"]!;
+                    Check(!(bool)inputs["additionalProperties"]! && props["value"] == null);
+                    var ports = NodeCatalog.Ports(node.Type);
+                    Check(inputs["required"]!.AsArray().Select(n => (string)n!).ToHashSet().SetEquals(ports));
+                    Check(inputs["properties"]!.AsObject().Count == ports.Count);
+                    Check(ports.All(port => (string?)inputs["properties"]![port]!["type"] == "string"));
+                }
+            });
+
             Test("prompts/list и prompts/get", () =>
             {
                 var list = Send(nextId++, "prompts/list");
@@ -160,6 +194,9 @@ internal static class Program
                 });
                 string text = (string)create["result"]!["messages"]![0]!["content"]!["text"]!;
                 Check(text.Contains("ферма 12 м") && text.Contains("Line"));
+                Check(text.Contains("value (boolean)") && text.Contains("value (string)"));
+                Check(text.Contains("graph://schema/version/1") && !text.Contains("только Line"));
+                Check(text.Contains(string.Join(", ", NodeCatalog.Types.Where(NodeCatalog.IsOutputType))));
 
                 var explain = Send(nextId++, "prompts/get", new
                 {
@@ -243,6 +280,28 @@ internal static class Program
                 Check(((string)sc["svg"]!).StartsWith("<svg", StringComparison.Ordinal));
             });
 
+            Test("graph_preview сохраняет все четыре типа геометрии и границы отдельной дуги", () =>
+            {
+                var graph = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "examples", "mixed-geometry.json")))!;
+                JsonNode Preview() => Send(nextId++, "tools/call", new
+                {
+                    name = "graph_preview",
+                    arguments = new { json = graph.ToJsonString(), includeSvg = true }
+                })["result"]!["structuredContent"]!;
+                var mixed = Preview();
+                Check((bool)mixed["valid"]!);
+                foreach (var field in new[] { "lines", "circles", "arcs", "polylines" })
+                    Check(mixed[field]!.AsArray().Count == 1);
+                string svg = (string)mixed["svg"]!;
+                foreach (var tag in new[] { "line", "circle", "path", "polyline" })
+                    Check(svg.Contains("<" + tag + " "));
+
+                graph["outputs"] = new JsonArray("quarter");
+                var bounds = Preview()["bounds"]!;
+                Check((double)bounds["minX"]! == 20 && (double)bounds["minY"]! == 20);
+                Check((double)bounds["width"]! == 10 && (double)bounds["height"]! == 10);
+            });
+
             Test("graph_propose_changes (diff + защита ревизии) и graph_generate_proposal", () =>
             {
                 var prop = Send(nextId++, "tools/call", new
@@ -261,6 +320,7 @@ internal static class Program
                 var psc = prop["result"]!["structuredContent"]!;
                 Check(!(bool)prop["result"]!["isError"]! && (bool)psc["valid"]!);
                 Check((string?)psc["status"] == "pending");
+                Check(GraphEngine.Evaluate((string)psc["graphJson"]!).Lines.Last().End.X == 160);
                 Check((double)psc["bounds"]!["width"]! == 160);
                 Check((string?)psc["diff"]!["modifiedNodes"]![0]! == "half");
                 Check((int)psc["geometry"]!["after"]!["lines"]! == 3);
@@ -303,6 +363,48 @@ internal static class Program
                 Check(!(bool)gen["result"]!["isError"]! && (string?)gsc["templateUsed"] == "parametric_truss");
                 Check((int)gsc["evaluation"]!["lines"]!.AsArray().Count == 25);
                 Check((double)gsc["bounds"]!["width"]! == 12000);
+            });
+
+            Test("graph_propose_changes принимает типизированные value и отклоняет неверные значения", () =>
+            {
+                JsonNode Propose(params object[] commands) => Send(nextId++, "tools/call", new
+                {
+                    name = "graph_propose_changes",
+                    arguments = new { documentId = loadedDocId, baseRevision = 0, commands }
+                })["result"]!;
+
+                var result = Propose(
+                    new { op = "addNode", id = "flag", type = "Boolean", value = true },
+                    new { op = "addNode", id = "label", type = "String", value = "Высота" },
+                    new { op = "setString", id = "label", value = "" },
+                    new { op = "addNode", id = "height", type = "If" },
+                    new { op = "connect", source = "flag", target = "height", port = "cond" },
+                    new { op = "connect", source = "half", target = "height", port = "then" },
+                    new { op = "connect", source = "rise", target = "height", port = "else" },
+                    new { op = "connect", source = "height", target = "top", port = "y" });
+                Check((bool)result["structuredContent"]!["valid"]!);
+                Check((double)result["structuredContent"]!["bounds"]!["height"]! == 60);
+
+                var legacy = Propose(
+                    new { op = "addNode", id = "flag", type = "Boolean", boolValue = true },
+                    new { op = "addNode", id = "label", type = "String", stringValue = "Текст" },
+                    new { op = "setBoolean", id = "flag", value = false });
+                Check((bool)legacy["structuredContent"]!["valid"]!);
+
+                foreach (var bad in new object[]
+                {
+                    new { op = "addNode", id = "x", type = "Boolean", value = "true" },
+                    new { op = "addNode", id = "x", type = "String", value = false },
+                    new { op = "addNode", id = "x", type = "Boolean", boolValue = true, value = false },
+                    new { op = "setString", id = "x" },
+                    new { op = "setBoolean", id = "x", value = 1 },
+                    new { op = "setNumber", id = "half", value = "0" },
+                    new { op = "setOutput", id = "base" }
+                })
+                {
+                    var invalid = Propose(bad);
+                    Check((bool)invalid["isError"]! && (string?)invalid["structuredContent"]!["error"]!["code"] == "invalid_arguments");
+                }
             });
 
             Test("L0-L1 защита от path traversal", () =>

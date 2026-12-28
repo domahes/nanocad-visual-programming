@@ -25,6 +25,12 @@ internal static class Program
             if (graph.Polylines.Count > 0) Console.WriteLine($"Полилиний {graph.Polylines.Count}");
             foreach (var line in graph.Lines)
                 Console.WriteLine($"{line.Id}  {line}");
+            foreach (var circle in graph.Circles)
+                Console.WriteLine($"{circle.Id}  {circle}");
+            foreach (var arc in graph.Arcs)
+                Console.WriteLine($"{arc.Id}  {arc}");
+            foreach (var polyline in graph.Polylines)
+                Console.WriteLine($"{polyline.Id}  {polyline}  {string.Join(" → ", polyline.Points)}");
 
             if (args.Length == 3)
             {

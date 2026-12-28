@@ -93,7 +93,8 @@ public sealed record ProposalReport(
     IReadOnlyList<Diagnostic> Diagnostics,
     GeometryDiff? Geometry = null,
     string Status = "pending",
-    string? Description = null);
+    string? Description = null,
+    string? GraphJson = null);
 
 public sealed record ResourceDescriptor(string Uri, string Name, string Description, string MimeType);
 public sealed record ResourceTemplateDescriptor(string UriTemplate, string Name, string Description, string MimeType);
@@ -118,97 +119,65 @@ public sealed class GraphApplication
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    private const string SchemaV1Json = @"{
-  ""$schema"": ""https://json-schema.org/draft/2020-12/schema"",
-  ""$id"": ""graph://schema/version/1"",
-  ""title"": ""NanoCAD Visual Programming Graph v1"",
-  ""type"": ""object"",
-  ""additionalProperties"": false,
-  ""required"": [""version"", ""nodes"", ""outputs""],
-  ""properties"": {
-    ""version"": { ""const"": 1 },
-    ""nodes"": {
-      ""type"": ""array"",
-      ""minItems"": 1,
-      ""maxItems"": 256,
-      ""items"": {
-        ""oneOf"": [
-          {
-            ""type"": ""object"",
-            ""additionalProperties"": false,
-            ""required"": [""id"", ""type"", ""value""],
-            ""properties"": {
-              ""id"": { ""type"": ""string"", ""minLength"": 1, ""maxLength"": 32 },
-              ""type"": { ""const"": ""Number"" },
-              ""value"": { ""type"": ""number"" }
+    private static readonly string SchemaV1Json = BuildSchemaV1();
+
+    private static string? LiteralType(NodeDescriptor node) =>
+        node.HasNumericValue ? "number" :
+        node.HasBooleanValue ? "boolean" :
+        node.HasStringValue ? "string" : null;
+
+    // JSON Schema describes the syntax. graph_validate checks references, types and geometry.
+    private static string BuildSchemaV1()
+    {
+        var id = new { type = "string", minLength = 1, maxLength = 32, pattern = @"^[\p{L}\p{Nd}_-]+$" };
+        object NodeSchema(NodeDescriptor node)
+        {
+            var properties = new Dictionary<string, object>
+            {
+                ["id"] = id,
+                ["type"] = new { @const = node.Type }
+            };
+            if (LiteralType(node) is string literal)
+                properties["value"] = new { type = literal };
+            else
+            {
+                var ports = NodeCatalog.Ports(node.Type);
+                properties["inputs"] = new
+                {
+                    type = "object",
+                    required = ports,
+                    properties = ports.ToDictionary(name => name, _ => id),
+                    additionalProperties = false
+                };
             }
-          },
-          {
-            ""type"": ""object"",
-            ""additionalProperties"": false,
-            ""required"": [""id"", ""type"", ""inputs""],
-            ""properties"": {
-              ""id"": { ""type"": ""string"", ""minLength"": 1, ""maxLength"": 32 },
-              ""type"": { ""const"": ""Add"" },
-              ""inputs"": {
-                ""type"": ""object"",
-                ""additionalProperties"": false,
-                ""required"": [""a"", ""b""],
-                ""properties"": {
-                  ""a"": { ""type"": ""string"" },
-                  ""b"": { ""type"": ""string"" }
+            return new { type = "object", required = properties.Keys.ToArray(), properties, additionalProperties = false };
+        }
+
+        return JsonSerializer.Serialize(new Dictionary<string, object>
+        {
+            ["$schema"] = "https://json-schema.org/draft/2020-12/schema",
+            ["$id"] = "graph://schema/version/1",
+            ["title"] = "NanoCAD Visual Programming Graph v1",
+            ["type"] = "object",
+            ["required"] = new[] { "version", "nodes", "outputs" },
+            ["additionalProperties"] = false,
+            ["properties"] = new
+            {
+                version = new { @const = 1 },
+                nodes = new
+                {
+                    type = "array", minItems = 1, maxItems = GraphDefinition.MaxNodes,
+                    items = new { oneOf = NodeCatalog.All.Select(NodeSchema).ToArray() }
+                },
+                outputs = new
+                {
+                    type = "array", minItems = 1, maxItems = GraphDefinition.MaxNodes,
+                    uniqueItems = true, items = id,
+                    description = "Укажите идентификаторы геометрических узлов с isOutputCandidate = true."
                 }
-              }
             }
-          },
-          {
-            ""type"": ""object"",
-            ""additionalProperties"": false,
-            ""required"": [""id"", ""type"", ""inputs""],
-            ""properties"": {
-              ""id"": { ""type"": ""string"", ""minLength"": 1, ""maxLength"": 32 },
-              ""type"": { ""const"": ""Point"" },
-              ""inputs"": {
-                ""type"": ""object"",
-                ""additionalProperties"": false,
-                ""required"": [""x"", ""y""],
-                ""properties"": {
-                  ""x"": { ""type"": ""string"" },
-                  ""y"": { ""type"": ""string"" }
-                }
-              }
-            }
-          },
-          {
-            ""type"": ""object"",
-            ""additionalProperties"": false,
-            ""required"": [""id"", ""type"", ""inputs""],
-            ""properties"": {
-              ""id"": { ""type"": ""string"", ""minLength"": 1, ""maxLength"": 32 },
-              ""type"": { ""const"": ""Line"" },
-              ""inputs"": {
-                ""type"": ""object"",
-                ""additionalProperties"": false,
-                ""required"": [""start"", ""end""],
-                ""properties"": {
-                  ""start"": { ""type"": ""string"" },
-                  ""end"": { ""type"": ""string"" }
-                }
-              }
-            }
-          }
-        ]
-      }
-    },
-    ""outputs"": {
-      ""type"": ""array"",
-      ""minItems"": 1,
-      ""maxItems"": 256,
-      ""uniqueItems"": true,
-      ""items"": { ""type"": ""string"" }
+        }, JsonOptions);
     }
-  }
-}";
 
     private sealed class StoredProposal
     {
@@ -398,7 +367,8 @@ public sealed class GraphApplication
             preview.Diagnostics,
             comparison.Geometry,
             "pending",
-            description);
+            description,
+            preview.Error == null ? GraphDocument.Serialize(preview) : null);
         _proposals[proposalId] = new StoredProposal(changeSet, report);
         return report;
     }
@@ -431,6 +401,8 @@ public sealed class GraphApplication
             throw new GraphException("Граф уже изменён. Обновите предложение.", "stale_revision");
         }
 
+        if (!stored.Report.Valid)
+            throw new GraphException("Сначала исправьте ошибки в предложении.", "invalid_proposal");
         doc.Apply(stored.ChangeSet);
         stored.Report = stored.Report with { Status = "accepted" };
         return new GraphSnapshot(doc.Id, entry.Path, doc.Revision, doc.Nodes, doc.Outputs, doc.Diagnostics);
@@ -485,9 +457,12 @@ public sealed class GraphApplication
         }
         foreach (var l in lines) { Include(l.Start.X, l.Start.Y); Include(l.End.X, l.End.Y); }
         foreach (var c in circles) { Include(c.Center.X - c.Radius, c.Center.Y - c.Radius); Include(c.Center.X + c.Radius, c.Center.Y + c.Radius); }
-        foreach (var a in arcs) { Include(a.Center.X - a.Radius, a.Center.Y - a.Radius); Include(a.Center.X + a.Radius, a.Center.Y + a.Radius); }
+        foreach (var a in arcs)
+            foreach (var p in GeometryOps.ArcExtents(ToArc(a))) Include(p.X, p.Y);
         foreach (var p in polylines) foreach (var pt in p.Points) Include(pt.X, pt.Y);
-        if (!double.IsFinite(minX)) return null;
+        if (double.IsPositiveInfinity(minX)) return null;
+        if (!double.IsFinite(maxX - minX) || !double.IsFinite(maxY - minY))
+            throw new GraphException("Переполнение при вычислении габаритов.", "overflow");
         return new BoundsDto(minX, minY, maxX, maxY, maxX - minX, maxY - minY);
     }
 
@@ -613,7 +588,7 @@ public sealed class GraphApplication
             {
                 string? path = Arg("path");
                 var sb = new StringBuilder();
-                sb.AppendLine("Объясни этот параметрический граф nanoCAD: перечисли входные параметры, цепочку зависимостей и итоговые отрезки.");
+                sb.AppendLine("Объясни параметрический граф nanoCAD. Перечисли входные параметры, цепочку зависимостей и всю выходную геометрию.");
                 if (path != null)
                 {
                     string full = ResolveAllowedPath(path);
@@ -657,16 +632,18 @@ public sealed class GraphApplication
                 if (goal == null)
                     throw new GraphException("Требуется непустой аргумент «goal».", "invalid_arguments");
                 var sb = new StringBuilder();
-                sb.AppendLine($"Спроектируй параметрический граф JSON v1 для задачи: {goal}");
-                sb.AppendLine().AppendLine("Используй только доступные типы узлов из каталога:");
+                sb.AppendLine($"Спроектируй параметрический граф JSON v1 по запросу «{goal}».");
+                sb.AppendLine().AppendLine("Используй типы узлов из каталога. Для каждого узла задай id и type, затем значение value или ссылки inputs по именам портов.");
                 foreach (var node in NodeCatalog.All)
                 {
-                    string ports = node.Inputs.Count == 0
-                        ? "value: finite double"
-                        : string.Join(", ", node.Inputs.Select(p => $"{p.Name}: {p.Type}"));
-                    sb.AppendLine($"- {node.Type} ({node.DisplayName}) → {node.OutputType} | входы: {ports}");
+                    string fields = LiteralType(node) is string literal
+                        ? $"value ({literal})"
+                        : "inputs (" + string.Join(", ", node.Inputs.Select(p => $"{p.Name} → {p.Type}")) + ")";
+                    sb.AppendLine($"- {node.Type} ({node.DisplayName}) → {node.OutputType} | {fields}");
                 }
-                sb.AppendLine().AppendLine("Формат JSON v1: version = 1, 1..256 узлов, уникальный непустой массив outputs (только Line). Проверь результат через graph_validate и graph_evaluate.");
+                string outputTypes = string.Join(", ", NodeCatalog.All.Where(n => n.IsOutputCandidate).Select(n => n.Type));
+                sb.AppendLine().AppendLine($"Укажи version = 1 и от 1 до {GraphDefinition.MaxNodes} узлов в nodes. В outputs перечисли без повторов id одного или нескольких узлов следующих типов — {outputTypes}.");
+                sb.AppendLine("Сверь формат с graph://schema/version/1. Проверь результат через graph_validate и graph_evaluate.");
                 return new PromptResult("Создание параметрического графа по описанию",
                     Array.AsReadOnly(new[] { new PromptMessage("user", sb.ToString().TrimEnd()) }));
             }
@@ -724,6 +701,9 @@ public sealed class GraphApplication
 
     private static string Fmt(double value) => value.ToString("G7", CultureInfo.InvariantCulture);
 
+    private static Arc2 ToArc(ArcDto a) =>
+        new(a.Id, new Point2(a.Center.X, a.Center.Y), a.Radius, a.StartAngleDeg, a.EndAngleDeg);
+
     private static string RenderSvg(
         IReadOnlyList<SegmentDto> lines,
         IReadOnlyList<CircleDto> circles,
@@ -736,39 +716,44 @@ public sealed class GraphApplication
         double vy = -(bounds.MaxY + pad);
         double vw = Math.Max(1, bounds.Width + pad * 2);
         double vh = Math.Max(1, bounds.Height + pad * 2);
+        if (!double.IsFinite(vx) || !double.IsFinite(vy) || !double.IsFinite(vw) || !double.IsFinite(vh))
+            throw new GraphException("Габариты SVG выходят за допустимый диапазон.", "overflow");
         double stroke = Math.Max(vw, vh) * 0.012;
 
         var sb = new StringBuilder();
         sb.Append(FormattableString.Invariant(
-            $"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vx:G6} {vy:G6} {vw:G6} {vh:G6}\">"));
+            $"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vx:R} {vy:R} {vw:R} {vh:R}\">"));
         foreach (var line in lines)
         {
             sb.Append(FormattableString.Invariant(
-                $"<line data-id=\"{line.Id}\" x1=\"{line.Start.X:G7}\" y1=\"{-line.Start.Y:G7}\" x2=\"{line.End.X:G7}\" y2=\"{-line.End.Y:G7}\" stroke=\"#59D5AC\" stroke-width=\"{stroke:G5}\" stroke-linecap=\"round\"/>"));
+                $"<line data-id=\"{line.Id}\" x1=\"{line.Start.X:R}\" y1=\"{-line.Start.Y:R}\" x2=\"{line.End.X:R}\" y2=\"{-line.End.Y:R}\" stroke=\"#59D5AC\" stroke-width=\"{stroke:G5}\" stroke-linecap=\"round\"/>"));
         }
         foreach (var c in circles)
         {
             sb.Append(FormattableString.Invariant(
-                $"<circle data-id=\"{c.Id}\" cx=\"{c.Center.X:G7}\" cy=\"{-c.Center.Y:G7}\" r=\"{c.Radius:G7}\" fill=\"none\" stroke=\"#65B8FF\" stroke-width=\"{stroke:G5}\"/>"));
+                $"<circle data-id=\"{c.Id}\" cx=\"{c.Center.X:R}\" cy=\"{-c.Center.Y:R}\" r=\"{c.Radius:R}\" fill=\"none\" stroke=\"#65B8FF\" stroke-width=\"{stroke:G5}\"/>"));
         }
         foreach (var pl in polylines)
         {
-            string pts = string.Join(" ", pl.Points.Select(p => FormattableString.Invariant($"{p.X:G7},{-p.Y:G7}")));
+            string pts = string.Join(" ", pl.Points.Select(p => FormattableString.Invariant($"{p.X:R},{-p.Y:R}")));
             sb.Append(FormattableString.Invariant(
-                $"<polyline data-id=\"{pl.Id}\" points=\"{pts}\" fill=\"none\" stroke=\"#FFC369\" stroke-width=\"{stroke:G5}\"/>"));
+                $"<{(pl.Closed ? "polygon" : "polyline")} data-id=\"{pl.Id}\" points=\"{pts}\" fill=\"none\" stroke=\"#FFC369\" stroke-width=\"{stroke:G5}\"/>"));
         }
         foreach (var a in arcs)
         {
-            double sRad = a.StartAngleDeg * Math.PI / 180.0;
-            double eRad = a.EndAngleDeg * Math.PI / 180.0;
-            double x1 = a.Center.X + a.Radius * Math.Cos(sRad);
-            double y1 = -(a.Center.Y + a.Radius * Math.Sin(sRad));
-            double x2 = a.Center.X + a.Radius * Math.Cos(eRad);
-            double y2 = -(a.Center.Y + a.Radius * Math.Sin(eRad));
+            if (Math.Abs(a.EndAngleDeg - a.StartAngleDeg) >= 360)
+            {
+                sb.Append(FormattableString.Invariant(
+                    $"<circle data-id=\"{a.Id}\" cx=\"{a.Center.X:R}\" cy=\"{-a.Center.Y:R}\" r=\"{a.Radius:R}\" fill=\"none\" stroke=\"#C19DFF\" stroke-width=\"{stroke:G5}\"/>"));
+                continue;
+            }
+            var arc = ToArc(a);
+            var start = GeometryOps.ArcPoint(arc, a.StartAngleDeg);
+            var end = GeometryOps.ArcPoint(arc, a.EndAngleDeg);
             int large = Math.Abs(a.EndAngleDeg - a.StartAngleDeg) > 180.0 ? 1 : 0;
             int sweep = a.EndAngleDeg > a.StartAngleDeg ? 0 : 1;
             sb.Append(FormattableString.Invariant(
-                $"<path data-id=\"{a.Id}\" d=\"M{x1:G7},{y1:G7} A{a.Radius:G7},{a.Radius:G7} 0 {large} {sweep} {x2:G7},{y2:G7}\" fill=\"none\" stroke=\"#C19DFF\" stroke-width=\"{stroke:G5}\"/>"));
+                $"<path data-id=\"{a.Id}\" d=\"M{start.X:R},{-start.Y:R} A{a.Radius:R},{a.Radius:R} 0 {large} {sweep} {end.X:R},{-end.Y:R}\" fill=\"none\" stroke=\"#C19DFF\" stroke-width=\"{stroke:G5}\"/>"));
         }
         sb.Append("</svg>");
         return sb.ToString();

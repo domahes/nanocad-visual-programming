@@ -33,11 +33,44 @@ public sealed record Polyline2(string Id, IReadOnlyList<Point2> Points, bool Clo
 
 public static class GeometryOps
 {
+    public static Point2 ArcPoint(Arc2 arc, double angleDeg)
+    {
+        // Exact quadrant points keep axis-aligned dimensions free of trig noise.
+        double angle = angleDeg % 360;
+        if (angle < 0) angle += 360;
+        double r = arc.Radius;
+        var c = arc.Center;
+        return angle switch
+        {
+            0 => new(c.X + r, c.Y),
+            90 => new(c.X, c.Y + r),
+            180 => new(c.X - r, c.Y),
+            270 => new(c.X, c.Y - r),
+            _ => new(c.X + r * Math.Cos(angle * Math.PI / 180),
+                     c.Y + r * Math.Sin(angle * Math.PI / 180))
+        };
+    }
+
+    // Only the signed sweep is drawn. A clockwise arc can cross zero.
+    public static IEnumerable<Point2> ArcExtents(Arc2 arc)
+    {
+        yield return ArcPoint(arc, arc.StartAngleDeg);
+        yield return ArcPoint(arc, arc.EndAngleDeg);
+        double start = Math.Min(arc.StartAngleDeg, arc.EndAngleDeg) % 360;
+        double sweep = Math.Abs(arc.EndAngleDeg - arc.StartAngleDeg);
+        for (int angle = 0; angle < 360; angle += 90)
+            if ((angle - start + 360) % 360 <= sweep)
+                yield return ArcPoint(arc, angle);
+    }
+
     public static double Distance(Point2 a, Point2 b)
     {
         double dx = b.X - a.X;
         double dy = b.Y - a.Y;
-        return Math.Sqrt(dx * dx + dy * dy);
+        double largest = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        if (largest == 0 || !double.IsFinite(largest)) return largest;
+        double ratio = Math.Min(Math.Abs(dx), Math.Abs(dy)) / largest;
+        return largest * Math.Sqrt(1 + ratio * ratio);
     }
 
     public static double Length(object geom) => geom switch
@@ -64,7 +97,7 @@ public static class GeometryOps
 
     public static Point2 Rotate(Point2 p, Point2 center, double angleDeg)
     {
-        double rad = angleDeg * Math.PI / 180.0;
+        double rad = angleDeg % 360 * Math.PI / 180.0;
         double cos = Math.Cos(rad);
         double sin = Math.Sin(rad);
         double dx = p.X - center.X;
@@ -149,6 +182,8 @@ public static class GeometryOps
                         throw new GraphException($"Недопустимый радиус дуги «{id}».", "invalid_radius", idPrefix);
                     double sa = mirrored ? -arc.StartAngleDeg + angleDeltaDeg : arc.StartAngleDeg + angleDeltaDeg;
                     double ea = mirrored ? -arc.EndAngleDeg + angleDeltaDeg : arc.EndAngleDeg + angleDeltaDeg;
+                    if (!double.IsFinite(ea - sa) || sa == ea)
+                        throw new GraphException($"Потеря точности углов дуги «{id}».", "invalid_angle", idPrefix);
                     result.Add(new Arc2(id, ac, ar, sa, ea));
                     break;
                 case Polyline2 pl:

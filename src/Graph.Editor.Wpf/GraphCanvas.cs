@@ -39,13 +39,15 @@ internal sealed class GraphCanvas : Surface
     private Workspace state = null!;
     private IReadOnlyList<EditorNode> nodes = Array.Empty<EditorNode>();
     private IReadOnlyDictionary<string, Point>? previewPositions;
+    private IReadOnlyList<string> outputs = Array.Empty<string>();
+    internal bool Reviewing { get; private set; }
     private Dictionary<string, string> values = new();
     private string? selected;
     private IReadOnlyList<Diagnostic> diagnostics = Array.Empty<Diagnostic>();
     private Point offset, mouse, start, anchor, moving;
     private string? dragged;
     private bool panning, refit = true;
-    private sealed record Port(string Node, string? Name, Point Position);
+    internal sealed record Port(string Node, string? Name, Point Position);
     private Port? cable;
     public double Zoom { get; private set; } = 1;
     public event Action? ViewChanged;
@@ -64,11 +66,14 @@ internal sealed class GraphCanvas : Surface
 
     public void Update(Workspace workspace, string? selection, GraphPreview? preview)
     {
-        if (state != workspace) CancelDrag();
+        bool reviewing = preview != null && preview == workspace.PendingProposal?.Preview;
+        if (state != workspace || reviewing != Reviewing) CancelDrag();
+        Reviewing = reviewing;
         state = workspace;
         selected = selection;
         nodes = preview?.Nodes ?? state.Graph.Nodes;
-        previewPositions = preview != null && nodes.Any(n => !state.Positions.ContainsKey(n.Id))
+        outputs = preview?.Outputs ?? state.Graph.Outputs;
+        previewPositions = preview != null && (nodes.Count != state.Positions.Count || nodes.Any(n => !state.Positions.ContainsKey(n.Id)))
             ? Workspace.ArrangeNodes(nodes)
             : null;
         diagnostics = preview == null ? state.Graph.Diagnostics : preview.Diagnostics;
@@ -95,13 +100,15 @@ internal sealed class GraphCanvas : Surface
         return state.Positions.TryGetValue(id, out var p) ? p : new Point();
     }
 
-    private double CardHeight(EditorNode node)
+    internal static double CardHeight(string type)
     {
-        int count = NodeCatalog.Ports(node.Type).Count;
+        int count = NodeCatalog.Ports(type).Count;
         return Math.Max(H, FirstY + Math.Max(0, count - 1) * Gap + 28);
     }
 
-    private double CardHeight(string id)
+    private static double CardHeight(EditorNode node) => CardHeight(node.Type);
+
+    private double HeightOf(string id)
     {
         var n = nodes.FirstOrDefault(x => x.Id == id);
         return n != null ? CardHeight(n) : H;
@@ -113,7 +120,7 @@ internal sealed class GraphCanvas : Surface
         if (ActualWidth <= 0 || ActualHeight <= 0) return;
         var bounds = Rect.Empty;
         var posMap = previewPositions ?? state.Positions;
-        foreach (var p in posMap) bounds.Union(new Rect(p.Value, new Size(W, CardHeight(p.Key))));
+        foreach (var p in posMap) bounds.Union(new Rect(p.Value, new Size(W, HeightOf(p.Key))));
         if (bounds.IsEmpty) bounds = new Rect(0, 0, W, H);
         Zoom = Math.Clamp(Math.Min((ActualWidth - 62) / bounds.Width, (ActualHeight - 116) / bounds.Height), .08, 1.24);
         offset = new Point(ScreenCenter.X - (bounds.X + bounds.Width / 2) * Zoom,
@@ -131,11 +138,13 @@ internal sealed class GraphCanvas : Surface
         UpdateView();
     }
 
-    public Point FreePosition()
+    public Point FreePosition(string type)
     {
         Point center = World(ScreenCenter);
-        var pos = new Point(center.X - W / 2, center.Y - H / 2);
-        bool Free(Point p) => !state.Positions.Values.Any(v => Math.Abs(v.X - p.X) < W + 15 && Math.Abs(v.Y - p.Y) < H + 15);
+        double height = CardHeight(type);
+        var pos = new Point(center.X - W / 2, center.Y - height / 2);
+        var cards = state.Graph.Nodes.Select(n => new Rect(state.Positions[n.Id], new Size(W, CardHeight(n)))).ToList();
+        bool Free(Point p) => !cards.Any(c => c.IntersectsWith(new Rect(p.X - 15, p.Y - 15, W + 30, height + 30)));
         if (Free(pos)) return pos;
         var neighbors = new[] { new Vector(Workspace.Column, 0), new Vector(-Workspace.Column, 0),
             new Vector(0, Workspace.Row), new Vector(0, -Workspace.Row) };
@@ -160,17 +169,18 @@ internal sealed class GraphCanvas : Surface
         ViewChanged?.Invoke();
     }
 
-    private Port Output(string id) => new(id, null, At(id) + new Vector(W, CardHeight(id) / 2 + 18));
+    private Port Output(string id) => new(id, null, At(id) + new Vector(W, HeightOf(id) / 2 + 18));
     private Port Input(string id, string name, int index) =>
         new(id, name, At(id) + new Vector(0, FirstY + index * Gap));
 
-    private Port? HitPort(Point world)
+    internal Port? HitPort(Point world)
     {
+        if (Reviewing) return null;
         double radius = Math.Max(10, 7 / Zoom);
         foreach (var node in nodes.Reverse())
         {
             var port = Output(node.Id);
-            if (!NodeCatalog.IsOutputType(node.Type) && (port.Position - world).Length < radius) return port;
+            if ((port.Position - world).Length < radius) return port;
             int i = 0;
             foreach (string name in NodeCatalog.Ports(node.Type))
             {
@@ -204,7 +214,7 @@ internal sealed class GraphCanvas : Surface
             return;
         }
         var node = HitCard(mouse);
-        if (e.ChangedButton == MouseButton.Middle || (e.ChangedButton == MouseButton.Left && port == null && node == null))
+        if (e.ChangedButton == MouseButton.Middle || (e.ChangedButton == MouseButton.Left && (Reviewing || (port == null && node == null))))
         {
             panning = true;
             anchor = offset;
@@ -260,7 +270,7 @@ internal sealed class GraphCanvas : Surface
         var position = moving;
         bool clear = panning && (start - e.GetPosition(this)).Length < 3;
         CancelDrag();
-        if (clear) SelectNode?.Invoke(null);
+        if (clear && !Reviewing) SelectNode?.Invoke(null);
         if (node != null && state.Positions.ContainsKey(node)) Moved?.Invoke(node, position);
         if (from == null || to == null) return;
         if (from.Name != null) (from, to) = (to, from);
@@ -389,10 +399,9 @@ internal sealed class GraphCanvas : Surface
         if (node.Type == "Add")
             Caption(dc, values.GetValueOrDefault(node.Id, "—"), 85, SocketY, 15, Purple, 65,
                 true, true, TextAlignment.Right);
-        if (NodeCatalog.IsOutputType(node.Type) && (previewPositions != null ? (state.PendingProposal?.Preview.Outputs.Contains(node.Id) ?? false) : state.Graph.Outputs.Contains(node.Id)))
+        if (outputs.Contains(node.Id))
             dc.DrawRoundedRectangle(Green, null, new Rect(W - 2, 61, 4, cardH - 86), 2, 2);
-        else
-            dc.DrawEllipse(color, new Pen(Board, 1.7), new Point(W, cardH / 2 + 18), 6.3, 6.3);
+        dc.DrawEllipse(color, new Pen(Board, 1.7), new Point(W, cardH / 2 + 18), 6.3, 6.3);
         dc.Pop();
     }
 }

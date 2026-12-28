@@ -39,6 +39,8 @@ internal static class Program
             ("GraphApplication и ограничения доступа L0-L1", ApplicationSecurity),
             ("GraphApplication: ресурсы и шаблоны запросов", ApplicationContext),
             ("Boolean/String узлы, ProposeChanges и GraphAssistant", AssistantAndProposals),
+            ("Сравнение габаритов дуги и SVG полного оборота", ArcPreview),
+            ("Неподдерживаемый запрос и ошибочная замена графа", InvalidProposal),
             ("Предложения: diff геометрии, отклонение, принятие (1 Undo) и устаревшая ревизия", ProposalLifecycle)
         };
         int failed = 0;
@@ -427,6 +429,35 @@ internal static class Program
 
         var pRadial = app.GenerateProposal("Радиальный массив 10 элементов r1 15 r2 45");
         Check(pRadial.TemplateUsed == "radial_array" && pRadial.Evaluation.Valid && pRadial.Evaluation.Lines.Count == 10);
+    }
+
+    private static void ArcPreview()
+    {
+        var app = new GraphApplication(new[] { Directory.GetCurrentDirectory() });
+        var doc = GraphDocument.Parse(File.ReadAllText("examples/mixed-geometry.json"));
+        doc.Apply(Change(doc, new SetOutput("base", false), new SetOutput("ring", false), new SetOutput("zigzag", false)));
+        string quarter = doc.ToJson();
+        doc.Apply(Change(doc, new SetNumber("angle", -360)));
+        var full = app.PreviewGraph(json: doc.ToJson(), includeSvg: true);
+        Check(full.Svg!.Contains("<circle ") && !full.Svg.Contains("<path "));
+        var diff = app.CompareGraphs(beforeJson: quarter, afterJson: doc.ToJson()).Geometry;
+        Check(diff.BoundsBefore == new BoundsDto(20, 20, 30, 30, 10, 10));
+        Check(diff.BoundsAfter == new BoundsDto(10, 10, 30, 30, 20, 20));
+    }
+
+    private static void InvalidProposal()
+    {
+        var app = new GraphApplication(new[] { Directory.GetCurrentDirectory() });
+        Reject("unsupported_template", () => app.GenerateProposal("построй лестницу"));
+        Check(app.GenerateProposal("ферма 8 м с 6 секциями").Bounds!.Width == 8000);
+        Check(app.GenerateProposal("ферма 8 секций").Bounds!.Width == 12000);
+        Reject("overflow", () => app.GenerateProposal("ферма пролёт " + new string('9', 400)));
+        var snap = app.GetGraph("examples/truss.json");
+        var invalid = app.ProposeChanges(snap.DocumentId, 0, new GraphCommand[] { new SetNumber("half", 0) });
+        Check(!invalid.Valid && invalid.GraphJson == null);
+        Reject("invalid_proposal", () => app.AcceptProposal(invalid.ProposalId));
+        var valid = app.ProposeChanges(snap.DocumentId, 0, new GraphCommand[] { new SetNumber("half", 80) });
+        Check(GraphEngine.Evaluate(valid.GraphJson!).Lines.Last().End.X == 160);
     }
 
     private static void ProposalLifecycle()

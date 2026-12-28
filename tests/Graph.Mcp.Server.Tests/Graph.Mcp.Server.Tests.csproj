@@ -7,5 +7,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Graph.Core\Graph.Core.csproj" />
     <ProjectReference Include="..\..\src\Graph.Editing\Graph.Editing.csproj" />
+    <ProjectReference Include="..\..\src\Graph.Mcp.Server\Graph.Mcp.Server.csproj" />
   </ItemGroup>
 </Project>

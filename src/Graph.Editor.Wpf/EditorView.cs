@@ -18,6 +18,9 @@ internal sealed partial class EditorView : DockPanel
     private readonly GraphCanvas canvas = new();
     private readonly Projection projection = new();
     private readonly StackPanel properties = new();
+    private readonly StackPanel reviewDetails = new() { Visibility = Visibility.Collapsed };
+    private UIElement library = null!;
+    private Button arrange = null!;
     private readonly TextBlock zoom = Label("", 13, Text, true);
     private readonly TextBlock fileName = Label("", 14, Text, true);
     private readonly TextBlock summary = Label("", 12, Muted);
@@ -49,7 +52,8 @@ internal sealed partial class EditorView : DockPanel
         DockItem(this, Rule(), Dock.Top);
         DockItem(this, StatusBar(), Dock.Bottom);
         DockItem(this, Rule(), Dock.Bottom);
-        DockItem(this, Library(), Dock.Left);
+        library = Library();
+        DockItem(this, library, Dock.Left);
         DockItem(this, Inspector(), Dock.Right);
         Children.Add(Floor());
         canvas.ViewChanged += () => zoom.Text = $"{Math.Round(canvas.Zoom * 100)}%";
@@ -93,7 +97,7 @@ internal sealed partial class EditorView : DockPanel
         DockItem(bar, autoButton, Dock.Left);
         DockItem(bar, stopButton, Dock.Left);
         DockItem(bar, Rule(true), Dock.Left);
-        aiButton = Tool("spark", "AI-ассистент и проверка предложений", ToggleAssistant, "AI", Purple);
+        aiButton = Tool("spark", "AI-ассистент · локальные шаблоны и проверка JSON", ToggleAssistant, "AI", Purple);
         DockItem(bar, aiButton, Dock.Left);
         export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
             "Экспорт JSON", Gold, Ink("413627"));
@@ -199,7 +203,7 @@ internal sealed partial class EditorView : DockPanel
             Tool("minus", "Уменьшить", () => canvas.ZoomBy(1 / 1.2)), zoom,
             Tool("plus", "Увеличить", () => canvas.ZoomBy(1.2)), Rule(true),
             Tool("fit", "Показать граф целиком  F", canvas.Fit),
-            Tool("layout", "Расположить узлы автоматически", () =>
+            arrange = Tool("layout", "Расположить узлы автоматически", () =>
             {
                 workspace.Rearrange();
                 canvas.Fit();
@@ -212,19 +216,22 @@ internal sealed partial class EditorView : DockPanel
         controls.VerticalAlignment = VerticalAlignment.Bottom;
         controls.Margin = new Thickness(18);
         surface.Children.Add(controls);
-        surface.Children.Add(AssistantOverlay());
-        return surface;
+        var floor = new DockPanel { Background = Board };
+        DockItem(floor, AssistantPanel(), Dock.Top);
+        floor.Children.Add(surface);
+        return floor;
     }
 
-    private UIElement AssistantOverlay()
+    private UIElement AssistantPanel()
     {
         var stack = new StackPanel();
         var promptRow = new DockPanel();
         var generate = Tool("spark", "Сгенерировать предложение графа", GenerateProposalFromPrompt, "Предложить", Purple);
         DockItem(promptRow, generate, Dock.Right);
+        DockItem(promptRow, Tool("open", "Предложить замену графа из JSON без применения", ReviewJson, "JSON"), Dock.Right);
         aiPrompt = Input();
-        aiPrompt.ToolTip = "Опишите параметрическую модель и нажмите Enter или «Предложить»";
-        aiPlaceholder = Label("Опишите модель: ферма 12 м с 8 секциями, сетка колонн 4x3, радиальный массив...", 12, Muted);
+        aiPrompt.ToolTip = "Опишите параметрическую модель по шаблону. Ферма 12 м с 8 секциями, сетка колонн 4x3 или радиальный массив";
+        aiPlaceholder = Label("Шаблон · ферма 12 м с 8 секциями", 12, Muted);
         aiPlaceholder.IsHitTestVisible = false;
         aiPlaceholder.Margin = new Thickness(4, 0, 0, 0);
         aiPrompt.TextChanged += (_, _) =>
@@ -274,7 +281,7 @@ internal sealed partial class EditorView : DockPanel
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(12, 10, 12, 10),
-            Margin = new Thickness(14, 52, 14, 14),
+            Margin = new Thickness(14, 10, 14, 0),
             VerticalAlignment = VerticalAlignment.Top,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Visibility = Visibility.Collapsed
@@ -293,7 +300,11 @@ internal sealed partial class EditorView : DockPanel
         DockItem(panel, view, Dock.Top);
         DockItem(panel, Rule(), Dock.Top);
         properties.Margin = new Thickness(17, 16, 17, 16);
-        panel.Children.Add(Scroll(properties));
+        reviewDetails.Margin = properties.Margin;
+        var inspector = new Grid();
+        inspector.Children.Add(properties);
+        inspector.Children.Add(reviewDetails);
+        panel.Children.Add(Scroll(inspector));
         return new Border { BorderBrush = Line, BorderThickness = new Thickness(1, 0, 0, 0), Child = panel };
     }
 

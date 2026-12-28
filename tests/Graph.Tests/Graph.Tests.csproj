@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Graph.Core/Graph.Core.csproj" />
+    <Compile Include="../../src/Graph.NanoCad/CadPlan.cs" Link="CadPlan.cs" />
   </ItemGroup>
 </Project>

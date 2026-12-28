@@ -82,7 +82,7 @@ internal sealed class Draft
                         $"Подключите вход «{node.Id}.{port}».", node.Id, port));
         }
         if (outputs.Count == 0)
-            diagnostics.Add(new Diagnostic("no_output", "Выберите хотя бы один выход Line."));
+            diagnostics.Add(new Diagnostic("no_output", "Включите в результат хотя бы один геометрический узел."));
         return diagnostics;
     }
 

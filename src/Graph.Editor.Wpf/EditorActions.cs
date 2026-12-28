@@ -47,13 +47,16 @@ internal sealed partial class EditorView
         System.Windows.Automation.AutomationProperties.SetName(autoButton, (string)autoButton.ToolTip);
         stopButton.IsEnabled = isRunning;
         runButton.IsEnabled = !isRunning;
-        nodeCount.Text = $"Узлы  {Document.Nodes.Count}     Связи  {Document.Nodes.Sum(n => n.Inputs.Count)}";
+        var shown = activePreview?.Nodes ?? Document.Nodes;
+        nodeCount.Text = $"Узлы  {shown.Count}     Связи  {shown.Sum(n => n.Inputs.Count)}";
         summary.Text = $"{FormatGeometrySummary(result)}      •      Ревизия  {Document.Revision}";
         UpdateProposalUi();
         if (workspace.PendingProposal != null)
         {
             if (workspace.IsProposalStale)
                 Message("Предложение устарело — граф был изменён", true);
+            else if (workspace.PendingProposal.Preview.Error is { } error)
+                Message(error.Message, true);
             else
                 Message("Предпросмотр предложения · «Принять» или «Отклонить»", false);
         }
@@ -86,6 +89,11 @@ internal sealed partial class EditorView
 
     private void UpdateProposalUi()
     {
+        bool reviewing = canvas.Reviewing;
+        library.IsEnabled = arrange.IsEnabled = !reviewing;
+        properties.Visibility = reviewing ? Visibility.Collapsed : Visibility.Visible;
+        reviewDetails.Visibility = reviewing ? Visibility.Visible : Visibility.Collapsed;
+        reviewDetails.Children.Clear();
         if (workspace.PendingProposal is not { } p)
         {
             proposalCard.Visibility = Visibility.Collapsed;
@@ -96,7 +104,8 @@ internal sealed partial class EditorView
         bool stale = workspace.IsProposalStale;
         proposalCard.BorderBrush = stale ? Red : Purple;
         acceptProposalButton.IsEnabled = !stale && p.Preview.Error == null;
-        string nodeDiff = $"+{p.Diff.AddedNodes.Count} / -{p.Diff.RemovedNodes.Count} / ~{p.Diff.ModifiedNodes.Count} узлов";
+        string nodeDiff = $"+{p.Diff.AddedNodes.Count} / -{p.Diff.RemovedNodes.Count} / ~{p.Diff.ModifiedNodes.Count} узлов" +
+            $"  ·  +{p.Diff.AddedLinks.Count} / -{p.Diff.RemovedLinks.Count} связей";
         string geomDiff = $"{p.Geometry.Before.Total} → {p.Geometry.After.Total} объектов";
         if (p.Geometry.BoundsAfter is { } b)
             geomDiff += $" ({Number(b.Width)} × {Number(b.Height)})";
@@ -104,13 +113,48 @@ internal sealed partial class EditorView
         proposalSummary.Text = stale
             ? $"Устарело (базовая ревизия {p.BaseRevision}, текущая {Document.Revision}). Отклоните или создайте заново."
             : $"{p.Description}  ·  {nodeDiff}  ·  {geomDiff}";
+        if (!reviewing) return;
+        reviewDetails.Children.Add(Heading("Проверка изменений"));
+        void Detail(string title, string value)
+        {
+            if (value.Length == 0) return;
+            reviewDetails.Children.Add(Label(title, 12, Muted));
+            var line = Label(value, 13, Text);
+            line.TextWrapping = TextWrapping.Wrap;
+            line.Margin = new Thickness(0, 3, 0, 12);
+            reviewDetails.Children.Add(line);
+        }
+        Detail("Исходный результат", FormatGeometrySummary(Document.Result));
+        Detail("После принятия", p.Preview.Error?.Message ?? FormatGeometrySummary(p.Preview.Result));
+        static string Value(EditorNode node) => node.Type switch
+        {
+            "Number" => Number(node.Value),
+            "Boolean" => node.BoolValue.ToString(),
+            "String" => node.StringValue,
+            _ => node.Type
+        };
+        Detail("Изменены узлы", string.Join(Environment.NewLine, p.Diff.ModifiedNodes.Select(id =>
+            $"{id} · {Value(Document.Nodes.First(n => n.Id == id))} → {Value(p.Preview.Nodes.First(n => n.Id == id))}")));
+        Detail("Добавлены узлы", string.Join(", ", p.Diff.AddedNodes));
+        Detail("Удалены узлы", string.Join(", ", p.Diff.RemovedNodes));
+        Detail("Выходы предложения", string.Join(", ", p.Preview.Outputs));
+        Detail("Добавлены связи", string.Join(Environment.NewLine, p.Diff.AddedLinks));
+        Detail("Удалены связи", string.Join(Environment.NewLine, p.Diff.RemovedLinks));
     }
 
     private void ToggleAssistant()
     {
+        if (workspace.PendingProposal != null) { aiPrompt.Focus(); return; }
         assistantBar.Visibility = assistantBar.Visibility == Visibility.Visible
             ? Visibility.Collapsed : Visibility.Visible;
         if (assistantBar.Visibility == Visibility.Visible) aiPrompt.Focus();
+    }
+
+    private void ReviewJson()
+    {
+        var dialog = new OpenFileDialog { Filter = "Граф JSON v1 (*.json)|*.json" };
+        if (dialog.ShowDialog(Host) == true)
+            FileOperation(() => { workspace.ProposeFile(dialog.FileName); Refresh(); canvas.Fit(); });
     }
 
     private void GenerateProposalFromPrompt()
@@ -124,8 +168,8 @@ internal sealed partial class EditorView
                 return;
             }
             workspace.ProposeFromDescription(prompt);
-            canvas.Fit();
             Refresh();
+            canvas.Fit();
         }
         catch (GraphException ex) { Message(ex.Message, true); }
     }
@@ -135,8 +179,8 @@ internal sealed partial class EditorView
         try
         {
             workspace.AcceptProposal();
-            canvas.Fit();
             Select(Document.Nodes.FirstOrDefault()?.Id);
+            canvas.Fit();
         }
         catch (GraphException ex)
         {
@@ -148,8 +192,8 @@ internal sealed partial class EditorView
     private void RejectPendingProposal()
     {
         workspace.RejectProposal();
-        canvas.Fit();
         Refresh();
+        canvas.Fit();
     }
 
     private void RunGraph()
@@ -491,12 +535,12 @@ internal sealed partial class EditorView
         int index = 1;
         while (ids.Contains(type + index)) ++index;
         string id = type + index;
-        Apply(new AddNode(id, type), canvas.FreePosition());
+        Apply(new AddNode(id, type), canvas.FreePosition(type));
     }
 
     private void Delete()
     {
-        if (selected != null) Apply(new RemoveNode(selected));
+        if (!canvas.Reviewing && selected != null) Apply(new RemoveNode(selected));
     }
 
     private void Apply(GraphCommand command, Point? position = null)
@@ -516,6 +560,7 @@ internal sealed partial class EditorView
     private void Travel(bool forward)
     {
         canvas.CancelDrag();
+        if (forward && workspace.PendingProposal != null) return;
         if (!forward && workspace.PendingProposal != null)
         {
             RejectPendingProposal();
@@ -599,7 +644,8 @@ internal sealed partial class EditorView
 
     private void Export()
     {
-        if (!CommitNumber() || !CommitRename() || Document.Error != null) return;
+        if (workspace.PendingProposal != null || !CommitNumber() || !CommitRename() ||
+            Document.Error != null || Document.IsEvaluationStale) return;
         var dialog = new SaveFileDialog
         {
             Filter = "Граф JSON v1 (*.json)|*.json", DefaultExt = ".json",

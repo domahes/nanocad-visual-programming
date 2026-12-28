@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "zero", "type": "Number", "value": 0 },
+    { "id": "two", "type": "Number", "value": 2 },
+    { "id": "radius", "type": "Number", "value": 10 },
+    { "id": "step", "type": "Number", "value": 20 },
+    { "id": "offset", "type": "Number", "value": 40 },
+    { "id": "angle", "type": "Number", "value": 90 },
+    { "id": "origin", "type": "Point", "inputs": { "x": "zero", "y": "zero" } },
+    { "id": "end", "type": "Point", "inputs": { "x": "step", "y": "zero" } },
+    { "id": "center", "type": "Point", "inputs": { "x": "zero", "y": "step" } },
+    { "id": "corner", "type": "Point", "inputs": { "x": "step", "y": "step" } },
+    { "id": "grid", "type": "GridPoints", "inputs": { "originX": "offset", "originY": "zero", "stepX": "step", "stepY": "step", "countX": "two", "countY": "two" } },
+    { "id": "base", "type": "Line", "inputs": { "start": "origin", "end": "end" } },
+    { "id": "ring", "type": "Circle", "inputs": { "center": "center", "radius": "radius" } },
+    { "id": "quarter", "type": "Arc", "inputs": { "center": "corner", "radius": "radius", "startAngle": "zero", "endAngle": "angle" } },
+    { "id": "zigzag", "type": "Polyline", "inputs": { "points": "grid" } }
+  ],
+  "outputs": ["base", "ring", "quarter", "zigzag"]
+}

@@ -48,6 +48,12 @@ internal static class Program
             ("Прогресс вычисления по узлам", ProgressReports),
             ("Инженерные узлы: математика, логика, списки, геометрия, преобразования", ExtendedNodes),
             ("Эталонные примеры v0.4 (ферма N секций, сетка колонн, радиальный массив)", BenchmarkExamples),
+            ("CAD — ферма и сетка колонн", CadPlanTests.Examples),
+            ("CAD — смешанная геометрия", CadPlanTests.Mixed),
+            ("CAD — углы дуги", CadPlanTests.Arcs),
+            ("Границы и преобразования направленных дуг", ArcGeometry),
+            ("Переполнение координат сетки", GridOverflow),
+            ("Повторное использование общих ветвей с кэшем и без", SharedInputs),
         };
 
         int failed = 0;
@@ -205,6 +211,54 @@ internal static class Program
 
         var radial = GraphEngine.Load("examples/radial-array.json");
         Check(radial.Lines.Count == 12);
+    }
+
+    private static void ArcGeometry()
+    {
+        var g = JsonNode.Parse(File.ReadAllText("examples/mixed-geometry.json"))!.AsObject();
+        var nodes = g["nodes"]!.AsArray();
+        nodes.Add(new JsonObject { ["id"] = "minus", ["type"] = "Number", ["value"] = -1 });
+        nodes.Add(new JsonObject { ["id"] = "reflect", ["type"] = "Mirror",
+            ["inputs"] = new JsonObject { ["geometry"] = "quarter", ["p1"] = "origin", ["p2"] = "center" } });
+        nodes.Add(new JsonObject { ["id"] = "scale", ["type"] = "Scale",
+            ["inputs"] = new JsonObject { ["geometry"] = "quarter", ["cx"] = "zero", ["cy"] = "zero", ["factor"] = "minus" } });
+        g["outputs"] = new JsonArray("reflect", "scale");
+        var result = GraphEngine.Evaluate(g.ToJsonString());
+        Check(result.Outputs.SequenceEqual(new[] { "reflect", "scale" }));
+        Check(result.Arcs[0] == new Arc2("reflect", new Point2(-20, 20), 10, 180, 90));
+        Check(result.Arcs[1] == new Arc2("scale", new Point2(-20, -20), 10, 180, 270));
+        var clockwise = new Arc2("cw", new Point2(0, 0), 10, 45, -45);
+        var points = GeometryOps.ArcExtents(clockwise).ToArray();
+        Check(points.Max(p => p.X) == 10 && points.Min(p => p.X) > 7);
+        Check(GeometryOps.ArcExtents(clockwise with { EndAngleDeg = 405 }).Min(p => p.X) == -10);
+    }
+
+    private static void GridOverflow()
+    {
+        var g = JsonNode.Parse(File.ReadAllText("examples/column-grid.json"))!.AsObject();
+        Node(g, "ox")["value"] = 1e308;
+        Node(g, "stepX")["value"] = 1e308;
+        Expect<GraphException>(() => GraphEngine.Evaluate(g.ToJsonString()), "Переполнение координат");
+    }
+
+    private static void SharedInputs()
+    {
+        var g = Sample();
+        string previous = "half";
+        for (int i = 0; i < 60; i++)
+        {
+            string id = "shared" + i;
+            g["nodes"]!.AsArray().Add(new JsonObject { ["id"] = id, ["type"] = "Add",
+                ["inputs"] = new JsonObject { ["a"] = previous, ["b"] = previous } });
+            previous = id;
+        }
+        string json = g.ToJsonString();
+        var cache = new GraphEvaluationCache();
+        var first = GraphEngine.Evaluate(json);
+        var second = GraphEngine.Evaluate(json, cache);
+        Check((double)first.Nodes.Last().Value! == 60 * Math.Pow(2, 60));
+        Check(first.Lines.SequenceEqual(second.Lines));
+        Check(GraphEngine.Evaluate(json, cache).Nodes.All(n => n.FromCache));
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

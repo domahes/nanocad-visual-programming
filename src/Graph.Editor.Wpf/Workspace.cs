@@ -82,8 +82,24 @@ internal sealed class Workspace
     public PendingWorkspaceProposal ProposeFromDescription(string description)
     {
         var generated = GraphAssistant.GenerateFromDescription(description);
-        var commands = GraphDiffBuilder.BuildReplaceGraphCommands(Graph, generated.GraphJson);
-        return Propose(Changes(commands.ToArray()), generated.Summary);
+        return ProposeReplacement(generated.GraphJson, generated.Summary);
+    }
+
+    public PendingWorkspaceProposal ProposeFile(string path)
+    {
+        if (!path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Ожидался граф JSON v1.");
+        using var stream = File.OpenRead(path);
+        if (stream.Length > GraphApplication.MaxFileBytes)
+            throw new InvalidDataException("Файл графа больше 256 КиБ.");
+        using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
+        return ProposeReplacement(reader.ReadToEnd(), Path.GetFileName(path));
+    }
+
+    private PendingWorkspaceProposal ProposeReplacement(string json, string description)
+    {
+        var commands = GraphDiffBuilder.BuildReplaceGraphCommands(Graph, json);
+        return Propose(Changes(commands.ToArray()), "Замена графа · " + description);
     }
 
     public void AcceptProposal()
@@ -96,9 +112,9 @@ internal sealed class Workspace
             throw new GraphException(err.Message, err.Code, err.NodeId, err.Port);
 
         Graph.Apply(proposal.ChangeSet);
-        bool keepExisting = proposal.Diff.AddedNodes.Count <= 1 && proposal.Diff.RemovedNodes.Count == 0;
+        bool keepExisting = proposal.Diff.AddedNodes.Count == 0 && proposal.Diff.RemovedNodes.Count == 0;
         var next = keepExisting
-            ? Graph.Nodes.ToDictionary(n => n.Id, n => frame.Positions.TryGetValue(n.Id, out var p) ? p : new Point())
+            ? frame.Positions
             : Arrange(Graph);
         Record(next, true);
         PendingProposal = null;
@@ -134,7 +150,7 @@ internal sealed class Workspace
         past.Add(step);
     }
 
-    // Keep input values, arithmetic, points and segments in consecutive columns.
+    // A geometry output may in turn feed another transformation.
     internal static Dictionary<string, Point> ArrangeNodes(IReadOnlyList<EditorNode> nodeList)
     {
         var nodes = nodeList.ToDictionary(n => n.Id);
@@ -145,20 +161,28 @@ internal sealed class Workspace
             ranks[n.Id] = 0;
             return ranks[n.Id] = n.Inputs.Values.Where(nodes.ContainsKey).Select(id => Rank(nodes[id]) + 1).DefaultIfEmpty().Max();
         }
-        int numeric = nodeList.Where(n => n.Type is "Number" or "Add").Select(Rank).DefaultIfEmpty(-1).Max();
-        int points = numeric + 1;
-        foreach (var n in nodeList)
-            ranks[n.Id] = n.Type switch { "Point" => points, "Line" => points + 1, _ => Rank(n) };
+        // Align terminal geometry and move intermediate cards closer to their
+        // first consumer. Keep literals on the left regardless of fan-out.
+        int last = nodeList.Select(Rank).DefaultIfEmpty(0).Max();
+        var consumers = nodeList.SelectMany(n => n.Inputs.Values.Select(id => (id, target: n.Id)))
+            .ToLookup(link => link.id, link => link.target);
+        foreach (var n in nodeList.OrderByDescending(n => ranks[n.Id]))
+        {
+            if (n.Inputs.Count == 0) continue;
+            if (consumers.Contains(n.Id)) ranks[n.Id] = consumers[n.Id].Min(id => ranks[id]) - 1;
+            else if (NodeCatalog.IsOutputType(n.Type)) ranks[n.Id] = last;
+        }
 
         var result = new Dictionary<string, Point>();
         foreach (var col in nodeList.GroupBy(n => ranks[n.Id]).OrderBy(g => g.Key))
         {
-            double y = -(col.Count() - 1) * Row / 2;
-            foreach (var n in col.OrderBy(n => n.Type == "Line"
-                ? n.Inputs.Values.Where(result.ContainsKey).Select(id => result[id].Y).DefaultIfEmpty().Average() : 0))
+            const double gap = Row - Height;
+            double y = -(col.Sum(n => GraphCanvas.CardHeight(n.Type) + gap) - gap - Height) / 2;
+            foreach (var n in col.OrderBy(n => n.Inputs.Values.Where(result.ContainsKey)
+                .Select(id => result[id].Y).DefaultIfEmpty().Average()))
             {
                 result[n.Id] = new Point(col.Key * Column, y);
-                y += Row;
+                y += GraphCanvas.CardHeight(n.Type) + gap;
             }
         }
         return result;
