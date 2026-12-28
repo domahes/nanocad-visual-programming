@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
 using Graph.Core;
 using Graph.Editing;
 
@@ -27,12 +30,18 @@ public sealed class McpServer
     private readonly GraphApplication _app;
     private readonly TextReader _input;
     private readonly TextWriter _output;
+    private readonly int _testDelayMs;
+    private readonly object _writeLock = new();
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _inFlight = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<int, Task> _activeTasks = new();
+    private int _nextTaskId;
 
-    public McpServer(GraphApplication app, TextReader input, TextWriter output)
+    public McpServer(GraphApplication app, TextReader input, TextWriter output, int testDelayMs = 0)
     {
         _app = app;
         _input = input;
         _output = output;
+        _testDelayMs = testDelayMs;
     }
 
     public void Run()
@@ -42,11 +51,23 @@ public sealed class McpServer
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             string? response = HandleMessage(line);
-            if (response != null)
-            {
-                _output.WriteLine(response);
-                _output.Flush();
-            }
+            if (response != null) WriteLine(response);
+        }
+
+        var remaining = _activeTasks.Values.ToArray();
+        if (remaining.Length > 0)
+        {
+            try { Task.WaitAll(remaining); }
+            catch { /* Individual task errors are already serialized to stdout. */ }
+        }
+    }
+
+    private void WriteLine(string json)
+    {
+        lock (_writeLock)
+        {
+            _output.WriteLine(json);
+            _output.Flush();
         }
     }
 
@@ -66,23 +87,38 @@ public sealed class McpServer
             return ErrorResponse(null, -32600, "Invalid Request: expected JSON object.");
 
         bool hasId = obj.ContainsKey("id");
-        JsonNode? id = obj["id"] is JsonNode rawId ? JsonNode.Parse(rawId.ToJsonString()) : null;
+        JsonNode? id = CloneNode(obj["id"]);
         string? method = obj["method"]?.GetValue<string>();
         JsonObject? @params = obj["params"] as JsonObject;
 
         // Notifications carry no id and must not receive a response.
-        if (!hasId) return null;
+        if (!hasId)
+        {
+            if (method == "notifications/cancelled")
+                HandleCancel(@params);
+            return null;
+        }
         if (string.IsNullOrEmpty(method))
             return ErrorResponse(id, -32600, "Invalid Request: missing method.");
 
         try
         {
+            if (method == "tools/call")
+            {
+                DispatchToolCall(id, @params);
+                return null;
+            }
+
             return method switch
             {
                 "initialize" => ResultResponse(id, HandleInitialize(@params)),
                 "ping" => ResultResponse(id, new JsonObject()),
                 "tools/list" => ResultResponse(id, HandleToolsList()),
-                "tools/call" => HandleToolsCall(id, @params),
+                "resources/list" => ResultResponse(id, new { resources = _app.ListResources() }),
+                "resources/templates/list" => ResultResponse(id, new { resourceTemplates = _app.ListResourceTemplates() }),
+                "resources/read" => HandleResourceRead(id, @params),
+                "prompts/list" => ResultResponse(id, new { prompts = _app.ListPrompts() }),
+                "prompts/get" => HandlePromptGet(id, @params),
                 _ => ErrorResponse(id, -32601, $"Method not found: {method}")
             };
         }
@@ -96,6 +132,17 @@ public sealed class McpServer
         }
     }
 
+    private void HandleCancel(JsonObject? @params)
+    {
+        if (@params == null || !@params.TryGetPropertyValue("requestId", out var reqId) || reqId == null) return;
+        string key = reqId.ToJsonString();
+        if (_inFlight.TryGetValue(key, out var cts))
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
     private static object HandleInitialize(JsonObject? @params)
     {
         string? requested = TryGetString(@params, "protocolVersion");
@@ -105,9 +152,224 @@ public sealed class McpServer
         return new
         {
             protocolVersion = negotiated,
-            capabilities = new { tools = new { } },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "0.3.0" }
+            capabilities = new
+            {
+                tools = new { },
+                resources = new { subscribe = false, listChanged = false },
+                prompts = new { listChanged = false }
+            },
+            serverInfo = new { name = "nanocad-graph-mcp", version = "0.3.1" }
         };
+    }
+
+    private string HandleResourceRead(JsonNode? id, JsonObject? @params)
+    {
+        string? uri = TryGetString(@params, "uri");
+        if (string.IsNullOrWhiteSpace(uri))
+            return ErrorResponse(id, -32602, "Invalid params: missing uri.");
+        try
+        {
+            var content = _app.ReadResource(uri);
+            return ResultResponse(id, new { contents = new[] { content } });
+        }
+        catch (GraphException ex) when (ex.Code is "resource_not_found" or "file_not_found")
+        {
+            return ErrorResponse(id, -32002, ex.Message, new { code = ex.Code, message = ex.Message, uri });
+        }
+        catch (GraphException ex) when (ex.Code == "access_denied")
+        {
+            return ErrorResponse(id, -32001, ex.Message, new { code = ex.Code, message = ex.Message, uri });
+        }
+        catch (GraphException ex)
+        {
+            return ErrorResponse(id, -32602, ex.Message, new { code = ex.Code, message = ex.Message, uri });
+        }
+    }
+
+    private string HandlePromptGet(JsonNode? id, JsonObject? @params)
+    {
+        string? name = TryGetString(@params, "name");
+        if (string.IsNullOrWhiteSpace(name))
+            return ErrorResponse(id, -32602, "Invalid params: missing prompt name.");
+
+        var args = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (@params?["arguments"] is JsonObject argObj)
+        {
+            foreach (var (key, val) in argObj)
+            {
+                if (val is JsonValue jv && jv.TryGetValue<string>(out var s))
+                    args[key] = s;
+            }
+        }
+
+        try
+        {
+            var result = _app.GetPrompt(name, args);
+            return ResultResponse(id, new
+            {
+                description = result.Description,
+                messages = result.Messages.Select(m => new
+                {
+                    role = m.Role,
+                    content = new { type = "text", text = m.Text }
+                }).ToArray()
+            });
+        }
+        catch (GraphException ex) when (ex.Code is "unknown_prompt" or "invalid_arguments")
+        {
+            return ErrorResponse(id, -32602, ex.Message, new { code = ex.Code, message = ex.Message, name });
+        }
+        catch (GraphException ex) when (ex.Code is "access_denied" or "file_not_found")
+        {
+            return ErrorResponse(id, ex.Code == "access_denied" ? -32001 : -32002,
+                ex.Message, new { code = ex.Code, message = ex.Message, name });
+        }
+    }
+
+    private void DispatchToolCall(JsonNode? id, JsonObject? @params)
+    {
+        string? name = TryGetString(@params, "name");
+        if (string.IsNullOrEmpty(name))
+        {
+            WriteLine(ErrorResponse(id, -32602, "Invalid params: missing tool name."));
+            return;
+        }
+
+        string idKey = id?.ToJsonString() ?? "";
+        var args = @params?["arguments"] as JsonObject;
+        JsonNode? progressToken = (@params?["_meta"] as JsonObject)?["progressToken"] is JsonNode rawToken
+            ? CloneNode(rawToken)
+            : null;
+
+        var cts = new CancellationTokenSource();
+        if (idKey.Length > 0) _inFlight[idKey] = cts;
+        int taskId = Interlocked.Increment(ref _nextTaskId);
+
+        var task = Task.Run(() =>
+        {
+            try
+            {
+                string response = ExecuteToolCall(id, name, args, progressToken, cts.Token);
+                WriteLine(response);
+            }
+            catch (OperationCanceledException)
+            {
+                WriteLine(ToolErrorResponse(id, "cancelled", "Операция отменена клиентом.", null, null));
+            }
+            catch (ArgumentException ex)
+            {
+                WriteLine(ErrorResponse(id, -32602, ex.Message));
+            }
+            catch (Exception ex)
+            {
+                WriteLine(ErrorResponse(id, -32603, $"Internal error: {ex.Message}"));
+            }
+            finally
+            {
+                if (idKey.Length > 0) _inFlight.TryRemove(idKey, out _);
+                cts.Dispose();
+                _activeTasks.TryRemove(taskId, out _);
+            }
+        });
+
+        _activeTasks[taskId] = task;
+    }
+
+    private string ExecuteToolCall(
+        JsonNode? id,
+        string name,
+        JsonObject? args,
+        JsonNode? progressToken,
+        CancellationToken cancellationToken)
+    {
+        Action<int, int, string>? onProgress = (progressToken != null || _testDelayMs > 0)
+            ? (done, total, message) =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (progressToken != null)
+                {
+                    WriteLine(JsonSerializer.Serialize(new
+                    {
+                        jsonrpc = "2.0",
+                        method = "notifications/progress",
+                        @params = new
+                        {
+                            progressToken = CloneNode(progressToken),
+                            progress = done,
+                            total,
+                            message
+                        }
+                    }, JsonOptions));
+                }
+                if (_testDelayMs > 0)
+                {
+                    if (cancellationToken.WaitHandle.WaitOne(_testDelayMs))
+                        throw new OperationCanceledException(cancellationToken);
+                }
+            }
+            : null;
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            object payload = name switch
+            {
+                "node_search" => new
+                {
+                    nodes = _app.SearchNodes(TryGetString(args, "query"), TryGetString(args, "category"))
+                },
+                "node_describe" => new
+                {
+                    node = _app.DescribeNode(RequireString(args, "type"))
+                },
+                "graph_get" => _app.GetGraph(RequireString(args, "path")),
+                "graph_validate" => _app.ValidateGraph(TryGetString(args, "path"), TryGetString(args, "json")),
+                "graph_evaluate" => _app.EvaluateGraph(
+                    TryGetString(args, "path"),
+                    TryGetString(args, "json"),
+                    cancellationToken,
+                    onProgress),
+                "graph_preview" => _app.PreviewGraph(
+                    TryGetString(args, "path"),
+                    TryGetString(args, "json"),
+                    TryGetBool(args, "includeSvg"),
+                    cancellationToken,
+                    onProgress),
+                _ => throw new ArgumentException($"Unknown tool: {name}")
+            };
+
+            string text = JsonSerializer.Serialize(payload, JsonOptions);
+            return ResultResponse(id, new
+            {
+                content = new[] { new { type = "text", text } },
+                structuredContent = payload,
+                isError = false
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (ArgumentException)
+        {
+            throw;
+        }
+        catch (GraphException ex)
+        {
+            return ToolErrorResponse(id, ex.Code, ex.Message, ex.NodeId, ex.Port);
+        }
+        catch (JsonException ex)
+        {
+            return ToolErrorResponse(id, "invalid_json", ex.Message, null, null);
+        }
+        catch (IOException ex)
+        {
+            return ToolErrorResponse(id, "io_error", ex.Message, null, null);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return ToolErrorResponse(id, "access_denied", ex.Message, null, null);
+        }
     }
 
     private static object HandleToolsList() => new
@@ -162,65 +424,6 @@ public sealed class McpServer
         }
     };
 
-    private string HandleToolsCall(JsonNode? id, JsonObject? @params)
-    {
-        string? name = TryGetString(@params, "name");
-        if (string.IsNullOrEmpty(name))
-            return ErrorResponse(id, -32602, "Invalid params: missing tool name.");
-
-        var args = @params?["arguments"] as JsonObject;
-        try
-        {
-            object payload = name switch
-            {
-                "node_search" => new
-                {
-                    nodes = _app.SearchNodes(TryGetString(args, "query"), TryGetString(args, "category"))
-                },
-                "node_describe" => new
-                {
-                    node = _app.DescribeNode(RequireString(args, "type"))
-                },
-                "graph_get" => _app.GetGraph(RequireString(args, "path")),
-                "graph_validate" => _app.ValidateGraph(TryGetString(args, "path"), TryGetString(args, "json")),
-                "graph_evaluate" => _app.EvaluateGraph(TryGetString(args, "path"), TryGetString(args, "json")),
-                "graph_preview" => _app.PreviewGraph(
-                    TryGetString(args, "path"),
-                    TryGetString(args, "json"),
-                    TryGetBool(args, "includeSvg")),
-                _ => throw new ArgumentException($"Unknown tool: {name}")
-            };
-
-            string text = JsonSerializer.Serialize(payload, JsonOptions);
-            return ResultResponse(id, new
-            {
-                content = new[] { new { type = "text", text } },
-                structuredContent = payload,
-                isError = false
-            });
-        }
-        catch (ArgumentException)
-        {
-            throw;
-        }
-        catch (GraphException ex)
-        {
-            return ToolErrorResponse(id, ex.Code, ex.Message, ex.NodeId, ex.Port);
-        }
-        catch (JsonException ex)
-        {
-            return ToolErrorResponse(id, "invalid_json", ex.Message, null, null);
-        }
-        catch (IOException ex)
-        {
-            return ToolErrorResponse(id, "io_error", ex.Message, null, null);
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return ToolErrorResponse(id, "access_denied", ex.Message, null, null);
-        }
-    }
-
     private static string ToolErrorResponse(JsonNode? id, string code, string message, string? nodeId, string? port)
     {
         var payload = new { error = new { code, message, nodeId, port } };
@@ -264,6 +467,9 @@ public sealed class McpServer
         };
     }
 
+    private static JsonNode? CloneNode(JsonNode? node) =>
+        node == null ? null : JsonNode.Parse(node.ToJsonString());
+
     private static string RequireString(JsonObject? obj, string key)
     {
         string? value = TryGetString(obj, key);
@@ -287,6 +493,8 @@ public sealed class McpServer
     private static string ResultResponse(JsonNode? id, object result) =>
         JsonSerializer.Serialize(new { jsonrpc = "2.0", id, result }, JsonOptions);
 
-    private static string ErrorResponse(JsonNode? id, int code, string message) =>
-        JsonSerializer.Serialize(new { jsonrpc = "2.0", id, error = new { code, message } }, JsonOptions);
+    private static string ErrorResponse(JsonNode? id, int code, string message, object? data = null) =>
+        data == null
+            ? JsonSerializer.Serialize(new { jsonrpc = "2.0", id, error = new { code, message } }, JsonOptions)
+            : JsonSerializer.Serialize(new { jsonrpc = "2.0", id, error = new { code, message, data } }, JsonOptions);
 }

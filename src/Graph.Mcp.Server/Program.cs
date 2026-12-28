@@ -11,15 +11,21 @@ internal static class Program
     private static int Main(string[] args)
     {
         var roots = new List<string>();
+        int testDelayMs = 0;
         for (int i = 0; i < args.Length; i++)
         {
             if (args[i] == "--root" && i + 1 < args.Length)
             {
                 roots.Add(args[++i]);
             }
-            else if (args[i] == "--root")
+            else if (args[i] == "--test-delay-ms" && i + 1 < args.Length &&
+                     int.TryParse(args[++i], out int delay) && delay is >= 0 and <= 5000)
             {
-                Console.Error.WriteLine("Option --root requires a directory path.");
+                testDelayMs = delay;
+            }
+            else if (args[i] is "--root" or "--test-delay-ms")
+            {
+                Console.Error.WriteLine($"Option {args[i]} requires a valid argument.");
                 return 2;
             }
             else
@@ -35,7 +41,7 @@ internal static class Program
         Console.InputEncoding = utf8NoBom;
         Console.OutputEncoding = utf8NoBom;
 
-        var server = new McpServer(new GraphApplication(roots), Console.In, Console.Out);
+        var server = new McpServer(new GraphApplication(roots), Console.In, Console.Out, testDelayMs);
         server.Run();
         return 0;
     }

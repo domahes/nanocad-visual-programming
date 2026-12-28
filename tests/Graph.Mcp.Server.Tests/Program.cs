@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -19,36 +20,36 @@ internal static class Program
         if (!File.Exists(serverDll))
             throw new FileNotFoundException("Graph.Mcp.Server.dll not found next to test binary.", serverDll);
 
-        var psi = new ProcessStartInfo("dotnet", $"\"{serverDll}\" --root \"{root}\"")
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            StandardInputEncoding = new UTF8Encoding(false),
-            StandardOutputEncoding = new UTF8Encoding(false),
-            StandardErrorEncoding = new UTF8Encoding(false)
-        };
-
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start MCP server.");
+        using var proc = StartServer(serverDll, root);
         int passed = 0;
 
-        JsonObject Send(int id, string method, object? @params = null)
+        void SendRaw(Process p, int id, string method, object? @params = null)
         {
             var req = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method };
             if (@params != null) req["params"] = JsonSerializer.SerializeToNode(@params);
-            proc.StandardInput.WriteLine(req.ToJsonString());
-            proc.StandardInput.Flush();
-            string? line = proc.StandardOutput.ReadLine();
-            if (line == null) throw new Exception($"Server closed stdout unexpectedly on {method}.");
+            p.StandardInput.WriteLine(req.ToJsonString());
+            p.StandardInput.Flush();
+        }
+
+        void Notify(Process p, string method, object? @params = null)
+        {
+            var note = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
+            if (@params != null) note["params"] = JsonSerializer.SerializeToNode(@params);
+            p.StandardInput.WriteLine(note.ToJsonString());
+            p.StandardInput.Flush();
+        }
+
+        JsonObject ReadNext(Process p, string context)
+        {
+            string? line = p.StandardOutput.ReadLine();
+            if (line == null) throw new Exception($"Server closed stdout unexpectedly on {context}.");
             return JsonNode.Parse(line)!.AsObject();
         }
 
-        void Notify(string method)
+        JsonObject Send(int id, string method, object? @params = null)
         {
-            var note = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
-            proc.StandardInput.WriteLine(note.ToJsonString());
-            proc.StandardInput.Flush();
+            SendRaw(proc, id, method, @params);
+            return ReadNext(proc, method);
         }
 
         void Test(string name, Action run)
@@ -61,8 +62,9 @@ internal static class Program
         try
         {
             int nextId = 1;
+            string loadedDocId = "";
 
-            Test("Handshake initialize + notifications/initialized + ping", () =>
+            Test("Handshake initialize объявляет tools, resources и prompts", () =>
             {
                 var init = Send(nextId++, "initialize", new
                 {
@@ -73,7 +75,9 @@ internal static class Program
                 var res = init["result"]!.AsObject();
                 Check((string?)res["protocolVersion"] == "2026-07-28");
                 Check((string?)res["serverInfo"]?["name"] == "nanocad-graph-mcp");
-                Notify("notifications/initialized");
+                var caps = res["capabilities"]!.AsObject();
+                Check(caps["tools"] != null && caps["resources"] != null && caps["prompts"] != null);
+                Notify(proc, "notifications/initialized");
                 var ping = Send(nextId++, "ping");
                 Check(ping["result"] != null && ping["error"] == null);
             });
@@ -108,6 +112,58 @@ internal static class Program
                 Check(!(bool)r["isError"]!);
                 var sc = r["structuredContent"]!;
                 Check(sc["nodes"]!.AsArray().Count == 10 && sc["outputs"]!.AsArray().Count == 3);
+                loadedDocId = (string)sc["documentId"]!;
+            });
+
+            Test("resources/list, templates/list и resources/read (статические и динамические)", () =>
+            {
+                var list = Send(nextId++, "resources/list");
+                var uris = list["result"]!["resources"]!.AsArray().Select(r => (string)r!["uri"]!).ToList();
+                Check(uris.Contains("graph://catalog/nodes"));
+                Check(uris.Contains("graph://schema/version/1"));
+                Check(uris.Contains("graph://examples/truss"));
+                Check(uris.Contains($"graph://documents/{loadedDocId}"));
+                Check(uris.Contains($"graph://documents/{loadedDocId}/diagnostics"));
+
+                var tpls = Send(nextId++, "resources/templates/list");
+                Check(tpls["result"]!["resourceTemplates"]!.AsArray().Count == 2);
+
+                var cat = Send(nextId++, "resources/read", new { uri = "graph://catalog/nodes" });
+                Check(((string)cat["result"]!["contents"]![0]!["text"]!).Contains("\"Point\""));
+
+                var schema = Send(nextId++, "resources/read", new { uri = "graph://schema/version/1" });
+                Check(((string)schema["result"]!["contents"]![0]!["text"]!).Contains("draft/2020-12"));
+
+                var diag = Send(nextId++, "resources/read", new { uri = $"graph://documents/{loadedDocId}/diagnostics" });
+                Check(((string)diag["result"]!["contents"]![0]!["text"]!).Contains("\"valid\": true"));
+
+                var missing = Send(nextId++, "resources/read", new { uri = "graph://unknown/x" });
+                Check((int)missing["error"]!["code"]! == -32002);
+            });
+
+            Test("prompts/list и prompts/get", () =>
+            {
+                var list = Send(nextId++, "prompts/list");
+                var names = list["result"]!["prompts"]!.AsArray().Select(p => (string)p!["name"]!).ToArray();
+                Check(names.SequenceEqual(new[] { "explain_graph", "debug_graph", "create_parametric_graph" }));
+
+                var create = Send(nextId++, "prompts/get", new
+                {
+                    name = "create_parametric_graph",
+                    arguments = new { goal = "ферма 12 м с 4 секциями" }
+                });
+                string text = (string)create["result"]!["messages"]![0]!["content"]!["text"]!;
+                Check(text.Contains("ферма 12 м") && text.Contains("Line"));
+
+                var explain = Send(nextId++, "prompts/get", new
+                {
+                    name = "explain_graph",
+                    arguments = new { path = "examples/truss.json" }
+                });
+                Check(((string)explain["result"]!["messages"]![0]!["content"]!["text"]!).Contains("leftSlope"));
+
+                var bad = Send(nextId++, "prompts/get", new { name = "create_parametric_graph" });
+                Check((int)bad["error"]!["code"]! == -32602);
             });
 
             Test("graph_validate: валидный файл и ошибка zero_length", () =>
@@ -123,11 +179,37 @@ internal static class Program
                 Check((string?)sc["diagnostics"]![0]!["nodeId"] == "base");
             });
 
-            Test("graph_evaluate воспроизводит результат Graph.Cli побитово", () =>
+            Test("graph_evaluate с notifications/progress совпадает с Graph.Cli побитово", () =>
             {
                 var expected = GraphEngine.Load(Path.Combine(root, "examples", "truss.json")).Lines;
-                var resp = Send(nextId++, "tools/call", new { name = "graph_evaluate", arguments = new { path = "examples/truss.json" } });
-                var r = resp["result"]!;
+                int reqId = nextId++;
+                SendRaw(proc, reqId, "tools/call", new
+                {
+                    name = "graph_evaluate",
+                    arguments = new { path = "examples/truss.json" },
+                    _meta = new { progressToken = "eval-1" }
+                });
+
+                var progress = new List<JsonObject>();
+                JsonObject? response = null;
+                while (response == null)
+                {
+                    var msg = ReadNext(proc, "graph_evaluate+progress");
+                    if ((string?)msg["method"] == "notifications/progress")
+                        progress.Add(msg);
+                    else if (msg["id"] != null && (int)msg["id"]! == reqId)
+                        response = msg;
+                }
+
+                Check(progress.Count == 10);
+                for (int i = 0; i < 10; i++)
+                {
+                    var pr = progress[i]["params"]!;
+                    Check((string?)pr["progressToken"] == "eval-1");
+                    Check((int)pr["progress"]! == i + 1 && (int)pr["total"]! == 10);
+                }
+
+                var r = response["result"]!;
                 Check(!(bool)r["isError"]!);
                 var lines = r["structuredContent"]!["lines"]!.AsArray();
                 Check(lines.Count == expected.Count);
@@ -167,7 +249,7 @@ internal static class Program
             {
                 proc.StandardInput.WriteLine("{broken-json");
                 proc.StandardInput.Flush();
-                var parseErr = JsonNode.Parse(proc.StandardOutput.ReadLine()!)!.AsObject();
+                var parseErr = ReadNext(proc, "parse error");
                 Check((int)parseErr["error"]!["code"]! == -32700);
 
                 var methodErr = Send(nextId++, "unknown/method");
@@ -177,6 +259,59 @@ internal static class Program
                 Check(alive["result"] != null);
             });
 
+            Test("notifications/cancelled отменяет долгий вызов со структурированной ошибкой", () =>
+            {
+                using var slow = StartServer(serverDll, root, "--test-delay-ms 40");
+                try
+                {
+                    SendRaw(slow, 1, "initialize", new
+                    {
+                        protocolVersion = "2026-07-28",
+                        capabilities = new { },
+                        clientInfo = new { name = "cancel-client", version = "1.0" }
+                    });
+                    Check(ReadNext(slow, "slow init")["result"] != null);
+                    Notify(slow, "notifications/initialized");
+
+                    SendRaw(slow, 50, "tools/call", new
+                    {
+                        name = "graph_evaluate",
+                        arguments = new { path = "examples/truss.json" },
+                        _meta = new { progressToken = "cancel-1" }
+                    });
+
+                    bool cancelledSent = false;
+                    JsonObject? cancelResp = null;
+                    while (cancelResp == null)
+                    {
+                        var msg = ReadNext(slow, "slow eval");
+                        if ((string?)msg["method"] == "notifications/progress" && !cancelledSent)
+                        {
+                            Notify(slow, "notifications/cancelled", new { requestId = 50, reason = "test cancel" });
+                            cancelledSent = true;
+                        }
+                        else if (msg["id"] != null && (int)msg["id"]! == 50)
+                        {
+                            cancelResp = msg;
+                        }
+                    }
+
+                    Check(cancelledSent);
+                    Check((bool)cancelResp["result"]!["isError"]!);
+                    Check((string?)cancelResp["result"]!["structuredContent"]!["error"]!["code"] == "cancelled");
+
+                    SendRaw(slow, 51, "ping");
+                    Check(ReadNext(slow, "slow ping")["result"] != null);
+
+                    slow.StandardInput.Close();
+                    Check(slow.WaitForExit(5000) && slow.ExitCode == 0);
+                }
+                finally
+                {
+                    if (!slow.HasExited) slow.Kill();
+                }
+            });
+
             proc.StandardInput.Close();
             if (!proc.WaitForExit(5000))
             {
@@ -184,7 +319,7 @@ internal static class Program
                 throw new Exception("MCP server did not exit cleanly after closing stdin.");
             }
             Check(proc.ExitCode == 0);
-            Console.WriteLine($"OK  Чистое завершение процесса MCP Server (exit 0)");
+            Console.WriteLine("OK  Чистое завершение процесса MCP Server (exit 0)");
             passed++;
             Console.WriteLine($"Пройдено {passed} из {passed}");
             return 0;
@@ -195,6 +330,24 @@ internal static class Program
             if (!proc.HasExited) proc.Kill();
             return 1;
         }
+    }
+
+    private static Process StartServer(string serverDll, string root, string extraArgs = "")
+    {
+        var args = string.IsNullOrEmpty(extraArgs)
+            ? $"\"{serverDll}\" --root \"{root}\""
+            : $"\"{serverDll}\" --root \"{root}\" {extraArgs}";
+        var psi = new ProcessStartInfo("dotnet", args)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false)
+        };
+        return Process.Start(psi) ?? throw new InvalidOperationException("Failed to start MCP server.");
     }
 
     private static void Check(bool ok)

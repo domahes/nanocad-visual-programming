@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -44,6 +45,7 @@ internal static class Program
             ("Каталог узлов и сериализация JSON", CatalogMetadata),
             ("Отмена вычисления (CancellationToken)", CancellationWorks),
             ("Кэширование неизменённых узлов и замер времени", CacheAndTiming),
+            ("Прогресс вычисления по узлам", ProgressReports),
         };
 
         int failed = 0;
@@ -141,6 +143,16 @@ internal static class Program
         foreach (string changed in new[] { "rise", "top", "leftSlope", "rightSlope" })
             Check(!byId[changed].FromCache);
         Check(second.Lines[0].End == new Point2(60, 50));
+    }
+
+    private static void ProgressReports()
+    {
+        var steps = new List<(int Done, int Total, string Message)>();
+        var res = GraphEngine.Evaluate(File.ReadAllText(Example), cache: null, CancellationToken.None,
+            (done, total, msg) => steps.Add((done, total, msg)));
+        Check(res.Nodes.Count == 10 && steps.Count == 10);
+        for (int i = 0; i < 10; i++)
+            Check(steps[i].Done == i + 1 && steps[i].Total == 10 && steps[i].Message.Length > 0);
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

@@ -63,11 +63,19 @@ public static class GraphEngine
         CancellationToken cancellationToken = default) =>
         Evaluate(GraphDefinition.Parse(json), cache, cancellationToken);
 
+    public static GraphResult Evaluate(
+        string json,
+        GraphEvaluationCache? cache,
+        CancellationToken cancellationToken,
+        Action<int, int, string>? onProgress) =>
+        Evaluate(GraphDefinition.Parse(json), cache, cancellationToken, trace: null, onProgress);
+
     internal static GraphResult Evaluate(
         GraphDefinition graph,
         GraphEvaluationCache? cache = null,
         CancellationToken cancellationToken = default,
-        IDictionary<string, EvaluatedNode>? trace = null)
+        IDictionary<string, EvaluatedNode>? trace = null,
+        Action<int, int, string>? onProgress = null)
     {
         var totalSw = Stopwatch.StartNew();
         var visiting = new HashSet<string>();
@@ -157,6 +165,7 @@ public static class GraphEngine
             var evaluated = new EvaluatedNode(node.Id, node.Type, node.Inputs, label, valueType, result, durationMs, fromCache);
             order.Add(evaluated);
             if (trace != null) trace[node.Id] = evaluated;
+            onProgress?.Invoke(order.Count, graph.Nodes.Count, $"Вычислен узел «{node.Id}»");
         }
     }
 }

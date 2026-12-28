@@ -36,7 +36,8 @@ internal static class Program
             ("Сборка фермы с нуля и быстрое переподключение", AssembleAndReconnect),
             ("Ручной и автоматический режимы выполнения", ManualAndAutoModes),
             ("Промежуточные значения Watch при ошибке и кэш документа", WatchAndCache),
-            ("GraphApplication и ограничения доступа L0-L1", ApplicationSecurity)
+            ("GraphApplication и ограничения доступа L0-L1", ApplicationSecurity),
+            ("GraphApplication: ресурсы и шаблоны запросов", ApplicationContext)
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -343,6 +344,39 @@ internal static class Program
         Reject("access_denied", () => app.EvaluateGraph(path: "../outside.json"));
         Reject("access_denied", () => app.GetGraph(Path.GetFullPath(Path.Combine(root, "..", "secret.json"))));
         Reject("invalid_arguments", () => app.ValidateGraph());
+    }
+
+    private static void ApplicationContext()
+    {
+        string root = Directory.GetCurrentDirectory();
+        var app = new GraphApplication(new[] { root });
+        var initialResources = app.ListResources();
+        Check(initialResources.Any(r => r.Uri == "graph://catalog/nodes"));
+        Check(initialResources.Any(r => r.Uri == "graph://schema/version/1"));
+        Check(initialResources.Any(r => r.Uri == "graph://examples/truss"));
+        Check(app.ListResourceTemplates().Count == 2);
+
+        var catalog = app.ReadResource("graph://catalog/nodes");
+        Check(catalog.MimeType == "application/json" && catalog.Text.Contains("\"Line\""));
+        var schema = app.ReadResource("graph://schema/version/1");
+        Check(schema.Text.Contains("draft/2020-12"));
+        var truss = app.ReadResource("graph://examples/truss");
+        Check(truss.Text.Contains("leftSlope"));
+
+        var snap = app.GetGraph("examples/truss.json");
+        var docRes = app.ReadResource($"graph://documents/{snap.DocumentId:D}");
+        Check(docRes.Text.Contains("leftSlope"));
+        var diagRes = app.ReadResource($"graph://documents/{snap.DocumentId:D}/diagnostics");
+        Check(diagRes.Text.Contains("\"valid\": true"));
+        Reject("resource_not_found", () => app.ReadResource("graph://unknown/item"));
+
+        var prompts = app.ListPrompts();
+        Check(prompts.Select(p => p.Name).SequenceEqual(new[] { "explain_graph", "debug_graph", "create_parametric_graph" }));
+        Check(app.GetPrompt("explain_graph", new Dictionary<string, string> { ["path"] = "examples/truss.json" }).Messages[0].Text.Contains("leftSlope"));
+        Check(app.GetPrompt("debug_graph", new Dictionary<string, string> { ["path"] = "examples/truss.json", ["symptom"] = "тест" }).Messages[0].Text.Contains("тест"));
+        Check(app.GetPrompt("create_parametric_graph", new Dictionary<string, string> { ["goal"] = "ферма 12м" }).Messages[0].Text.Contains("Number"));
+        Reject("invalid_arguments", () => app.GetPrompt("create_parametric_graph"));
+        Reject("unknown_prompt", () => app.GetPrompt("no_such_prompt"));
     }
 
     private static void Reject(string code, Action action)
