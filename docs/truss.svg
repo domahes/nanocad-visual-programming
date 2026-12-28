@@ -1,0 +1,111 @@
+<svg xmlns='http://www.w3.org/2000/svg' width='1424' height='436' viewBox='0 0 1424 436' font-family='Segoe UI, sans-serif' fill='#15324b'>
+<title>Граф и результат вычисления в плоскости XY</title>
+<defs><marker id='arrow' markerWidth='6' markerHeight='6' refX='6' refY='3' orient='auto'><path d='M0,0 L6,3 L0,6 Z' fill='#65849d'/></marker>
+<pattern id='grid' width='18' height='18' patternUnits='userSpaceOnUse'><path d='M0,18 V0 H18' stroke='#cee3df' fill='none'/></pattern></defs>
+<rect width='100%' height='100%' fill='#f3f7fb'/>
+<text x='28' y='42' font-size='22' font-weight='600'>Граф узлов</text>
+<text x='1076' y='42' font-size='22' font-weight='600'>Проекция XY</text>
+<path d='M216,236  C250,236 232,217 262,217 H301' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M216,236  C250,236 232,255 262,255 H301' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M216,116 H498 C526,116 508,97 538,97 H577' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M216,116 H498 C526,116 508,135 538,135 H577' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M216,236 C252,236 228,296 264,296 H498 C526,296 508,217 538,217 H577' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M216,356 H498 C526,356 508,255 538,255 H577' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M492,236  C526,236 508,337 538,337 H577' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M216,116 H498 C526,116 508,375 538,375 H577' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M768,116  C802,116 784,97 814,97 H853' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M768,236  C802,236 784,135 814,135 H853' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M768,236  C802,236 784,337 814,337 H853' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M768,356  C802,356 784,375 814,375 H853' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M768,116  C802,116 784,217 814,217 H853' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<path d='M768,356  C802,356 784,255 814,255 H853' stroke='#65849d' stroke-width='1.6' fill='none' marker-end='url(#arrow)'/>
+<g transform='translate(28 76)'><title>zero · 0</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#3564ac'>Number</text>
+<text x='14' y='43' font-size='17' font-weight='600'>zero</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>0</text>
+<circle cx='188' cy='40' r='4' fill='#3564ac'/>
+</g>
+<g transform='translate(28 196)'><title>half · 60</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#3564ac'>Number</text>
+<text x='14' y='43' font-size='17' font-weight='600'>half</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>60</text>
+<circle cx='188' cy='40' r='4' fill='#3564ac'/>
+</g>
+<g transform='translate(28 316)'><title>rise · 35</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#3564ac'>Number</text>
+<text x='14' y='43' font-size='17' font-weight='600'>rise</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>35</text>
+<circle cx='188' cy='40' r='4' fill='#3564ac'/>
+</g>
+<g transform='translate(304 196)'><title>span · 120</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#3564ac'>Add</text>
+<text x='14' y='43' font-size='17' font-weight='600'>span</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>120</text>
+<circle cx='188' cy='40' r='4' fill='#3564ac'/>
+<text x='-12' y='14' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>a</text>
+<text x='-12' y='52' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>b</text>
+</g>
+<g transform='translate(580 76)'><title>left · (0, 0)</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#3564ac'>Point</text>
+<text x='14' y='43' font-size='17' font-weight='600'>left</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>(0, 0)</text>
+<circle cx='188' cy='40' r='4' fill='#3564ac'/>
+<text x='-12' y='14' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>x</text>
+<text x='-12' y='52' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>y</text>
+</g>
+<g transform='translate(580 196)'><title>top · (60, 35)</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#3564ac'>Point</text>
+<text x='14' y='43' font-size='17' font-weight='600'>top</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>(60, 35)</text>
+<circle cx='188' cy='40' r='4' fill='#3564ac'/>
+<text x='-12' y='14' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>x</text>
+<text x='-12' y='52' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>y</text>
+</g>
+<g transform='translate(580 316)'><title>right · (120, 0)</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#3564ac'>Point</text>
+<text x='14' y='43' font-size='17' font-weight='600'>right</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>(120, 0)</text>
+<circle cx='188' cy='40' r='4' fill='#3564ac'/>
+<text x='-12' y='14' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>x</text>
+<text x='-12' y='52' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>y</text>
+</g>
+<g transform='translate(856 76)'><title>leftSlope · (0, 0) → (60, 35)</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#007865'>Line</text>
+<text x='14' y='43' font-size='17' font-weight='600'>leftSlope</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>(0, 0) → (60, 35)</text>
+<text x='-12' y='14' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>start</text>
+<text x='-12' y='52' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>end</text>
+</g>
+<g transform='translate(856 316)'><title>rightSlope · (60, 35) → (120, 0)</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#007865'>Line</text>
+<text x='14' y='43' font-size='17' font-weight='600'>rightSlope</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>(60, 35) → (120, 0)</text>
+<text x='-12' y='14' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>start</text>
+<text x='-12' y='52' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>end</text>
+</g>
+<g transform='translate(856 196)'><title>base · (0, 0) → (120, 0)</title>
+<rect width='188' height='80' rx='9' fill='white' stroke='#c5d4df'/>
+<text x='14' y='19' font-size='12' font-weight='600' fill='#007865'>Line</text>
+<text x='14' y='43' font-size='17' font-weight='600'>base</text>
+<text x='14' y='65' font-family='Consolas, monospace' font-size='13'>(0, 0) → (120, 0)</text>
+<text x='-12' y='14' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>start</text>
+<text x='-12' y='52' text-anchor='end' font-size='12' fill='#365774' stroke='#f3f7fb' stroke-width='3' paint-order='stroke'>end</text>
+</g>
+<rect x='1076' y='76' width='320' height='320' rx='9' fill='#ecf8f4'/>
+<rect x='1076' y='76' width='320' height='320' rx='9' fill='url(#grid)' stroke='#acd4cb'/>
+<line x1='1104.00' y1='274.50' x2='1236.00' y2='197.50' stroke='#007865' stroke-width='3'><title>leftSlope</title></line>
+<line x1='1236.00' y1='197.50' x2='1368.00' y2='274.50' stroke='#007865' stroke-width='3'><title>rightSlope</title></line>
+<line x1='1104.00' y1='274.50' x2='1368.00' y2='274.50' stroke='#007865' stroke-width='3'><title>base</title></line>
+<circle cx='1104.00' cy='274.50' r='4' fill='white' stroke='#007865' stroke-width='2'><title>(0, 0)</title></circle>
+<circle cx='1236.00' cy='197.50' r='4' fill='white' stroke='#007865' stroke-width='2'><title>(60, 35)</title></circle>
+<circle cx='1368.00' cy='274.50' r='4' fill='white' stroke='#007865' stroke-width='2'><title>(120, 0)</title></circle>
+</svg>

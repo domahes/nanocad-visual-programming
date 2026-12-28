@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "zero", "type": "Number", "value": 0 },
+    { "id": "half", "type": "Number", "value": 60 },
+    { "id": "rise", "type": "Number", "value": 35 },
+    { "id": "span", "type": "Add", "inputs": { "a": "half", "b": "half" } },
+    { "id": "left", "type": "Point", "inputs": { "x": "zero", "y": "zero" } },
+    { "id": "top", "type": "Point", "inputs": { "x": "half", "y": "rise" } },
+    { "id": "right", "type": "Point", "inputs": { "x": "span", "y": "zero" } },
+    { "id": "leftSlope", "type": "Line", "inputs": { "start": "left", "end": "top" } },
+    { "id": "rightSlope", "type": "Line", "inputs": { "start": "top", "end": "right" } },
+    { "id": "base", "type": "Line", "inputs": { "start": "left", "end": "right" } }
+  ],
+  "outputs": ["leftSlope", "rightSlope", "base"]
+}

@@ -1,0 +1,25 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Graph.Core;
+
+namespace Graph.Editing;
+
+public abstract record GraphCommand;
+public sealed record AddNode(string Id, string Type, double Value = 0) : GraphCommand;
+public sealed record RemoveNode(string Id) : GraphCommand;
+public sealed record SetNumber(string Id, double Value) : GraphCommand;
+public sealed record Connect(string Source, string Target, string Port) : GraphCommand;
+public sealed record Disconnect(string Target, string Port) : GraphCommand;
+public sealed record SetOutput(string Id, bool Enabled) : GraphCommand;
+
+public sealed record GraphChangeSet(Guid DocumentId, long BaseRevision, IReadOnlyList<GraphCommand> Commands)
+{
+    // A caller reusing its mutable list cannot alter a proposal between preview and approval.
+    public IReadOnlyList<GraphCommand> Commands { get; } =
+        Array.AsReadOnly(Commands?.ToArray() ?? Array.Empty<GraphCommand>());
+}
+public sealed record EditorNode(string Id, string Type, double Value, IReadOnlyDictionary<string, string> Inputs);
+public sealed record Diagnostic(string Code, string Message, string? NodeId = null, string? Port = null);
+public sealed record GraphPreview(IReadOnlyList<EditorNode> Nodes, IReadOnlyList<string> Outputs,
+    GraphResult? Result, Diagnostic? Error);

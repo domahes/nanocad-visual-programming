@@ -1,0 +1,230 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using Graph.Core;
+
+namespace Graph.Editing.Tests;
+
+internal static class Program
+{
+    private static GraphDocument Truss() => GraphDocument.Parse(File.ReadAllText("examples/truss.json"));
+    private static GraphChangeSet Change(GraphDocument doc, params GraphCommand[] commands) =>
+        new(doc.Id, doc.Revision, commands);
+
+    private static int Main()
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        var tests = new (string Name, Action Run)[]
+        {
+            ("Порты и типы данных", Catalog),
+            ("Предпросмотр без изменений и отмена пакета", TrussPreview),
+            ("Черновик и сборка с нуля", BuildGraph),
+            ("Проверка и переподключение входов", Reconnect),
+            ("Отказ при цикле даже без выходов", Cycle),
+            ("Удаление общих входов и выходов", Remove),
+            ("Ограничение области и ревизии предложения", Revision),
+            ("Атомарный отказ и сохранение повтора", RejectedBatch),
+            ("Порядок выходов и совместимость с JSON v1", RoundTrip),
+            ("Численные ошибки блокируют экспорт", NumericErrors),
+            ("Ограничения узлов и команд", Limits),
+            ("История ограничена и ветвится", UndoLimit)
+        };
+        int failed = 0;
+        foreach (var (name, run) in tests)
+        {
+            try { run(); Console.WriteLine($"OK  {name}"); }
+            catch (Exception ex) { failed++; Console.Error.WriteLine($"FAIL  {name} — {ex}"); }
+        }
+        Console.WriteLine($"Пройдено {tests.Length - failed} из {tests.Length}");
+        return failed == 0 ? 0 : 1;
+    }
+
+    private static void Catalog()
+    {
+        Check(NodeCatalog.Types.Count == 4 && NodeCatalog.Ports("Number").Count == 0);
+        Check(NodeCatalog.Ports("Point").SequenceEqual(new[] { "x", "y" }));
+        Check(NodeCatalog.OutputType("Add") == NodeCatalog.InputType("Point", "x"));
+        Check(NodeCatalog.OutputType("Point") == NodeCatalog.InputType("Line", "end"));
+        Reject("unknown_port", () => NodeCatalog.InputType("Line", "x"));
+    }
+
+    private static void TrussPreview()
+    {
+        var doc = Truss();
+        var before = doc.Nodes;
+        GraphCommand[] commands = { new SetNumber("half", 80), new SetNumber("rise", 50) };
+        var batch = Change(doc, commands);
+        var preview = doc.Preview(batch);
+        commands[1] = new SetNumber("rise", 99);
+        Check(preview.Error == null && preview.Result!.Lines[0].End == new Point2(80, 50));
+        Check(doc.Result!.Lines[2].End == new Point2(120, 0) && !doc.CanUndo && doc.Revision == 0);
+        doc.Apply(batch);
+        Check(doc.Result!.Lines[2].End == new Point2(160, 0) && doc.Revision == 1);
+        Check(before.Single(n => n.Id == "half").Value == 60);
+        Check(doc.Result.Lines.SequenceEqual(preview.Result!.Lines));
+        doc.Undo();
+        Check(!doc.CanUndo && doc.CanRedo && doc.Result!.Lines[0].End == new Point2(60, 35));
+        doc.Redo();
+        Check(doc.Revision == 3 && doc.Result!.Lines[0].End == new Point2(80, 50));
+    }
+
+    private static void BuildGraph()
+    {
+        var doc = GraphDocument.Empty();
+        Check(doc.Error?.Code == "no_output");
+        doc.Apply(Change(doc, new AddNode("L", "Line")));
+        Check(doc.Error is { Code: "missing_input", NodeId: "L", Port: "start" });
+        Reject("missing_input", () => doc.ToJson());
+        doc.Apply(Change(doc, new AddNode("x", "Number", 4), new AddNode("ноль", "Number"),
+            new AddNode("a", "Point"), new AddNode("b", "Point"),
+            new Connect("ноль", "a", "x"), new Connect("ноль", "a", "y"),
+            new Connect("x", "b", "x"), new Connect("ноль", "b", "y"),
+            new Connect("a", "L", "start"), new Connect("b", "L", "end")));
+        Check(GraphEngine.Evaluate(doc.ToJson()).Lines.Single() == new Segment("L", new(0, 0), new(4, 0)));
+        doc.Apply(Change(doc, new SetOutput("L", false)));
+        Check(doc.Result == null && doc.Error?.Code == "no_output");
+        Reject("no_output", () => doc.ToJson());
+    }
+
+    private static void Reconnect()
+    {
+        var doc = Truss();
+        Reject("type_mismatch", () => doc.Apply(Change(doc, new Connect("left", "span", "a"))));
+        Reject("unknown_port", () => doc.Apply(Change(doc, new Connect("half", "top", "z"))));
+        doc.Apply(Change(doc, new Connect("rise", "top", "x")));
+        Check(doc.Result!.Lines[0].End == new Point2(35, 35));
+        doc.Apply(Change(doc, new Disconnect("top", "x")));
+        Check(doc.Error is { NodeId: "top", Port: "x" });
+        doc.Undo();
+        Check(doc.Result!.Lines[0].End == new Point2(35, 35));
+        doc.Undo();
+        Check(doc.Result!.Lines[0].End == new Point2(60, 35));
+    }
+
+    private static void Cycle()
+    {
+        var doc = GraphDocument.FromDraft(new GraphCommand[]
+        {
+            new AddNode("a", "Add"), new AddNode("b", "Add"), new Connect("a", "b", "a")
+        });
+        Check(!doc.CanUndo && doc.Revision == 0);
+        Reject("cycle", () => doc.Apply(Change(doc, new Connect("b", "a", "b"))));
+        Reject("cycle", () => doc.Apply(Change(doc, new Connect("a", "a", "b"))));
+        Check(!doc.CanUndo && doc.Revision == 0);
+    }
+
+    private static void Remove()
+    {
+        var doc = Truss();
+        doc.Apply(Change(doc, new RemoveNode("half"), new RemoveNode("base")));
+        Check(doc.Nodes.Single(n => n.Id == "span").Inputs.Count == 0);
+        Check(doc.Nodes.All(n => !n.Inputs.Values.Contains("half")) && !doc.Outputs.Contains("base"));
+        doc.Undo();
+        Check(doc.Nodes.Single(n => n.Id == "span").Inputs.Count == 2 && doc.Result!.Lines.Count == 3);
+    }
+
+    private static void Revision()
+    {
+        var doc = Truss();
+        var batch = Change(doc, new SetNumber("rise", 50));
+        Reject("wrong_document", () => Truss().Preview(batch));
+        doc.Apply(batch);
+        Reject("stale_revision", () => doc.Apply(batch));
+        doc.Undo();
+        Reject("stale_revision", () => doc.Apply(batch));
+        Check(doc.CanRedo && doc.Revision == 2);
+    }
+
+    private static void RejectedBatch()
+    {
+        var doc = Truss();
+        var start = doc.ToJson();
+        doc.Apply(Change(doc, new SetNumber("rise", 99)));
+        doc.Undo();
+        var batch = Change(doc, new RemoveNode("top"), new Connect("top", "base", "start"));
+        Reject("missing_node", () => doc.Apply(batch));
+        Check(doc.CanRedo && !doc.CanUndo && doc.ToJson() == start && doc.Revision == 2);
+    }
+
+    private static void RoundTrip()
+    {
+        var doc = Truss();
+        doc.Apply(Change(doc, new SetOutput("leftSlope", false), new SetOutput("rightSlope", false),
+            new SetOutput("leftSlope", true)));
+        var json = doc.ToJson();
+        Check(GraphEngine.Evaluate(json).Lines.Select(l => l.Id).SequenceEqual(new[] { "base", "leftSlope" }));
+        var reloaded = GraphDocument.Parse(json);
+        Check(reloaded.ToJson() == json && reloaded.Revision == 0 && !reloaded.CanUndo);
+    }
+
+    private static void NumericErrors()
+    {
+        var doc = Truss();
+        doc.Apply(Change(doc, new SetNumber("half", 0)));
+        Check(doc.Error is { Code: "zero_length", NodeId: "base" } && doc.Result == null);
+        Reject("zero_length", () => doc.ToJson());
+        doc.Apply(Change(doc, new SetNumber("half", double.MaxValue)));
+        Check(doc.Error is { Code: "overflow", NodeId: "span" });
+        doc.Apply(Change(doc, new SetNumber("half", 11.25)));
+        Check(doc.Error == null && GraphEngine.Evaluate(doc.ToJson()).Lines[2].End.X == 22.5);
+    }
+
+    private static void Limits()
+    {
+        var doc = Truss();
+        Reject("invalid_id", () => doc.Apply(Change(doc, new AddNode(" ", "Point"))));
+        Reject("duplicate_id", () => doc.Apply(Change(doc, new AddNode("top", "Point"))));
+        Reject("invalid_value", () => doc.Apply(Change(doc, new SetNumber("rise", double.NaN))));
+        Reject("invalid_output", () => doc.Apply(Change(doc, new SetOutput("rise", true))));
+        Reject("unknown_type", () => doc.Apply(Change(doc, new AddNode("n", "Unsupported"))));
+        Reject("empty_changes", () => doc.Apply(Change(doc)));
+        Reject("missing_node", () => doc.Apply(Change(doc, new Connect(null!, "base", "start"))));
+        var commands = Enumerable.Range(0, 257).Select(i => new AddNode($"n{i}", "Number")).ToArray();
+        Reject("node_limit", () => GraphDocument.FromDraft(commands));
+
+        // Longest supported chain. All node references point to a later array position.
+        var chain = new List<GraphCommand> {
+            new AddNode("L", "Line"), new AddNode("a", "Point"), new AddNode("b", "Point")
+        };
+        for (int i = 252; i > 0; i--) chain.Add(new AddNode($"n{i}", "Add"));
+        chain.Add(new AddNode("n0", "Number", 1));
+        for (int i = 252; i > 0; i--)
+        {
+            chain.Add(new Connect($"n{i - 1}", $"n{i}", "a"));
+            chain.Add(new Connect("n0", $"n{i}", "b"));
+        }
+        chain.AddRange(new GraphCommand[] {
+            new Connect("n0", "a", "x"), new Connect("n0", "a", "y"),
+            new Connect("n252", "b", "x"), new Connect("n0", "b", "y"),
+            new Connect("a", "L", "start"), new Connect("b", "L", "end")
+        });
+        var longest = GraphDocument.FromDraft(chain);
+        Check(GraphDocument.Parse(longest.ToJson()).Result!.Lines.Single().End.X == 253);
+        Reject("cycle", () => longest.Apply(Change(longest, new Connect("n252", "n1", "a"))));
+    }
+
+    private static void UndoLimit()
+    {
+        var doc = Truss();
+        for (int i = 1; i <= GraphDocument.HistoryLimit + 1; i++)
+            doc.Apply(Change(doc, new SetNumber("rise", i)));
+        while (doc.CanUndo) doc.Undo();
+        Check(doc.Result!.Lines[0].End.Y == 1);
+        doc.Apply(Change(doc, new SetNumber("rise", 50)));
+        Check(!doc.CanRedo);
+    }
+
+    private static void Reject(string code, Action action)
+    {
+        try { action(); }
+        catch (GraphException ex) when (ex.Code == code) { return; }
+        throw new Exception($"Ожидалась ошибка {code}");
+    }
+
+    private static void Check(bool ok)
+    {
+        if (!ok) throw new Exception("Результат не совпал с ожидаемым.");
+    }
+}

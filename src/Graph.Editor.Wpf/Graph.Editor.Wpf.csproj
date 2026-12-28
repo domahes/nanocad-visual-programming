@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <Version>0.2.1</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Graph.Editing/Graph.Editing.csproj" />
+    <None Include="../../examples/truss.json" Link="examples/truss.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

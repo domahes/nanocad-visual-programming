@@ -1,0 +1,104 @@
+#requires -Version 7.3
+using namespace Microsoft.CodeAnalysis
+using namespace Microsoft.CodeAnalysis.CSharp
+
+# Offline fallback only. Compile the current plain C# sources with PowerShell's
+# Roslyn and the installed .NET 6 runtime assemblies. This does not read MSBuild.
+param([string] $SdkZip, [switch] $Editor)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$output = Join-Path $root 'artifacts/local'
+[void][IO.Directory]::CreateDirectory($output)
+$parse = [CSharpParseOptions]::Default.WithLanguageVersion([LanguageVersion]::CSharp10)
+$references = @{}
+
+function Add-RuntimeReferences([string] $framework) {
+    $path = dotnet --list-runtimes | ForEach-Object {
+        if ($_ -match "^$([regex]::Escape($framework)) (6\.0\.\d+) \[(.+)\]$") {
+            Join-Path $Matches[2] $Matches[1]
+        }
+    } | Select-Object -Last 1
+    if (!$path) { throw "Missing runtime: $framework 6.0.x" }
+
+    foreach ($file in Get-ChildItem -LiteralPath $path -Filter '*.dll' -File) {
+        try { [void][Reflection.AssemblyName]::GetAssemblyName($file.FullName) }
+        catch [BadImageFormatException] { continue } # Native library
+        # Desktop implementation DLLs replace a few Core facade assemblies.
+        $references[$file.Name] = [MetadataReference]::CreateFromFile($file.FullName)
+    }
+}
+
+function Build-GraphAssembly(
+    [string] $project,
+    [OutputKind] $kind = 'ConsoleApplication',
+    [switch] $LinkCore,
+    [string[]] $ProjectReferences = @()
+) {
+    $name = Split-Path -Leaf $project
+    $folders = @($project)
+    if ($LinkCore) { $folders += 'src/Graph.Core' }
+    $trees = foreach ($folder in $folders) {
+        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $folder) -Filter '*.cs' -File) {
+            [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file.FullName), $parse, $file.FullName)
+        }
+    }
+    $options = [CSharpCompilationOptions]::new($kind).WithNullableContextOptions([NullableContextOptions]::Enable)
+    if ($name -eq 'Graph.NanoCad') { $options = $options.WithPlatform([Platform]::X64) }
+    $refs = [MetadataReference[]]$references.Values
+    foreach ($reference in $ProjectReferences) {
+        $refs += [MetadataReference]::CreateFromFile("$output/$reference.dll")
+    }
+    $compilation = [CSharpCompilation]::Create($name, [SyntaxTree[]]$trees, [MetadataReference[]]$refs, $options)
+    $buffer = [IO.MemoryStream]::new()
+    try {
+        $result = $compilation.Emit($buffer)
+        foreach ($diag in $result.Diagnostics) {
+            if ($diag.Severity -in 'Warning', 'Error') { Write-Host $diag.ToString() }
+        }
+        if (!$result.Success) { throw "Compilation failed: $name" }
+        [IO.File]::WriteAllBytes("$output/$name.dll", $buffer.ToArray())
+    } finally { $buffer.Dispose() }
+    if ($kind -ne 'DynamicallyLinkedLibrary') {
+        $framework = if ($name -like 'Graph.Editor.Wpf*') { 'Microsoft.WindowsDesktop.App' } else { 'Microsoft.NETCore.App' }
+        @{runtimeOptions = @{tfm = 'net6.0'; framework = @{name = $framework; version = '6.0.0'}}} |
+            ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$output/$name.runtimeconfig.json" -Encoding utf8
+    }
+    Write-Host "Built $output/$name.dll"
+}
+
+Add-RuntimeReferences 'Microsoft.NETCore.App'
+Build-GraphAssembly 'tests/Graph.Tests' -LinkCore
+Build-GraphAssembly 'src/Graph.Cli' -LinkCore
+
+if ($Editor) {
+    Build-GraphAssembly 'src/Graph.Core' 'DynamicallyLinkedLibrary'
+    Build-GraphAssembly 'src/Graph.Editing' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core'
+    $editorRefs = 'Graph.Core', 'Graph.Editing'
+    Build-GraphAssembly 'tests/Graph.Editing.Tests' -ProjectReferences $editorRefs
+}
+
+if ($Editor -or $SdkZip) {
+    Add-RuntimeReferences 'Microsoft.WindowsDesktop.App'
+}
+if ($Editor) {
+    Build-GraphAssembly 'src/Graph.Editor.Wpf' 'WindowsApplication' -ProjectReferences $editorRefs
+    Build-GraphAssembly 'tests/Graph.Editor.Wpf.Tests' -ProjectReferences ($editorRefs + 'Graph.Editor.Wpf')
+}
+if ($SdkZip) {
+    $archive = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $SdkZip).FullName)
+    try {
+        foreach ($dll in 'hostmgd.dll', 'hostdbmgd.dll') {
+            $entry = $archive.GetEntry("include-x64/$dll")
+            if (!$entry) { throw "Missing SDK reference: include-x64/$dll" }
+            $buffer = [IO.MemoryStream]::new()
+            $source = $entry.Open()
+            try {
+                $source.CopyTo($buffer)
+                $buffer.Position = 0
+                $references[$dll] = [MetadataReference]::CreateFromStream($buffer)
+            } finally { $source.Dispose(); $buffer.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+    Build-GraphAssembly 'src/Graph.NanoCad' 'DynamicallyLinkedLibrary' -LinkCore
+}

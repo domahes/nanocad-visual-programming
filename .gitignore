@@ -1,0 +1,11 @@
+bin/
+obj/
+artifacts/
+.vs/
+*.user
+*.suo
+NC_SDK*/
+NC_SDK*.zip
+*.zip
+hostmgd.dll
+hostdbmgd.dll

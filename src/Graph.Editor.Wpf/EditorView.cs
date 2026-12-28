@@ -1,0 +1,221 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media;
+using Graph.Core;
+using Graph.Editing;
+using static Graph.Editor.Wpf.Ui;
+
+namespace Graph.Editor.Wpf;
+
+internal sealed partial class EditorView : DockPanel
+{
+    private readonly GraphCanvas canvas = new();
+    private readonly Projection projection = new();
+    private readonly StackPanel properties = new();
+    private readonly TextBlock zoom = Label("", 13, Text, true);
+    private readonly TextBlock fileName = Label("", 14, Text, true);
+    private readonly TextBlock summary = Label("", 12, Muted);
+    private readonly TextBlock status = Label("", 13);
+    private readonly TextBlock nodeCount = Label("", 12, Muted);
+    private readonly Border statusLight = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4) };
+    private Button undo = null!, redo = null!, export = null!;
+    private Workspace workspace;
+    private string? selected;
+    private TextBox? number;
+    private GraphDocument Document => workspace.Graph;
+
+    public EditorView(Workspace initial)
+    {
+        workspace = initial;
+        Background = Ui.Panel;
+        TextElement.SetFontFamily(this, Sans);
+        UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+        DockItem(this, Toolbar(), Dock.Top);
+        DockItem(this, Rule(), Dock.Top);
+        DockItem(this, StatusBar(), Dock.Bottom);
+        DockItem(this, Rule(), Dock.Bottom);
+        DockItem(this, Library(), Dock.Left);
+        DockItem(this, Inspector(), Dock.Right);
+        Children.Add(Floor());
+        canvas.ViewChanged += () => zoom.Text = $"{Math.Round(canvas.Zoom * 100)}%";
+        canvas.SelectNode += id => Select(id);
+        canvas.EditNumber += FocusNumber;
+        canvas.Moved += (id, to) => { workspace.Move(id, to); Refresh(); };
+        canvas.Command += command => Apply(command);
+        Loaded += (_, _) => canvas.Focus();
+        PreviewKeyDown += Shortcut;
+        PreviewMouseDown += (_, e) =>
+        {
+            if (number?.IsKeyboardFocusWithin == true && !number.IsMouseOver && !CommitNumber())
+                e.Handled = true;
+        };
+        LoadDocument(initial);
+    }
+
+    private UIElement Toolbar()
+    {
+        var bar = new DockPanel { Margin = new Thickness(18, 11, 16, 11), LastChildFill = false };
+        var title = Label("Graph Editor", 17, Text, true);
+        title.Margin = new Thickness(10, 0, 18, 0);
+        var brand = Row(Icon("logo", Gold, 28), title);
+        brand.Width = 167;
+        DockItem(bar, brand, Dock.Left);
+        DockItem(bar, Tool("plus", "Новый граф  Ctrl+N", New), Dock.Left);
+        DockItem(bar, Tool("open", "Открыть .json или .nvp  Ctrl+O", Open, "Открыть"), Dock.Left);
+        DockItem(bar, Tool("save", "Сохранить проект .nvp  Ctrl+S\nСохранить как  Ctrl+Shift+S",
+            () => Save(false), "Сохранить"), Dock.Left);
+        DockItem(bar, Rule(true), Dock.Left);
+        undo = Tool("undo", "Отменить  Ctrl+Z", () => Travel(false));
+        redo = Tool("redo", "Повторить  Ctrl+Y", () => Travel(true));
+        DockItem(bar, undo, Dock.Left);
+        DockItem(bar, redo, Dock.Left);
+        export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
+            "Экспорт JSON", Gold, Ink("413627"));
+        export.Padding = new Thickness(14, 9, 14, 9);
+        DockItem(bar, export, Dock.Right);
+        return bar;
+    }
+
+    private UIElement StatusBar()
+    {
+        var bar = new DockPanel { Margin = new Thickness(18, 0, 18, 0), Height = 36 };
+        statusLight.Margin = new Thickness(0, 0, 9, 0);
+        DockItem(bar, statusLight, Dock.Left);
+        DockItem(bar, summary, Dock.Right);
+        status.Cursor = Cursors.Hand;
+        status.Margin = new Thickness(0, 0, 14, 0);
+        status.MouseLeftButtonDown += (_, _) =>
+        {
+            if (Document.Error?.NodeId is string id) Select(id, true);
+        };
+        bar.Children.Add(status);
+        return bar;
+    }
+
+    private UIElement Library()
+    {
+        var pane = new DockPanel { LastChildFill = true, Width = 192, Margin = new Thickness(0, 0, 1, 0) };
+        var help = new StackPanel { Margin = new Thickness(16, 10, 10, 16) };
+        foreach (var (keys, text) in new[] { ("Мышь", "Связать порты"), ("ПКМ", "Разорвать связь"),
+            ("Колесо", "Масштаб"), ("F", "Весь граф") })
+        {
+            var key = Label(keys, 11, Text, true);
+            key.Width = 49;
+            var hint = Row(key, Label(text, 12, Muted));
+            hint.Height = 25;
+            help.Children.Add(hint);
+        }
+        DockItem(pane, help, Dock.Bottom);
+        var list = new StackPanel { Margin = new Thickness(12, 18, 12, 0) };
+        list.Children.Add(Heading("Библиотека"));
+        var search = Input();
+        var placeholder = Label("Поиск узлов", 12, Muted);
+        placeholder.IsHitTestVisible = false;
+        placeholder.Margin = new Thickness(4, 0, 0, 0);
+        var field = new Grid();
+        field.Children.Add(placeholder);
+        field.Children.Add(search);
+        var searchBar = new DockPanel();
+        DockItem(searchBar, Icon("search", Muted, 15), Dock.Left);
+        searchBar.Children.Add(field);
+        var box = Box(searchBar, Board);
+        box.Padding = new Thickness(9, 2, 5, 2);
+        box.Margin = new Thickness(2, 0, 2, 14);
+        list.Children.Add(box);
+        var entries = new Dictionary<string, Button>();
+        foreach (string type in NodeCatalog.Types)
+        {
+            var labels = new StackPanel { Margin = new Thickness(10, 0, 0, 0) };
+            labels.Children.Add(Label(Name(type), 14, Text, true));
+            labels.Children.Add(Label(type, 12, Muted));
+            var content = new DockPanel();
+            DockItem(content, Icon(type, Accent(type), 20), Dock.Left);
+            DockItem(content, Icon("plus", Muted, 14), Dock.Right);
+            content.Children.Add(labels);
+            var add = Action(content, $"Добавить узел «{Name(type)}»", () => Add(type));
+            add.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            add.Padding = new Thickness(9, 9, 9, 9);
+            entries.Add(type, add);
+            list.Children.Add(add);
+        }
+        search.TextChanged += (_, _) =>
+        {
+            string term = search.Text.Trim();
+            placeholder.Visibility = search.Text.Length > 0 ? Visibility.Hidden : Visibility.Visible;
+            foreach (var (type, button) in entries)
+                button.Visibility = (Name(type) + " " + type).Contains(term, StringComparison.OrdinalIgnoreCase)
+                    ? Visibility.Visible : Visibility.Collapsed;
+        };
+        pane.Children.Add(Scroll(list));
+        return new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 1, 0), Child = pane };
+    }
+
+    private UIElement Floor()
+    {
+        var surface = new Grid { Background = Board, ClipToBounds = true };
+        surface.Children.Add(canvas);
+        var file = Row(fileName, Rule(true), nodeCount);
+        var badge = Box(file, Board, 4);
+        badge.Padding = new Thickness(7, 4, 7, 4);
+        badge.Margin = new Thickness(14);
+        badge.HorizontalAlignment = HorizontalAlignment.Left;
+        badge.VerticalAlignment = VerticalAlignment.Top;
+        badge.IsHitTestVisible = false;
+        fileName.MaxWidth = 255;
+        surface.Children.Add(badge);
+        zoom.Width = 54;
+        zoom.TextAlignment = TextAlignment.Center;
+        var buttons = Row(
+            Tool("minus", "Уменьшить", () => canvas.ZoomBy(1 / 1.2)), zoom,
+            Tool("plus", "Увеличить", () => canvas.ZoomBy(1.2)), Rule(true),
+            Tool("fit", "Показать граф целиком  F", canvas.Fit),
+            Tool("layout", "Расположить узлы автоматически", () =>
+            {
+                workspace.Rearrange();
+                canvas.Fit();
+                Refresh();
+            }));
+        var controls = Box(buttons, Ui.Panel, 7, 3);
+        controls.BorderThickness = new Thickness(1);
+        controls.BorderBrush = Line;
+        controls.HorizontalAlignment = HorizontalAlignment.Left;
+        controls.VerticalAlignment = VerticalAlignment.Bottom;
+        controls.Margin = new Thickness(18);
+        surface.Children.Add(controls);
+        return surface;
+    }
+
+    private UIElement Inspector()
+    {
+        var panel = new DockPanel { Width = 260 };
+        var view = new StackPanel { Margin = new Thickness(14, 18, 14, 16) };
+        view.Children.Add(Heading("Проекция XY"));
+        SizeChanged += (_, _) => projection.Height = Math.Clamp(ActualHeight - 484, 112, 186);
+        projection.Height = 186;
+        view.Children.Add(new Border { Child = projection, BorderBrush = Line, BorderThickness = new Thickness(1) });
+        DockItem(panel, view, Dock.Top);
+        DockItem(panel, Rule(), Dock.Top);
+        properties.Margin = new Thickness(17, 16, 17, 16);
+        panel.Children.Add(Scroll(properties));
+        return new Border { BorderBrush = Line, BorderThickness = new Thickness(1, 0, 0, 0), Child = panel };
+    }
+
+    private static ScrollViewer Scroll(UIElement child) => new()
+    {
+        Content = child, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+    };
+
+    private static TextBlock Heading(string title)
+    {
+        var heading = Label(title, 16, Text, true);
+        heading.Margin = new Thickness(3, 0, 0, 14);
+        return heading;
+    }
+}

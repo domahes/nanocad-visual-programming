@@ -1,0 +1,353 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using Graph.Core;
+using Graph.Editing;
+using Microsoft.Win32;
+using static Graph.Editor.Wpf.Ui;
+
+namespace Graph.Editor.Wpf;
+
+internal sealed partial class EditorView
+{
+    private EditorNode? Current => Document.Nodes.FirstOrDefault(n => n.Id == selected);
+    private Window Host => Window.GetWindow(this);
+    private bool changing;
+
+    private void LoadDocument(Workspace next)
+    {
+        workspace = next;
+        Select(Document.Nodes.FirstOrDefault(n => n.Type == "Number" && n.Value != 0)?.Id
+            ?? Document.Nodes.FirstOrDefault()?.Id);
+        canvas.Fit();
+    }
+
+    private void Refresh(GraphPreview? preview = null)
+    {
+        var result = preview == null ? Document.Result : preview.Result;
+        var problem = preview == null ? Document.Error : preview.Error;
+        canvas.Update(workspace, selected, preview);
+        projection.Show(result, selected);
+        fileName.Text = workspace.Title;
+        undo.IsEnabled = workspace.CanUndo || preview != null;
+        redo.IsEnabled = workspace.CanRedo && preview == null;
+        export.IsEnabled = result != null;
+        nodeCount.Text = $"Узлы  {Document.Nodes.Count}     Связи  {Document.Nodes.Sum(n => n.Inputs.Count)}";
+        summary.Text = $"Отрезки  {result?.Lines.Count ?? 0}      •      Ревизия  {Document.Revision}";
+        if (Document.Nodes.Count == 0) Message("Новый граф", false);
+        else if (problem != null) Message(problem.Message, true);
+        else Message(preview == null ? "Граф вычислен" : "Предпросмотр   ·   Enter для применения", false);
+    }
+
+    private void Message(string message, bool error)
+    {
+        status.Text = message;
+        status.ToolTip = message;
+        statusLight.Background = error ? Red : Green;
+        status.Foreground = error ? Red : Text;
+    }
+
+    private void Select(string? id, bool reveal = false)
+    {
+        number = null;
+        selected = id;
+        properties.Children.Clear();
+        var heading = new DockPanel();
+        if (Current != null)
+        {
+            var remove = Tool("trash", "Удалить узел и его связи  Del", Delete);
+            remove.Margin = new Thickness(0, -5, 0, 9);
+            DockItem(heading, remove, Dock.Right);
+        }
+        heading.Children.Add(Heading("Свойства"));
+        properties.Children.Add(heading);
+        Refresh();
+        if (Current is not { } node)
+        {
+            var hint = Label("Выберите узел на поле, чтобы увидеть его параметры.", 13, Muted);
+            hint.TextWrapping = TextWrapping.Wrap;
+            properties.Children.Add(hint);
+            return;
+        }
+        if (reveal) canvas.Reveal(node.Id);
+        var title = Label(node.Id, 16, Text, true);
+        title.MaxWidth = 145;
+        title.ToolTip = node.Id;
+        title.Margin = new Thickness(10, 0, 0, 0);
+        var header = Row(Icon(node.Type, Accent(node.Type), 20), title);
+        properties.Children.Add(header);
+        var type = Label($"{Ui.Name(node.Type)}  /  {node.Type}", 12, Muted);
+        type.Margin = new Thickness(30, 2, 0, 17);
+        properties.Children.Add(type);
+        if (node.Type == "Number") NumberField(node.Value);
+        else
+        {
+            Subheading("Входы");
+            foreach (string port in NodeCatalog.Ports(node.Type))
+            {
+                var name = Label(port, 13, Muted);
+                name.Width = 46;
+                name.FontFamily = Mono;
+                var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+                DockItem(row, name, Dock.Left);
+                if (node.Inputs.TryGetValue(port, out var source))
+                {
+                    DockItem(row, Tool("close", "Разорвать связь", () => Apply(new Disconnect(node.Id, port))), Dock.Right);
+                    row.Children.Add(Link(source, source));
+                }
+                else row.Children.Add(Label("Нет связи", 13, Red));
+                properties.Children.Add(row);
+            }
+        }
+        if (node.Type == "Line")
+        {
+            bool enabled = Document.Outputs.Contains(node.Id);
+            var output = new CheckBox
+            {
+                Content = "Включить в результат", IsChecked = enabled, Foreground = Text,
+                Margin = new Thickness(0, 16, 0, 8), FontSize = 13, VerticalContentAlignment = VerticalAlignment.Center
+            };
+            output.Click += (_, _) => Apply(new SetOutput(node.Id, !enabled));
+            properties.Children.Add(output);
+        }
+        else
+        {
+            Subheading("Связи");
+            int count = 0;
+            foreach (var target in Document.Nodes)
+                foreach (var (port, source) in target.Inputs.Where(i => i.Value == node.Id))
+                {
+                    properties.Children.Add(Link(target.Id, target.Id + "  ·  " + port));
+                    ++count;
+                }
+            if (count == 0) properties.Children.Add(Label("Нет исходящих связей", 12, Muted));
+        }
+    }
+
+    private Button Link(string id, string text)
+    {
+        var target = Document.Nodes.First(n => n.Id == id);
+        var name = Label(text);
+        name.Margin = new Thickness(7, 0, 0, 0);
+        name.MaxWidth = 136;
+        var button = Action(Row(Icon(target.Type, Accent(target.Type), 14), name),
+            "Перейти к " + id, () => Select(id, true));
+        button.HorizontalContentAlignment = HorizontalAlignment.Left;
+        return button;
+    }
+
+    private void Subheading(string title)
+    {
+        var header = Label(title, 13, Muted, true);
+        header.Margin = new Thickness(0, 8, 0, 6);
+        properties.Children.Add(header);
+    }
+
+    private void NumberField(double value)
+    {
+        Subheading("Значение");
+        var panel = new DockPanel();
+        var input = Input();
+        number = input;
+        input.Text = value.ToString("R", CultureInfo.InvariantCulture);
+        input.FontFamily = Mono;
+        input.FontSize = 17;
+        input.TextAlignment = TextAlignment.Center;
+        input.IsUndoEnabled = false;
+        input.ToolTip = "Enter — применить, Esc — вернуть значение";
+        input.TextChanged += (_, _) =>
+        {
+            if (changing || input != number || selected == null) return;
+            if (ReadNumber(out double d))
+            {
+                if (d == Current?.Value) Refresh();
+                else Refresh(Document.Preview(workspace.Changes(new SetNumber(selected, d))));
+            }
+            else
+            {
+                Message("Введите конечное число или нажмите Esc.", true);
+                export.IsEnabled = false;
+            }
+        };
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && CommitNumber()) { canvas.Focus(); e.Handled = true; }
+            else if (e.Key == Key.Escape) { ResetNumber(); canvas.Focus(); e.Handled = true; }
+        };
+        input.LostKeyboardFocus += (_, _) => { if (input == number) CommitNumber(); };
+        DockItem(panel, Tool("minus", "Уменьшить на 1", () => StepNumber(-1)), Dock.Left);
+        DockItem(panel, Tool("plus", "Увеличить на 1", () => StepNumber(1)), Dock.Right);
+        panel.Children.Add(input);
+        var box = Box(panel, Board, 6, 3);
+        box.BorderBrush = Line;
+        box.BorderThickness = new Thickness(1);
+        box.Margin = new Thickness(0, 0, 0, 10);
+        properties.Children.Add(box);
+    }
+
+    private void FocusNumber()
+    {
+        number?.Focus();
+        number?.SelectAll();
+    }
+
+    private bool ReadNumber(out double d) =>
+        double.TryParse(number?.Text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out d)
+        && double.IsFinite(d);
+
+    private void ResetNumber()
+    {
+        if (number == null || Current == null) return;
+        changing = true;
+        number.Text = Current.Value.ToString("R", CultureInfo.InvariantCulture);
+        changing = false;
+        Refresh();
+    }
+
+    private void StepNumber(int step)
+    {
+        if (Current == null) return;
+        workspace.Apply(workspace.Changes(new SetNumber(Current.Id, Current.Value + step)));
+        ResetNumber();
+    }
+
+    private bool CommitNumber()
+    {
+        if (number == null || Current == null) return true;
+        if (!ReadNumber(out double d)) { Message("Введите число или нажмите Esc.", true); return false; }
+        if (Current.Value != d) workspace.Apply(workspace.Changes(new SetNumber(Current.Id, d)));
+        ResetNumber();
+        return true;
+    }
+
+    private void Add(string type)
+    {
+        var ids = Document.Nodes.Select(n => n.Id).ToHashSet();
+        int index = 1;
+        while (ids.Contains(type + index)) ++index;
+        string id = type + index;
+        Apply(new AddNode(id, type), canvas.FreePosition());
+    }
+
+    private void Delete()
+    {
+        if (selected != null) Apply(new RemoveNode(selected));
+    }
+
+    private void Apply(GraphCommand command, Point? position = null)
+    {
+        canvas.CancelDrag();
+        try
+        {
+            workspace.Apply(workspace.Changes(command), position);
+            if (command is AddNode add) Select(add.Id, true);
+            else if (command is RemoveNode) Select(null);
+            else Select(selected);
+        }
+        catch (GraphException e) { Message(e.Message, true); }
+    }
+
+    private void Travel(bool forward)
+    {
+        canvas.CancelDrag();
+        if (forward) workspace.Redo();
+        else workspace.Undo();
+        Select(Current?.Id);
+    }
+
+    private void Shortcut(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            if (e.OriginalSource is TextBox b && b != number && e.Key is Key.Z or Key.Y) return;
+            switch (e.Key)
+            {
+                case Key.Z:
+                    if (number?.IsKeyboardFocusWithin == true && (!ReadNumber(out var d) || d != Current?.Value)) ResetNumber();
+                    else Travel(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
+                    break;
+                case Key.Y: Travel(true); break;
+                case Key.N: New(); break;
+                case Key.O: Open(); break;
+                case Key.S: Save(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)); break;
+                case Key.E: Export(); break;
+                case Key.D0: canvas.Fit(); break;
+                default: return;
+            }
+        }
+        else if (e.OriginalSource is not TextBox && e.Key == Key.Delete) Delete();
+        else if (e.OriginalSource is not TextBox && e.Key == Key.F) canvas.Fit();
+        else if (e.OriginalSource is not TextBox && e.Key == Key.Escape) { canvas.CancelDrag(); Select(null); }
+        else return;
+        e.Handled = true;
+    }
+
+    public bool MayClose()
+    {
+        if (!CommitNumber()) return false;
+        if (!workspace.Dirty) return true;
+        return MessageBox.Show(Host, "Сохранить изменения графа?", "Graph Editor",
+            MessageBoxButton.YesNoCancel, MessageBoxImage.Question) switch
+        {
+            MessageBoxResult.Yes => Save(false),
+            MessageBoxResult.No => true,
+            _ => false
+        };
+    }
+
+    private void New()
+    {
+        if (MayClose()) LoadDocument(new Workspace(GraphDocument.Empty()));
+    }
+
+    private void Open()
+    {
+        if (!MayClose()) return;
+        var dialog = new OpenFileDialog { Filter = "Графы и проекты (*.json, *.nvp)|*.json;*.nvp" };
+        if (dialog.ShowDialog(Host) == true)
+            FileOperation(() => LoadDocument(Workspace.Open(dialog.FileName)));
+    }
+
+    private bool Save(bool saveAs)
+    {
+        if (!CommitNumber()) return false;
+        string? path = saveAs ? null : workspace.Project;
+        if (path == null)
+        {
+            var dialog = new SaveFileDialog
+            {
+                Filter = "Проект Graph Editor (*.nvp)|*.nvp", DefaultExt = ".nvp",
+                FileName = Path.GetFileNameWithoutExtension(workspace.Source) ?? "graph"
+            };
+            if (dialog.ShowDialog(Host) != true) return false;
+            path = dialog.FileName;
+        }
+        return FileOperation(() => { workspace.Save(path); Refresh(); Message("Проект сохранён", false); });
+    }
+
+    private void Export()
+    {
+        if (!CommitNumber() || Document.Error != null) return;
+        var dialog = new SaveFileDialog
+        {
+            Filter = "Граф JSON v1 (*.json)|*.json", DefaultExt = ".json",
+            FileName = (Path.GetFileNameWithoutExtension(workspace.Source) ?? "graph") + "-export"
+        };
+        if (dialog.ShowDialog(Host) == true)
+            FileOperation(() => { workspace.Export(dialog.FileName); Message("Граф экспортирован в JSON", false); });
+    }
+
+    private bool FileOperation(Action action)
+    {
+        try { action(); return true; }
+        catch (Exception ex) when (Program.FileError(ex))
+        {
+            MessageBox.Show(Host, ex.Message, "Ошибка файла", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+    }
+}

@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Graph.Core/Graph.Core.csproj" />
+  </ItemGroup>
+</Project>

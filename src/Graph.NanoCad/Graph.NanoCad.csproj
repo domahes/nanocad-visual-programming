@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <NanoCadRefs Condition="'$(NanoCadRefs)' == ''">$(ProgramW6432)\Nanosoft\nanoCAD x64 26.0\bin</NanoCadRefs>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Ship a single command DLL without a separate assembly resolver in nanoCAD. -->
+    <Compile Include="../Graph.Core/*.cs" Link="Core/%(Filename)%(Extension)" />
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+    <Reference Include="hostmgd" HintPath="$(NanoCadRefs)\hostmgd.dll" Private="false" />
+    <Reference Include="hostdbmgd" HintPath="$(NanoCadRefs)\hostdbmgd.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="CheckNanoCadRefs" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(NanoCadRefs)\hostmgd.dll') Or !Exists('$(NanoCadRefs)\hostdbmgd.dll')"
+           Text="Specify -p:NanoCadRefs=... pointing to nanoCAD 26 bin or SDK include-x64." />
+  </Target>
+</Project>
