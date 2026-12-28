@@ -420,25 +420,44 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
         {
             if (id.IsNull || id.IsErased) continue;
             if (tr.GetObject(id, OpenMode.ForRead, false) is not Entity entity) continue;
-            list.Add(SnapshotEntity(entity));
+            list.Add(SnapshotEntity(entity, tr));
         }
         return list;
     }
 
-    internal static CadEntitySnapshot SnapshotEntity(Entity entity)
+    internal static CadEntitySnapshot SnapshotEntity(Entity entity, Transaction? tr = null)
     {
         string handle = entity.Handle.ToString();
         string layer = entity.Layer ?? "0";
         int color = entity.ColorIndex;
+        EntityBimRecord? bimRec = tr != null ? EntityBimRecord.ReadFromTransaction(entity, tr) : null;
+        string? logicalType = bimRec?.LogicalType;
+        CadBimMetadata? bim = bimRec?.Bim;
 
         switch (entity)
         {
             case Line line:
+                bool is3d = logicalType == "Line3D"
+                    || Math.Abs(line.StartPoint.Z) > 1e-9
+                    || Math.Abs(line.EndPoint.Z) > 1e-9;
+                if (is3d)
+                {
+                    var s3 = new CadPoint3(line.StartPoint.X, line.StartPoint.Y, line.StartPoint.Z);
+                    var e3 = new CadPoint3(line.EndPoint.X, line.EndPoint.Y, line.EndPoint.Z);
+                    return new CadEntitySnapshot(
+                        handle, "Line3D", layer, color,
+                        Length: line.Length, Area: null, Closed: false,
+                        Start3: s3, End3: e3,
+                        BoundsMin: new CadPoint3(Math.Min(s3.X, e3.X), Math.Min(s3.Y, e3.Y), Math.Min(s3.Z, e3.Z)),
+                        BoundsMax: new CadPoint3(Math.Max(s3.X, e3.X), Math.Max(s3.Y, e3.Y), Math.Max(s3.Z, e3.Z)),
+                        Bim: bim);
+                }
                 return new CadEntitySnapshot(
                     handle, "Line", layer, color,
                     Length: line.Length, Area: null, Closed: false,
                     Start: new CadPoint2(line.StartPoint.X, line.StartPoint.Y),
-                    End: new CadPoint2(line.EndPoint.X, line.EndPoint.Y));
+                    End: new CadPoint2(line.EndPoint.X, line.EndPoint.Y),
+                    Bim: bim);
             case Circle circle:
                 return new CadEntitySnapshot(
                     handle, "Circle", layer, color,
@@ -446,7 +465,8 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
                     Area: Math.PI * circle.Radius * circle.Radius,
                     Closed: true,
                     Center: new CadPoint2(circle.Center.X, circle.Center.Y),
-                    Radius: circle.Radius);
+                    Radius: circle.Radius,
+                    Bim: bim);
             case Arc arc:
                 return new CadEntitySnapshot(
                     handle, "Arc", layer, color,
@@ -454,8 +474,9 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
                     Center: new CadPoint2(arc.Center.X, arc.Center.Y),
                     Radius: arc.Radius,
                     StartAngleDeg: arc.StartAngle * 180.0 / Math.PI,
-                    EndAngleDeg: arc.EndAngle * 180.0 / Math.PI);
-            case Polyline pl:
+                    EndAngleDeg: arc.EndAngle * 180.0 / Math.PI,
+                    Bim: bim);
+            case Teigha.DatabaseServices.Polyline pl:
                 var pts = new List<CadPoint2>(pl.NumberOfVertices);
                 for (int i = 0; i < pl.NumberOfVertices; i++)
                 {
@@ -467,17 +488,55 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
                     Length: pl.Length,
                     Area: TryReadArea(pl),
                     Closed: pl.Closed,
-                    Points: pts);
+                    Points: pts,
+                    Bim: bim);
+            case Polyline3d pl3:
+                var pts3 = new List<CadPoint3>();
+                if (tr != null)
+                {
+                    foreach (ObjectId vId in pl3)
+                    {
+                        if (tr.GetObject(vId, OpenMode.ForRead, false) is PolylineVertex3d v)
+                            pts3.Add(new CadPoint3(v.Position.X, v.Position.Y, v.Position.Z));
+                    }
+                }
+                CadPoint3? pmin = null, pmax = null;
+                if (pts3.Count > 0)
+                {
+                    pmin = new CadPoint3(pts3.Min(p => p.X), pts3.Min(p => p.Y), pts3.Min(p => p.Z));
+                    pmax = new CadPoint3(pts3.Max(p => p.X), pts3.Max(p => p.Y), pts3.Max(p => p.Z));
+                }
+                double? len3 = null;
+                try { len3 = pl3.Length; } catch { }
+                return new CadEntitySnapshot(
+                    handle, "Polyline3D", layer, color,
+                    Length: len3, Area: null, Closed: pl3.Closed,
+                    Points3: pts3, BoundsMin: pmin, BoundsMax: pmax, Bim: bim);
+            case Solid3d solid:
+                CadPoint3? bmin = null, bmax = null;
+                double? vol = null;
+                try
+                {
+                    var ext = solid.GeometricExtents;
+                    bmin = new CadPoint3(ext.MinPoint.X, ext.MinPoint.Y, ext.MinPoint.Z);
+                    bmax = new CadPoint3(ext.MaxPoint.X, ext.MaxPoint.Y, ext.MaxPoint.Z);
+                }
+                catch { }
+                try { vol = solid.MassProperties.Volume; } catch { }
+                return new CadEntitySnapshot(
+                    handle, logicalType ?? "Solid3d", layer, color,
+                    Length: null, Area: null, Closed: true,
+                    BoundsMin: bmin, BoundsMax: bmax, Volume: vol, Bim: bim);
             case Curve curve:
                 double? len = null;
                 try { len = curve.GetDistanceAtParameter(curve.EndParam); } catch { }
                 return new CadEntitySnapshot(
                     handle, curve.GetType().Name, layer, color,
-                    Length: len, Area: TryReadArea(curve), Closed: curve.Closed);
+                    Length: len, Area: TryReadArea(curve), Closed: curve.Closed, Bim: bim);
             default:
                 return new CadEntitySnapshot(
-                    handle, entity.GetType().Name, layer, color,
-                    Length: null, Area: null, Closed: null);
+                    handle, logicalType ?? entity.GetType().Name, layer, color,
+                    Length: null, Area: null, Closed: null, Bim: bim);
         }
     }
 

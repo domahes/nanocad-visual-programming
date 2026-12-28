@@ -30,7 +30,8 @@ internal static class Ui
         "Boolean" or "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" => Red,
         "String" => Muted,
         "AiPromptNode" or "McpToolNode" => Purple,
-        "Point" or "PointList" or "GridPoints" or "PointsZip" => Blue,
+        "Point" or "PointList" or "GridPoints" or "PointsZip" or "Point3D" or "Points3DZip" or "Box3D" or "Extrude" => Blue,
+        "BimElement" or "TotalVolume" or "BimTakeoff" => Gold,
         "Add" or "Subtract" or "Multiply" or "Divide" or "Power" or "Abs" or "Round" or "Min" or "Max" or "Sin" or "Cos" => Purple,
         "Circle" or "Arc" or "Polyline" or "CircleAtPoints" => Blue,
         string s when s.StartsWith("Subgraph.", StringComparison.Ordinal) => Gold,
@@ -98,6 +99,8 @@ internal static class Ui
         "McpToolNode" => "M4,10 A6,6 0 1 1 10,16 M4,10 L1.5,12.5 M4,10 L6.5,12.5 M16,10 A6,6 0 0 1 10,16",
         "subgraph" => "M2,4 H8 V9 H2 Z M12,4 H18 V9 H12 Z M7,11 H13 V16 H7 Z M5,9 V13 H7 M15,9 V13 H13",
         "module" => "M10,2 L18,6.5 V13.5 L10,18 L2,13.5 V6.5 Z M2,6.5 L10,11 L18,6.5 M10,11 V18",
+        "Box3D" or "Extrude" => "M10,2 L18,6.5 V13.5 L10,18 L2,13.5 V6.5 Z M2,6.5 L10,11 L18,6.5 M10,11 V18",
+        "BimElement" or "TotalVolume" or "BimTakeoff" => "M3,4 H17 V16 H3 Z M3,9 H17 M8,9 V16",
         _ when key.StartsWith("Subgraph.", StringComparison.Ordinal) => "M2,4 H8 V9 H2 Z M12,4 H18 V9 H12 Z M7,11 H13 V16 H7 Z M5,9 V13 H7 M15,9 V13 H13",
         _ when key.Contains('.') => "M10,2 L18,6.5 V13.5 L10,18 L2,13.5 V6.5 Z M2,6.5 L10,11 L18,6.5 M10,11 V18",
         _ => "M4,4 H16 V16 H4 Z"

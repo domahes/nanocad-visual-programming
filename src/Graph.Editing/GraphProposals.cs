@@ -5,9 +5,9 @@ using Graph.Core;
 
 namespace Graph.Editing;
 
-public sealed record GeometryCount(int Lines, int Circles, int Arcs, int Polylines)
+public sealed record GeometryCount(int Lines, int Circles, int Arcs, int Polylines, int Solids3D = 0, int Lines3D = 0)
 {
-    public int Total => Lines + Circles + Arcs + Polylines;
+    public int Total => Lines + Circles + Arcs + Polylines + Solids3D + Lines3D;
 }
 
 public sealed record GeometryDiff(
@@ -86,7 +86,10 @@ public static class GraphDiffBuilder
     {
         static GeometryCount CountOf(GraphResult? r) => r == null
             ? new GeometryCount(0, 0, 0, 0)
-            : new GeometryCount(r.Lines.Count, r.Circles.Count, r.Arcs.Count, r.Polylines.Count);
+            : new GeometryCount(
+                r.Lines.Count, r.Circles.Count, r.Arcs.Count, r.Polylines.Count,
+                r.Boxes3D.Count + r.Extrusions3D.Count,
+                r.Lines3D.Count + r.Polylines3D.Count);
 
         static BoundsDto? BoundsOf(GraphResult? r) => r == null
             ? null

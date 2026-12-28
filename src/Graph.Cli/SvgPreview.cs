@@ -48,7 +48,7 @@ internal static class SvgPreview
         svg.AppendLine("<pattern id='grid' width='18' height='18' patternUnits='userSpaceOnUse'><path d='M0,18 V0 H18' stroke='#cee3df' fill='none'/></pattern></defs>");
         svg.AppendLine("<rect width='100%' height='100%' fill='#f3f7fb'/>");
         Draw($"<text x='28' y='42' font-size='22' font-weight='600'>Граф узлов</text>");
-        Draw($"<text x='{panel}' y='42' font-size='22' font-weight='600'>Проекция XY</text>");
+        Draw($"<text x='{panel}' y='42' font-size='22' font-weight='600'>{(result.Has3D ? "Изометрия 3D" : "Проекция XY")}</text>");
 
         foreach (var node in result.Nodes)
         {
@@ -113,9 +113,46 @@ internal static class SvgPreview
             maxY = Math.Max(maxY, p.Y);
         }
 
+        var edges3 = new List<(string Id, Point3 A, Point3 B, string Color)>();
+        foreach (var l3 in result.Lines3D)
+            edges3.Add((l3.Id, l3.Start, l3.End, "#007865"));
+        foreach (var p3 in result.Polylines3D)
+        {
+            for (int i = 1; i < p3.Points.Count; i++)
+                edges3.Add((p3.Id, p3.Points[i - 1], p3.Points[i], "#b77211"));
+            if (p3.Closed && p3.Points.Count > 2)
+                edges3.Add((p3.Id, p3.Points[^1], p3.Points[0], "#b77211"));
+        }
+        foreach (var b in result.Boxes3D)
+        {
+            double x0 = b.Origin.X, y0 = b.Origin.Y, z0 = b.Origin.Z;
+            double x1 = x0 + b.Width, y1 = y0 + b.Depth, z1 = z0 + b.Height;
+            var c = new[]
+            {
+                new Point3(x0, y0, z0), new Point3(x1, y0, z0), new Point3(x1, y1, z0), new Point3(x0, y1, z0),
+                new Point3(x0, y0, z1), new Point3(x1, y0, z1), new Point3(x1, y1, z1), new Point3(x0, y1, z1)
+            };
+            foreach (var (u, v) in new[] { (0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7) })
+                edges3.Add((b.Id, c[u], c[v], "#3564ac"));
+        }
+        foreach (var e in result.Extrusions3D)
+        {
+            int n = e.Profile.Count;
+            for (int i = 0; i < n; i++)
+            {
+                var p0 = e.Profile[i];
+                var p1 = e.Profile[(i + 1) % n];
+                edges3.Add((e.Id, new Point3(p0.X, p0.Y, e.Elevation), new Point3(p1.X, p1.Y, e.Elevation), "#794fae"));
+                edges3.Add((e.Id, new Point3(p0.X, p0.Y, e.Elevation + e.Height), new Point3(p1.X, p1.Y, e.Elevation + e.Height), "#794fae"));
+                edges3.Add((e.Id, new Point3(p0.X, p0.Y, e.Elevation), new Point3(p0.X, p0.Y, e.Elevation + e.Height), "#794fae"));
+            }
+        }
+        static Point2 IsoProject(Point3 p) => new((p.X - p.Y) * 0.8660254, (p.X + p.Y) * 0.5 + p.Z);
+
         var vertices = result.Lines.SelectMany(line => new[] { line.Start, line.End })
             .Concat(result.Polylines.SelectMany(p => p.Points));
         foreach (var p in vertices) Include(p);
+        foreach (var (_, a, b, _) in edges3) { Include(IsoProject(a)); Include(IsoProject(b)); }
         foreach (var c in result.Circles)
         {
             Include(new Point2(c.Center.X - c.Radius, c.Center.Y - c.Radius));
@@ -179,6 +216,13 @@ internal static class SvgPreview
             string tag = polyline.Closed ? "polygon" : "polyline";
             string points = string.Join(" ", polyline.Points.Select(p => FormattableString.Invariant($"{X(p):F2},{Y(p):F2}")));
             draw($"<{tag} data-id='{id}' points='{points}' stroke='#b77211'><title>{id}</title></{tag}>");
+        }
+        foreach (var (edgeId, a, b, color) in edges3)
+        {
+            var pa = IsoProject(a);
+            var pb = IsoProject(b);
+            string id = Escape(edgeId);
+            draw($"<line data-id='{id}' x1='{X(pa):F2}' y1='{Y(pa):F2}' x2='{X(pb):F2}' y2='{Y(pb):F2}' stroke='{color}' stroke-width='1.8'><title>{id}</title></line>");
         }
         var markers = vertices.Distinct().Take(41).ToArray();
         if (markers.Length <= 40)

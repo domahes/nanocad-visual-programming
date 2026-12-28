@@ -40,6 +40,7 @@ public static class CadBridgeErrorCodes
     public const string PendingRequestExists = "pending_request_exists";
     public const string NoPendingRequest = "no_pending_request";
     public const string TransactionFailed = "transaction_failed";
+    public const string CapabilityUnavailable = "capability_unavailable";
     public const string InternalError = "internal_error";
 }
 
@@ -70,6 +71,8 @@ public sealed record CadBridgeResponse(
     CadBridgeError? Error = null);
 
 public sealed record CadPoint2(double X, double Y);
+public sealed record CadPoint3(double X, double Y, double Z);
+public sealed record CadBimMetadata(string Category, string Mark, string Material, string Level);
 
 public sealed record CadDocumentInfo(
     string DocumentId,
@@ -102,7 +105,14 @@ public sealed record CadEntitySnapshot(
     double? Radius = null,
     double? StartAngleDeg = null,
     double? EndAngleDeg = null,
-    IReadOnlyList<CadPoint2>? Points = null);
+    IReadOnlyList<CadPoint2>? Points = null,
+    CadPoint3? Start3 = null,
+    CadPoint3? End3 = null,
+    IReadOnlyList<CadPoint3>? Points3 = null,
+    CadPoint3? BoundsMin = null,
+    CadPoint3? BoundsMax = null,
+    double? Volume = null,
+    CadBimMetadata? Bim = null);
 
 public sealed record CadLayerSummary(
     string Layer,
@@ -141,7 +151,15 @@ public sealed record CadPreviewEntity(
     double? StartAngleDeg = null,
     double? EndAngleDeg = null,
     IReadOnlyList<CadPoint2>? Points = null,
-    bool Closed = false);
+    bool Closed = false,
+    CadPoint3? Start3 = null,
+    CadPoint3? End3 = null,
+    IReadOnlyList<CadPoint3>? Points3 = null,
+    CadPoint3? Origin3 = null,
+    double? Width = null,
+    double? Depth = null,
+    double? Height = null,
+    double? Elevation = null);
 
 public sealed record CadPreviewShowParams(
     string? ExpectedDocumentId,

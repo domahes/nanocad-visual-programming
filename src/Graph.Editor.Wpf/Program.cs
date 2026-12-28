@@ -9,6 +9,7 @@ using Graph.Editing;
 [assembly: InternalsVisibleTo("Graph.Editor.Wpf.Tests")]
 [assembly: InternalsVisibleTo("Graph.Session.Tests")]
 [assembly: InternalsVisibleTo("Graph.Extensions.Tests")]
+[assembly: InternalsVisibleTo("Graph.3dBim.Tests")]
 
 namespace Graph.Editor.Wpf;
 
@@ -71,7 +72,7 @@ internal static class Program
         var editor = new EditorView(workspace);
         var window = new Window
         {
-            Title = "Graph Editor  ·  0.7", Content = editor, Background = Ui.Panel,
+            Title = "Graph Editor  ·  0.8", Content = editor, Background = Ui.Panel,
             Width = Math.Min(1480, SystemParameters.WorkArea.Width * .94),
             Height = Math.Min(910, SystemParameters.WorkArea.Height * .92),
             MinWidth = 920, MinHeight = 580, WindowStartupLocation = WindowStartupLocation.CenterScreen

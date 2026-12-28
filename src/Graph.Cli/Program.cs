@@ -90,6 +90,11 @@ internal static class Program
             if (graph.Circles.Count > 0) Console.WriteLine($"Окружностей {graph.Circles.Count}");
             if (graph.Arcs.Count > 0) Console.WriteLine($"Дуг {graph.Arcs.Count}");
             if (graph.Polylines.Count > 0) Console.WriteLine($"Полилиний {graph.Polylines.Count}");
+            if (graph.Lines3D.Count > 0) Console.WriteLine($"Отрезков 3D {graph.Lines3D.Count}");
+            if (graph.Polylines3D.Count > 0) Console.WriteLine($"Полилиний 3D {graph.Polylines3D.Count}");
+            if (graph.Boxes3D.Count > 0) Console.WriteLine($"Box3D {graph.Boxes3D.Count}");
+            if (graph.Extrusions3D.Count > 0) Console.WriteLine($"Extrusion3D {graph.Extrusions3D.Count}");
+            if (graph.TotalVolume > 0) Console.WriteLine($"Суммарный объём {graph.TotalVolume:0.####}");
             foreach (var line in graph.Lines)
                 Console.WriteLine($"{line.Id}  {line}");
             foreach (var circle in graph.Circles)
@@ -98,6 +103,14 @@ internal static class Program
                 Console.WriteLine($"{arc.Id}  {arc}");
             foreach (var polyline in graph.Polylines)
                 Console.WriteLine($"{polyline.Id}  {polyline}  {string.Join(" → ", polyline.Points)}");
+            foreach (var line3 in graph.Lines3D)
+                Console.WriteLine($"{line3.Id}  {line3}{(line3.Bim != null ? "  [" + line3.Bim + "]" : "")}");
+            foreach (var poly3 in graph.Polylines3D)
+                Console.WriteLine($"{poly3.Id}  {poly3}{(poly3.Bim != null ? "  [" + poly3.Bim + "]" : "")}");
+            foreach (var box in graph.Boxes3D)
+                Console.WriteLine($"{box.Id}  {box}{(box.Bim != null ? "  [" + box.Bim + "]" : "")}");
+            foreach (var ext in graph.Extrusions3D)
+                Console.WriteLine($"{ext.Id}  {ext}{(ext.Bim != null ? "  [" + ext.Bim + "]" : "")}");
 
             if (args.Length == 3)
             {
@@ -272,6 +285,27 @@ internal static class Program
                     foreach (var pt in p.Points) pts.Add(new CadPoint2(pt.X, pt.Y));
                     entities.Add(new CadPreviewEntity("Polyline", Points: pts, Closed: p.Closed));
                 }
+                foreach (var l3 in graph.Lines3D)
+                    entities.Add(new CadPreviewEntity("Line3D",
+                        Start3: new CadPoint3(l3.Start.X, l3.Start.Y, l3.Start.Z),
+                        End3: new CadPoint3(l3.End.X, l3.End.Y, l3.End.Z)));
+                foreach (var p3 in graph.Polylines3D)
+                {
+                    var pts = new System.Collections.Generic.List<CadPoint3>(p3.Points.Count);
+                    foreach (var pt in p3.Points) pts.Add(new CadPoint3(pt.X, pt.Y, pt.Z));
+                    entities.Add(new CadPreviewEntity("Polyline3D", Points3: pts, Closed: p3.Closed));
+                }
+                foreach (var b in graph.Boxes3D)
+                    entities.Add(new CadPreviewEntity("Box3D",
+                        Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                        Width: b.Width, Depth: b.Depth, Height: b.Height));
+                foreach (var e in graph.Extrusions3D)
+                {
+                    var pts = new System.Collections.Generic.List<CadPoint2>(e.Profile.Count);
+                    foreach (var pt in e.Profile) pts.Add(new CadPoint2(pt.X, pt.Y));
+                    entities.Add(new CadPreviewEntity("Extrusion3D",
+                        Points: pts, Closed: true, Elevation: e.Elevation, Height: e.Height));
+                }
                 status = client.ShowPreviewAsync(entities, expectedDoc, color, leaseMs).GetAwaiter().GetResult();
             }
 
@@ -376,21 +410,45 @@ internal static class Program
             var graph = GraphEngine.Load(graphPath);
             string key = string.IsNullOrWhiteSpace(graphKey) ? Path.GetFileNameWithoutExtension(graphPath) : graphKey;
             var entities = new System.Collections.Generic.List<CadSyncEntity>();
+            static string LayerOf(BimMetadata? b) => b != null && !string.IsNullOrWhiteSpace(b.Layer) ? b.Layer : "0";
+            static CadBimMetadata? ToCadBim(BimMetadata? b) => b == null ? null : new CadBimMetadata(b.Category, b.Mark, b.Material, b.Level);
             foreach (var l in graph.Lines)
-                entities.Add(new CadSyncEntity(l.Id, "Line", "0",
-                    Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y)));
+                entities.Add(new CadSyncEntity(l.Id, "Line", LayerOf(l.Bim),
+                    Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y), Bim: ToCadBim(l.Bim)));
             foreach (var c in graph.Circles)
-                entities.Add(new CadSyncEntity(c.Id, "Circle", "0",
-                    Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius));
+                entities.Add(new CadSyncEntity(c.Id, "Circle", LayerOf(c.Bim),
+                    Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius, Bim: ToCadBim(c.Bim)));
             foreach (var a in graph.Arcs)
-                entities.Add(new CadSyncEntity(a.Id, "Arc", "0",
+                entities.Add(new CadSyncEntity(a.Id, "Arc", LayerOf(a.Bim),
                     Center: new CadPoint2(a.Center.X, a.Center.Y), Radius: a.Radius,
-                    StartAngleDeg: a.StartAngleDeg, EndAngleDeg: a.EndAngleDeg));
+                    StartAngleDeg: a.StartAngleDeg, EndAngleDeg: a.EndAngleDeg, Bim: ToCadBim(a.Bim)));
             foreach (var p in graph.Polylines)
             {
                 var pts = new System.Collections.Generic.List<CadPoint2>(p.Points.Count);
                 foreach (var pt in p.Points) pts.Add(new CadPoint2(pt.X, pt.Y));
-                entities.Add(new CadSyncEntity(p.Id, "Polyline", "0", Points: pts, Closed: p.Closed));
+                entities.Add(new CadSyncEntity(p.Id, "Polyline", LayerOf(p.Bim), Points: pts, Closed: p.Closed, Bim: ToCadBim(p.Bim)));
+            }
+            foreach (var l3 in graph.Lines3D)
+                entities.Add(new CadSyncEntity(l3.Id, "Line3D", LayerOf(l3.Bim),
+                    Start3: new CadPoint3(l3.Start.X, l3.Start.Y, l3.Start.Z),
+                    End3: new CadPoint3(l3.End.X, l3.End.Y, l3.End.Z),
+                    Bim: ToCadBim(l3.Bim)));
+            foreach (var p3 in graph.Polylines3D)
+            {
+                var pts = new System.Collections.Generic.List<CadPoint3>(p3.Points.Count);
+                foreach (var pt in p3.Points) pts.Add(new CadPoint3(pt.X, pt.Y, pt.Z));
+                entities.Add(new CadSyncEntity(p3.Id, "Polyline3D", LayerOf(p3.Bim), Points3: pts, Closed: p3.Closed, Bim: ToCadBim(p3.Bim)));
+            }
+            foreach (var b in graph.Boxes3D)
+                entities.Add(new CadSyncEntity(b.Id, "Box3D", LayerOf(b.Bim),
+                    Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                    Width: b.Width, Depth: b.Depth, Height: b.Height, Bim: ToCadBim(b.Bim)));
+            foreach (var e in graph.Extrusions3D)
+            {
+                var pts = new System.Collections.Generic.List<CadPoint2>(e.Profile.Count);
+                foreach (var pt in e.Profile) pts.Add(new CadPoint2(pt.X, pt.Y));
+                entities.Add(new CadSyncEntity(e.Id, "Extrusion3D", LayerOf(e.Bim),
+                    Points: pts, Closed: true, Elevation: e.Elevation, Height: e.Height, Bim: ToCadBim(e.Bim)));
             }
 
             var client = new CadBridgeClient(pipeName);

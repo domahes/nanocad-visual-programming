@@ -20,7 +20,16 @@ public sealed record CadSyncEntity(
     double? StartAngleDeg = null,
     double? EndAngleDeg = null,
     IReadOnlyList<CadPoint2>? Points = null,
-    bool Closed = false);
+    bool Closed = false,
+    CadPoint3? Start3 = null,
+    CadPoint3? End3 = null,
+    IReadOnlyList<CadPoint3>? Points3 = null,
+    CadPoint3? Origin3 = null,
+    double? Width = null,
+    double? Depth = null,
+    double? Height = null,
+    double? Elevation = null,
+    CadBimMetadata? Bim = null);
 
 public sealed record CadObjectBinding(
     string GraphKey,
@@ -143,17 +152,37 @@ public sealed record CadRequestApplyParams(
 
 public static class CadGeometryFingerprint
 {
-    public static string Compute(CadSyncEntity e) => HashCanonical(
-        e.Type,
-        e.Layer,
-        e.Start,
-        e.End,
-        e.Center,
-        e.Radius,
-        e.StartAngleDeg,
-        e.EndAngleDeg,
-        e.Points,
-        e.Closed);
+    public static string Compute(CadSyncEntity e)
+    {
+        CadPoint3? min3 = null, max3 = null;
+        if (e.Type == "Box3D" && e.Origin3 != null && e.Width.HasValue && e.Depth.HasValue && e.Height.HasValue)
+        {
+            min3 = e.Origin3;
+            max3 = new CadPoint3(e.Origin3.X + e.Width.Value, e.Origin3.Y + e.Depth.Value, e.Origin3.Z + e.Height.Value);
+        }
+        else if (e.Type == "Extrusion3D" && e.Points is { Count: > 0 } && e.Elevation.HasValue && e.Height.HasValue)
+        {
+            min3 = new CadPoint3(e.Points.Min(p => p.X), e.Points.Min(p => p.Y), e.Elevation.Value);
+            max3 = new CadPoint3(e.Points.Max(p => p.X), e.Points.Max(p => p.Y), e.Elevation.Value + e.Height.Value);
+        }
+        return HashCanonical(
+            e.Type,
+            e.Layer,
+            e.Start,
+            e.End,
+            e.Center,
+            e.Radius,
+            e.StartAngleDeg,
+            e.EndAngleDeg,
+            e.Points,
+            e.Closed,
+            e.Start3,
+            e.End3,
+            e.Points3,
+            min3,
+            max3,
+            e.Bim);
+    }
 
     public static string Compute(CadEntitySnapshot s) => HashCanonical(
         s.Type,
@@ -165,7 +194,13 @@ public static class CadGeometryFingerprint
         s.StartAngleDeg,
         s.EndAngleDeg,
         s.Points,
-        s.Closed ?? false);
+        s.Closed ?? false,
+        s.Start3,
+        s.End3,
+        s.Points3,
+        s.BoundsMin,
+        s.BoundsMax,
+        s.Bim);
 
     private static string HashCanonical(
         string type,
@@ -177,9 +212,15 @@ public static class CadGeometryFingerprint
         double? startAngleDeg,
         double? endAngleDeg,
         IReadOnlyList<CadPoint2>? points,
-        bool closed)
+        bool closed,
+        CadPoint3? start3,
+        CadPoint3? end3,
+        IReadOnlyList<CadPoint3>? points3,
+        CadPoint3? boundsMin,
+        CadPoint3? boundsMax,
+        CadBimMetadata? bim)
     {
-        var sb = new StringBuilder(160);
+        var sb = new StringBuilder(220);
         sb.Append(type).Append('|').Append(layer ?? "0");
         switch (type)
         {
@@ -205,6 +246,32 @@ public static class CadGeometryFingerprint
                     foreach (var p in points) AppendPt(sb, p);
                 }
                 break;
+            case "Line3D":
+                AppendPt3(sb, start3);
+                AppendPt3(sb, end3);
+                break;
+            case "Polyline3D":
+                sb.Append('|').Append(closed ? '1' : '0');
+                if (points3 != null)
+                {
+                    sb.Append('|').Append(points3.Count);
+                    foreach (var p in points3) AppendPt3(sb, p);
+                }
+                break;
+            case "Box3D":
+            case "Extrusion3D":
+            case "Solid3d":
+                AppendPt3(sb, boundsMin);
+                AppendPt3(sb, boundsMax);
+                break;
+        }
+        if (bim != null)
+        {
+            sb.Append("|BIM:")
+              .Append(bim.Category ?? "").Append('|')
+              .Append(bim.Mark ?? "").Append('|')
+              .Append(bim.Material ?? "").Append('|')
+              .Append(bim.Level ?? "");
         }
         using var sha = SHA256.Create();
         byte[] digest = sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()));
@@ -216,6 +283,13 @@ public static class CadGeometryFingerprint
         sb.Append('|');
         if (p == null) { sb.Append('-'); return; }
         sb.Append(Fmt(p.X)).Append(',').Append(Fmt(p.Y));
+    }
+
+    private static void AppendPt3(StringBuilder sb, CadPoint3? p)
+    {
+        sb.Append('|');
+        if (p == null) { sb.Append('-'); return; }
+        sb.Append(Fmt(p.X)).Append(',').Append(Fmt(p.Y)).Append(',').Append(Fmt(p.Z));
     }
 
     private static void AppendNum(StringBuilder sb, double? v)

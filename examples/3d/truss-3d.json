@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "zero", "type": "Number", "value": 0 },
+    { "id": "step", "type": "Number", "value": 30 },
+    { "id": "span", "type": "Number", "value": 60 },
+    { "id": "midX", "type": "Number", "value": 30 },
+    { "id": "topZ", "type": "Number", "value": 25 },
+    { "id": "sideY", "type": "Number", "value": 20 },
+    { "id": "xs", "type": "Range", "inputs": { "start": "zero", "step": "step", "count": "cnt3" } },
+    { "id": "cnt3", "type": "Number", "value": 3 },
+    { "id": "ys", "type": "LinSpace", "inputs": { "start": "zero", "end": "sideY", "count": "cnt3" } },
+    { "id": "zs", "type": "LinSpace", "inputs": { "start": "zero", "end": "topZ", "count": "cnt3" } },
+    { "id": "pts3", "type": "Points3DZip", "inputs": { "xs": "xs", "ys": "ys", "zs": "zs" } },
+    { "id": "ridge", "type": "Polyline3D", "inputs": { "points": "pts3" } },
+    { "id": "p0", "type": "Point3D", "inputs": { "x": "zero", "y": "zero", "z": "zero" } },
+    { "id": "p1", "type": "Point3D", "inputs": { "x": "midX", "y": "zero", "z": "topZ" } },
+    { "id": "p2", "type": "Point3D", "inputs": { "x": "span", "y": "zero", "z": "zero" } },
+    { "id": "left", "type": "Line3D", "inputs": { "start": "p0", "end": "p1" } },
+    { "id": "right", "type": "Line3D", "inputs": { "start": "p1", "end": "p2" } },
+    { "id": "chord", "type": "Line3D", "inputs": { "start": "p0", "end": "p2" } },
+    { "id": "catTruss", "type": "String", "value": "Truss" },
+    { "id": "markT", "type": "String", "value": "F1" },
+    { "id": "matSteel", "type": "String", "value": "Steel S245" },
+    { "id": "lvlRoof", "type": "String", "value": "Roof" },
+    { "id": "layTruss", "type": "String", "value": "BIM_Truss" },
+    { "id": "g0", "type": "ListJoin", "inputs": { "a": "left", "b": "right" } },
+    { "id": "g1", "type": "ListJoin", "inputs": { "a": "g0", "b": "chord" } },
+    { "id": "g2", "type": "ListJoin", "inputs": { "a": "g1", "b": "ridge" } },
+    { "id": "trussBim", "type": "BimElement", "inputs": { "geometry": "g2", "category": "catTruss", "mark": "markT", "material": "matSteel", "level": "lvlRoof", "layer": "layTruss" } }
+  ],
+  "outputs": ["trussBim"]
+}

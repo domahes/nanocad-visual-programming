@@ -65,7 +65,7 @@ function Build-GraphAssembly(
         [IO.File]::WriteAllBytes("$output/$name.dll", $buffer.ToArray())
     } finally { $buffer.Dispose() }
     if ($kind -ne 'DynamicallyLinkedLibrary') {
-        $framework = if ($name -like 'Graph.Editor.Wpf*' -or $name -in 'Graph.Session.Tests', 'Graph.Extensions.Tests') { 'Microsoft.WindowsDesktop.App' } else { 'Microsoft.NETCore.App' }
+        $framework = if ($name -like 'Graph.Editor.Wpf*' -or $name -in 'Graph.Session.Tests', 'Graph.Extensions.Tests', 'Graph.3dBim.Tests') { 'Microsoft.WindowsDesktop.App' } else { 'Microsoft.NETCore.App' }
         @{runtimeOptions = @{tfm = 'net6.0'; framework = @{name = $framework; version = '6.0.0'}}} |
             ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$output/$name.runtimeconfig.json" -Encoding utf8
     }
@@ -122,6 +122,7 @@ if ($Editor) {
     if ($Mcp) {
         Build-GraphAssembly 'tests/Graph.Session.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf')
         Build-GraphAssembly 'tests/Graph.Extensions.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge')
+        Build-GraphAssembly 'tests/Graph.3dBim.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge')
     }
     $launcher = Join-Path $PSScriptRoot 'Start-Editor.cmd'
     $destination = Join-Path $output 'Start-Editor.cmd'

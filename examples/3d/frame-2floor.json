@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "zero", "type": "Number", "value": 0 },
+    { "id": "colW", "type": "Number", "value": 4 },
+    { "id": "colH", "type": "Number", "value": 60 },
+    { "id": "spanX", "type": "Number", "value": 60 },
+    { "id": "depthY", "type": "Number", "value": 40 },
+    { "id": "colCnt", "type": "Number", "value": 2 },
+    { "id": "slabElev", "type": "Number", "value": 30 },
+    { "id": "slabH", "type": "Number", "value": 3 },
+    { "id": "slabW", "type": "Number", "value": 64 },
+    { "id": "slabD", "type": "Number", "value": 44 },
+    { "id": "slabR", "type": "Number", "value": 12 },
+    { "id": "slabCx", "type": "Number", "value": 32 },
+    { "id": "slabCy", "type": "Number", "value": 22 },
+
+    { "id": "catCol", "type": "String", "value": "Column" },
+    { "id": "markCol", "type": "String", "value": "K1" },
+    { "id": "matConc", "type": "String", "value": "Concrete B25" },
+    { "id": "lvlAll", "type": "String", "value": "L1-L2" },
+    { "id": "layCol", "type": "String", "value": "BIM_Columns" },
+
+    { "id": "catSlab", "type": "String", "value": "Slab" },
+    { "id": "markSlab", "type": "String", "value": "P1" },
+    { "id": "lvlSlab", "type": "String", "value": "L2" },
+    { "id": "laySlab", "type": "String", "value": "BIM_Slabs" },
+
+    { "id": "catBrace", "type": "String", "value": "Brace" },
+    { "id": "markBrace", "type": "String", "value": "SV1" },
+    { "id": "matSteel", "type": "String", "value": "Steel S245" },
+    { "id": "layBrace", "type": "String", "value": "BIM_Braces" },
+
+    { "id": "orig", "type": "Point3D", "inputs": { "x": "zero", "y": "zero", "z": "zero" } },
+    { "id": "col0", "type": "Box3D", "inputs": { "origin": "orig", "width": "colW", "depth": "colW", "height": "colH" } },
+    { "id": "colRow", "type": "ArrayLinear3D", "inputs": { "geometry": "col0", "dx": "spanX", "dy": "zero", "dz": "zero", "count": "colCnt" } },
+    { "id": "cols", "type": "BimElement", "inputs": { "geometry": "colRow", "category": "catCol", "mark": "markCol", "material": "matConc", "level": "lvlAll", "layer": "layCol" } },
+
+    { "id": "slabPt", "type": "Point", "inputs": { "x": "slabCx", "y": "slabCy" } },
+    { "id": "slabProf", "type": "Circle", "inputs": { "center": "slabPt", "radius": "slabR" } },
+    { "id": "slabExt", "type": "Extrude", "inputs": { "profile": "slabProf", "height": "slabH", "elevation": "slabElev" } },
+    { "id": "slab", "type": "BimElement", "inputs": { "geometry": "slabExt", "category": "catSlab", "mark": "markSlab", "material": "matConc", "level": "lvlSlab", "layer": "laySlab" } },
+
+    { "id": "brStart", "type": "Point3D", "inputs": { "x": "zero", "y": "zero", "z": "zero" } },
+    { "id": "brEnd", "type": "Point3D", "inputs": { "x": "spanX", "y": "zero", "z": "colH" } },
+    { "id": "brLine", "type": "Line3D", "inputs": { "start": "brStart", "end": "brEnd" } },
+    { "id": "brace", "type": "BimElement", "inputs": { "geometry": "brLine", "category": "catBrace", "mark": "markBrace", "material": "matSteel", "level": "lvlAll", "layer": "layBrace" } },
+
+    { "id": "join1", "type": "ListJoin", "inputs": { "a": "cols", "b": "slab" } },
+    { "id": "all", "type": "ListJoin", "inputs": { "a": "join1", "b": "brace" } },
+    { "id": "totalVol", "type": "TotalVolume", "inputs": { "geometry": "all" } },
+    { "id": "takeoff", "type": "BimTakeoff", "inputs": { "geometry": "all" } }
+  ],
+  "outputs": ["cols", "slab", "brace"]
+}

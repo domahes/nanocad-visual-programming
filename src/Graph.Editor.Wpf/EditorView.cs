@@ -325,7 +325,16 @@ internal sealed partial class EditorView : DockPanel
     {
         var panel = new DockPanel { Width = 260 };
         var view = new StackPanel { Margin = new Thickness(14, 18, 14, 16) };
-        view.Children.Add(Heading("Проекция XY"));
+        var projHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var modeSwitch = Row(
+            Action(Label("XY", 11, Muted, true), "Проекция XY", () => projection.Mode = ProjectionMode.XY),
+            Action(Label("XZ", 11, Muted, true), "Проекция XZ", () => projection.Mode = ProjectionMode.XZ),
+            Action(Label("Изо", 11, Muted, true), "Изометрическая проекция", () => projection.Mode = ProjectionMode.Iso));
+        DockItem(projHeader, modeSwitch, Dock.Right);
+        var projTitle = Label("Проекция", 16, Text, true);
+        projTitle.Margin = new Thickness(3, 0, 0, 0);
+        projHeader.Children.Add(projTitle);
+        view.Children.Add(projHeader);
         SizeChanged += (_, _) => projection.Height = Math.Clamp(ActualHeight - 484, 112, 186);
         projection.Height = 186;
         view.Children.Add(new Border { Child = projection, BorderBrush = Line, BorderThickness = new Thickness(1) });

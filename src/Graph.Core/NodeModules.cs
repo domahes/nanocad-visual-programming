@@ -28,10 +28,13 @@ public sealed record NodeExecutionContext(
 internal static class NodeContract
 {
     private static bool IsGeometry(string type) =>
-        type is "Line" or "Circle" or "Arc" or "Polyline" or "GeometryList" or "Geometry";
+        type is "Line" or "Circle" or "Arc" or "Polyline"
+            or "Line3D" or "Polyline3D" or "Solid3D" or "BimElement"
+            or "GeometryList" or "Geometry";
 
     private static bool Known(string type) => IsGeometry(type) ||
-        type is "Number" or "Boolean" or "String" or "Point" or "NumberList" or "PointList" or "Any" or "List";
+        type is "Number" or "Boolean" or "String" or "Point" or "Point3"
+            or "NumberList" or "PointList" or "Point3List" or "Any" or "List";
 
     private static bool Identifier(string? text) => !string.IsNullOrWhiteSpace(text) &&
         text.All(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.');
@@ -86,8 +89,11 @@ internal static class NodeContract
     }
 
     private static bool Finite(Point2 p) => double.IsFinite(p.X) && double.IsFinite(p.Y);
+    private static bool Finite3(Point3 p) => double.IsFinite(p.X) && double.IsFinite(p.Y) && double.IsFinite(p.Z);
     private static bool ValidPoints(IReadOnlyList<Point2> points) =>
         points.Count <= GraphEngine.MaxCollectionItems && points.All(Finite);
+    private static bool ValidPoints3(IReadOnlyList<Point3> points) =>
+        points.Count <= GraphEngine.MaxCollectionItems && points.All(Finite3);
 
     private static string? Shape(object item) => item switch
     {
@@ -96,6 +102,12 @@ internal static class NodeContract
         Arc2 a when Identifier(a.Id) && Finite(a.Center) && double.IsFinite(a.Radius) && a.Radius > 0 &&
             double.IsFinite(a.EndAngleDeg - a.StartAngleDeg) && a.StartAngleDeg != a.EndAngleDeg => "Arc",
         Polyline2 p when Identifier(p.Id) && p.Points is { Count: >= 2 } && ValidPoints(p.Points) => "Polyline",
+        Segment3 s3 when Identifier(s3.Id) && Finite3(s3.Start) && Finite3(s3.End) && s3.Start != s3.End => "Line3D",
+        Polyline3 p3 when Identifier(p3.Id) && p3.Points is { Count: >= 2 } && ValidPoints3(p3.Points) => "Polyline3D",
+        Box3 b when Identifier(b.Id) && Finite3(b.Origin) && double.IsFinite(b.Width) && b.Width > 0 &&
+            double.IsFinite(b.Depth) && b.Depth > 0 && double.IsFinite(b.Height) && b.Height > 0 => "Solid3D",
+        Extrusion3 e when Identifier(e.Id) && e.Profile is { Count: >= 3 } && ValidPoints(e.Profile) &&
+            double.IsFinite(e.Elevation) && double.IsFinite(e.Height) && e.Height > 0 => "Solid3D",
         _ => null
     };
 
@@ -107,14 +119,16 @@ internal static class NodeContract
             bool => "Boolean",
             string => "String",
             Point2 p when Finite(p) => "Point",
+            Point3 p3 when Finite3(p3) => "Point3",
             IReadOnlyList<double> n when n.Count <= GraphEngine.MaxCollectionItems && n.All(double.IsFinite) => "NumberList",
             IReadOnlyList<Point2> p when ValidPoints(p) => "PointList",
+            IReadOnlyList<Point3> p3 when ValidPoints3(p3) => "Point3List",
             IReadOnlyList<object> g when g.Count <= GraphEngine.MaxCollectionItems && g.All(x => Shape(x) != null) => "GeometryList",
             _ => Shape(value)
         };
         if (actual != null && (actual == expected || expected == "Any" ||
             (expected == "Geometry" && IsGeometry(actual)) ||
-            (expected == "List" && actual is "NumberList" or "PointList" or "GeometryList"))) return;
+            (expected == "List" && actual is "NumberList" or "PointList" or "Point3List" or "GeometryList"))) return;
         string label = port == null ? $"Результат узла «{nodeId}»" : $"Вход «{nodeId}.{port}»";
         throw new GraphException($"{label} должен иметь тип {expected} и допустимые значения.", "type_mismatch", nodeId, port);
     }
@@ -123,8 +137,11 @@ internal static class NodeContract
     private static object Snapshot(object value) => value switch
     {
         Polyline2 p => p with { Points = Array.AsReadOnly(p.Points.ToArray()) },
+        Polyline3 p3 => p3 with { Points = Array.AsReadOnly(p3.Points.ToArray()) },
+        Extrusion3 e => e with { Profile = Array.AsReadOnly(e.Profile.ToArray()) },
         IReadOnlyList<double> n => Array.AsReadOnly(n.ToArray()),
         IReadOnlyList<Point2> p => Array.AsReadOnly(p.ToArray()),
+        IReadOnlyList<Point3> p3 => Array.AsReadOnly(p3.ToArray()),
         IReadOnlyList<object> g => Array.AsReadOnly(g.Select(Snapshot).ToArray()),
         _ => value
     };

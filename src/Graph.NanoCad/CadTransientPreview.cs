@@ -55,6 +55,27 @@ internal static class CadTransientPreview
             foreach (var pt in p.Points) pts.Add(new CadPoint2(pt.X, pt.Y));
             items.Add(new CadPreviewEntity("Polyline", Points: pts, Closed: p.Closed));
         }
+        foreach (var l3 in plan.Lines3D)
+            items.Add(new CadPreviewEntity("Line3D",
+                Start3: new CadPoint3(l3.Start.X, l3.Start.Y, l3.Start.Z),
+                End3: new CadPoint3(l3.End.X, l3.End.Y, l3.End.Z)));
+        foreach (var p3 in plan.Polylines3D)
+        {
+            var pts = new List<CadPoint3>(p3.Points.Count);
+            foreach (var pt in p3.Points) pts.Add(new CadPoint3(pt.X, pt.Y, pt.Z));
+            items.Add(new CadPreviewEntity("Polyline3D", Points3: pts, Closed: p3.Closed));
+        }
+        foreach (var b in plan.Boxes3D)
+            items.Add(new CadPreviewEntity("Box3D",
+                Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                Width: b.Width, Depth: b.Depth, Height: b.Height));
+        foreach (var e in plan.Extrusions3D)
+        {
+            var pts = new List<CadPoint2>(e.Profile.Count);
+            foreach (var pt in e.Profile) pts.Add(new CadPoint2(pt.X, pt.Y));
+            items.Add(new CadPreviewEntity("Extrusion3D",
+                Points: pts, Closed: true, Elevation: e.Elevation, Height: e.Height));
+        }
         return Show(doc, docId, items, colorIndex, leaseMs: 0);
     }
 
@@ -215,6 +236,24 @@ internal static class CadTransientPreview
                     pl.AddVertexAt(i, new Point2d(item.Points[i].X, item.Points[i].Y), 0, 0, 0);
                 pl.Closed = item.Closed;
                 entity = pl;
+                break;
+            case "Line3D" when item.Start3 != null && item.End3 != null:
+                entity = new Line(
+                    new Point3d(item.Start3.X, item.Start3.Y, item.Start3.Z),
+                    new Point3d(item.End3.X, item.End3.Y, item.End3.Z));
+                break;
+            case "Polyline3D" when item.Points3 is { Count: >= 2 }:
+                var pts3 = new Point3dCollection();
+                foreach (var p in item.Points3) pts3.Add(new Point3d(p.X, p.Y, p.Z));
+                entity = new Polyline3d(Poly3dType.SimplePoly, pts3, item.Closed);
+                break;
+            case "Box3D" when item.Origin3 != null && item.Width is > 0 && item.Depth is > 0 && item.Height is > 0:
+                entity = CadSyncEngine.CreateBoxSolid(null, new CadSyncEntity("", "Box3D", "0",
+                    Origin3: item.Origin3, Width: item.Width, Depth: item.Depth, Height: item.Height));
+                break;
+            case "Extrusion3D" when item.Points is { Count: >= 3 } && item.Elevation.HasValue && item.Height is > 0:
+                entity = CadSyncEngine.CreateExtrusionSolid(null, new CadSyncEntity("", "Extrusion3D", "0",
+                    Points: item.Points, Closed: true, Elevation: item.Elevation, Height: item.Height));
                 break;
         }
         if (entity != null) entity.ColorIndex = aci;

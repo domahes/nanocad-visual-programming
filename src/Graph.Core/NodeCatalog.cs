@@ -214,7 +214,77 @@ public static class NodeCatalog
                 P("count", "Number", "Количество копий"),
                 P("totalAngleDeg", "Number", "Полный угол, град")),
             IsOutputCandidate: true,
-            Constraints: Rules("count — целое число от 1 до 4096"))
+            Constraints: Rules("count — целое число от 1 до 4096")),
+
+        // 3D-геометрия (8)
+        new("Point3D", "Точка 3D", "3D-геометрия", "Точка в пространстве XYZ.", "Point3",
+            PortsOf(
+                P("x", "Number", "Координата X"),
+                P("y", "Number", "Координата Y"),
+                P("z", "Number", "Координата Z"))),
+        new("Points3DZip", "Точки 3D из списков", "3D-геометрия", "Собирает список 3D-точек из списков X, Y и Z.", "Point3List",
+            PortsOf(
+                P("xs", "NumberList", "Координаты X"),
+                P("ys", "NumberList", "Координаты Y"),
+                P("zs", "NumberList", "Координаты Z")),
+            Constraints: Rules("Списки xs, ys и zs должны быть одной длины")),
+        new("Line3D", "Отрезок 3D", "3D-геометрия", "Пространственный отрезок между двумя различными 3D-точками.", "Line3D",
+            PortsOf(
+                P("start", "Point3", "Начальная точка 3D"),
+                P("end", "Point3", "Конечная точка 3D")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Точки start и end не должны совпадать")),
+        new("Polyline3D", "Полилиния 3D", "3D-геометрия", "Незамкнутая пространственная полилиния по списку 3D-точек.", "Polyline3D",
+            PortsOf(P("points", "Point3List", "Список 3D-точек")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Минимум 2 точки")),
+        new("Box3D", "Параллелепипед 3D", "3D-геометрия", "Твердотельный параллелепипед (Solid3d) по точке угла и размерам.", "Solid3D",
+            PortsOf(
+                P("origin", "Point3", "Минимальный угол XYZ"),
+                P("width", "Number", "Ширина по X (> 0)"),
+                P("depth", "Number", "Глубина по Y (> 0)"),
+                P("height", "Number", "Высота по Z (> 0)")),
+            IsOutputCandidate: true,
+            Constraints: Rules("width, depth и height должны быть больше 0")),
+        new("Extrude", "Выдавливание 3D", "3D-геометрия", "Выдавливает замкнутую полилинию или окружность вдоль оси +Z в Solid3d.", "Solid3D",
+            PortsOf(
+                P("profile", "Geometry", "Замкнутый 2D-контур (Polyline или Circle)"),
+                P("height", "Number", "Высота выдавливания (> 0)"),
+                P("elevation", "Number", "Отметка основания Z")),
+            IsOutputCandidate: true,
+            Constraints: Rules("height > 0, замкнутый контур ненулевой площади")),
+        new("Move3D", "Перенос 3D", "3D-геометрия", "Сдвигает 2D/3D-геометрию на вектор (dx, dy, dz).", "GeometryList",
+            PortsOf(
+                P("geometry", "Geometry", "Исходная геометрия"),
+                P("dx", "Number", "Сдвиг по X"),
+                P("dy", "Number", "Сдвиг по Y"),
+                P("dz", "Number", "Сдвиг по Z")),
+            IsOutputCandidate: true),
+        new("ArrayLinear3D", "Линейный массив 3D", "3D-геометрия", "Повторяет 2D/3D-геометрию count раз с шагом (dx, dy, dz).", "GeometryList",
+            PortsOf(
+                P("geometry", "Geometry", "Исходная геометрия"),
+                P("dx", "Number", "Шаг по X"),
+                P("dy", "Number", "Шаг по Y"),
+                P("dz", "Number", "Шаг по Z"),
+                P("count", "Number", "Количество копий")),
+            IsOutputCandidate: true,
+            Constraints: Rules("count — целое число от 1 до 4096")),
+
+        // BIM (3)
+        new("BimElement", "BIM-элемент", "BIM", "Назначает геометрии BIM-метаданные (категория, марка, материал, уровень, слой).", "BimElement",
+            PortsOf(
+                P("geometry", "Geometry", "Геометрия элемента"),
+                P("category", "String", "Категория (Column, Slab, Brace, …)"),
+                P("mark", "String", "Марка элемента"),
+                P("material", "String", "Материал"),
+                P("level", "String", "Уровень / отметка"),
+                P("layer", "String", "Слой DWG")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Поле category обязательно, секреты запрещены")),
+        new("TotalVolume", "Суммарный объём", "BIM", "Общий объём твёрдых 3D-тел (Box3D, Extrude).", "Number",
+            PortsOf(P("geometry", "Geometry", "Геометрия или список"))),
+        new("BimTakeoff", "Ведомость BIM", "BIM", "Формирует JSON-ведомость объёмов, длин и марок по категориям BIM.", "String",
+            PortsOf(P("geometry", "Geometry", "Геометрия или список")))
     };
 
     // Publish a complete batch at once. Existing readers can safely finish enumerating
@@ -303,9 +373,11 @@ public static class NodeCatalog
         if (string.Equals(sourceType, targetType, StringComparison.Ordinal)) return true;
         if (targetType == "Any" || sourceType == "Any") return true;
         if (targetType is "Geometry" or "GeometryList")
-            return sourceType is "Line" or "Circle" or "Arc" or "Polyline" or "Geometry" or "GeometryList";
+            return sourceType is "Line" or "Circle" or "Arc" or "Polyline"
+                or "Line3D" or "Polyline3D" or "Solid3D" or "BimElement"
+                or "Geometry" or "GeometryList";
         if (targetType == "List")
-            return sourceType is "NumberList" or "PointList" or "GeometryList" or "List";
+            return sourceType is "NumberList" or "PointList" or "Point3List" or "GeometryList" or "List";
         return false;
     }
 

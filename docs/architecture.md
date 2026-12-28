@@ -56,6 +56,28 @@
 3. **Управляемые AI/MCP-узлы ([ManualNode.cs](../src/Graph.Core/ManualNode.cs), [ManualNodeRunner.cs](../src/Graph.Editing/ManualNodeRunner.cs))** — `AiPromptNode` и `McpToolNode` допускают только ручной запуск (`ManualOnly = true`), ограниченный тайм-аутом и `CancellationToken`. `GraphEngine.Evaluate` видит исключительно зафиксированное поле `PinnedValue` и никогда не выполняет внешние вызовы; проверка секретов (`sensitive_data`) блокирует сохранение API-ключей и токенов в запросе, аргументах и ответе.
 4. **Инвариант чтения в nanoCAD ([CadReadBridge.cs](../src/Graph.NanoCad/CadReadBridge.cs))** — все read-only операции моста (`CaptureInteractiveSelection`, `GetLayers`, `GetSelection`, `BuildDocumentInfo`, `CadBindingStore.ReadReadOnly`, `CadSyncEngine.Plan`) используют `StartOpenCloseTransaction()` без `doc.LockDocument(Read)`, чтобы чтение не добавляло лишние записи в стек отмены и не меняло `DBMOD`.
 
+## 3D и BIM · v0.8
+
+### Матрица доступности API в nanoCAD `26.0.7714.4962` (`NVPDIAG3D`)
+
+| API / тип | Создание | Изменение по `Handle` | Чтение | Примечания |
+| --- | :---: | :---: | :---: | --- |
+| `Line` (3D Z) | OK | OK | OK | `StartPoint.Z` / `EndPoint.Z` |
+| `Polyline3d` | OK | OK | OK | Обновление вершин `PolylineVertex3d` |
+| `Solid3d` (`Box3D`) | OK | OK* | OK | *`CreateBox` накапливает `TransformBy`; исправлено выдавливанием прямоугольника на `Elevation = o.Z` |
+| `Solid3d` (`Extrude`) | OK | OK | OK | `Region.CreateFromCurves` → `solid.Extrude` |
+| `SubDMesh` | OK | OK | OK | Проверено `SetSubDMesh` + `GeometricExtents` |
+| `PolyFaceMesh` | OK | — | OK | Создание вершин и `FaceRecord` |
+| `BlockReference` + attr + `Xrecord` | OK | OK | OK | Требуется `db.Textstyle` и `Height` у `AttributeDefinition` |
+| `TransientManager` (3D) | OK | — | OK | `Line3D` и `Solid3d` без изменения `DBMOD` |
+| `mapimgd` (рефлексия) | preloaded | — | — | `Mc3dSolid`, `McPTColumn`, `McIfcEntity` найдены (`1.0.0.1`) |
+
+### Устройство 3D/BIM-слоя
+
+- **`Graph.Core`** ([GeometryTypes.cs](../src/Graph.Core/GeometryTypes.cs), [NodeCatalog.cs](../src/Graph.Core/NodeCatalog.cs), [GraphEngine.cs](../src/Graph.Core/GraphEngine.cs)) содержит чистые immutable-типы `Point3`, `BimMetadata`, `Segment3`, `Polyline3`, `Box3`, `Extrusion3` и 11 встроенных узлов категорий `3D-геометрия` и `BIM` (всего 56 встроенных типов). Поля `BimMetadata` проходят ту же проверку на секреты, что и `ManualNodeSettings`.
+- **`Graph.CadBridge` + `Graph.NanoCad`** хранят логический тип и BIM-атрибуты каждого объекта в `entity.ExtensionDictionary/NVP_BIM_V1` (`Xrecord`), автоматически создают недостающие слои в той же транзакции, вычисляют единый SHA-256 отпечаток для `CadSyncEntity` и `CadEntitySnapshot` (включая `BoundsMin`/`BoundsMax` и `Bim`), и поддерживают единый `1× Ctrl+Z` и `NVPTESTROLLBACK`.
+- **`Graph.Editing` / `Graph.Cli` / `Graph.Editor.Wpf`** добавляют изометрический вывод SVG, переключатель `XY | XZ | Изо` в WPF и специализированных агентов `Structural3dAgent` и `BimAuditorAgent` (см. [отчёт бенчмарка](v0.8-agents-report.md)).
+
 ## Следующий этап
 
-Этапы v0.4.3–v0.7 реализованы и проверены (включая чтение по Named Pipes, общую сессию WPF ↔ MCP, `TransientManager`, параметрическую связь с DWG и единую отмену `NVPSYNC → 1× Ctrl+Z`). Следующий этап — **v0.8 · 3D и BIM** согласно [дорожной карте](../ROADMAP.md).
+Этапы v0.4.3–v0.8 реализованы и проверены. Следующий этап — **v0.9 · Надёжность и удалённый доступ** согласно [дорожной карте](../ROADMAP.md).

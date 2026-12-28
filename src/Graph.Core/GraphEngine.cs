@@ -33,7 +33,13 @@ public sealed record GraphResult(
     public IReadOnlyList<Circle2> Circles { get; init; } = Circles ?? Array.Empty<Circle2>();
     public IReadOnlyList<Arc2> Arcs { get; init; } = Arcs ?? Array.Empty<Arc2>();
     public IReadOnlyList<Polyline2> Polylines { get; init; } = Polylines ?? Array.Empty<Polyline2>();
+    public IReadOnlyList<Segment3> Lines3D { get; init; } = Array.Empty<Segment3>();
+    public IReadOnlyList<Polyline3> Polylines3D { get; init; } = Array.Empty<Polyline3>();
+    public IReadOnlyList<Box3> Boxes3D { get; init; } = Array.Empty<Box3>();
+    public IReadOnlyList<Extrusion3> Extrusions3D { get; init; } = Array.Empty<Extrusion3>();
     public IReadOnlyList<string> Outputs { get; init; } = Array.Empty<string>();
+    public bool Has3D => Lines3D.Count > 0 || Polylines3D.Count > 0 || Boxes3D.Count > 0 || Extrusions3D.Count > 0;
+    public double TotalVolume => Boxes3D.Sum(b => b.Volume) + Extrusions3D.Sum(e => e.Volume);
 }
 
 /// <summary>Content-addressed cache for unchanged graph subtrees across evaluations.</summary>
@@ -95,6 +101,10 @@ public static class GraphEngine
         var circles = new List<Circle2>();
         var arcs = new List<Arc2>();
         var polylines = new List<Polyline2>();
+        var lines3 = new List<Segment3>();
+        var polylines3 = new List<Polyline3>();
+        var boxes3 = new List<Box3>();
+        var extrusions3 = new List<Extrusion3>();
 
         foreach (string outId in graph.Outputs)
         {
@@ -106,6 +116,10 @@ public static class GraphEngine
                     case Circle2 c: circles.Add(c); break;
                     case Arc2 a: arcs.Add(a); break;
                     case Polyline2 p: polylines.Add(p); break;
+                    case Segment3 s3: lines3.Add(s3); break;
+                    case Polyline3 p3: polylines3.Add(p3); break;
+                    case Box3 b: boxes3.Add(b); break;
+                    case Extrusion3 e: extrusions3.Add(e); break;
                 }
             }
         }
@@ -117,7 +131,14 @@ public static class GraphEngine
             totalSw.Elapsed.TotalMilliseconds,
             circles.AsReadOnly(),
             arcs.AsReadOnly(),
-            polylines.AsReadOnly()) { Outputs = graph.Outputs.AsReadOnly() };
+            polylines.AsReadOnly())
+        {
+            Lines3D = lines3.AsReadOnly(),
+            Polylines3D = polylines3.AsReadOnly(),
+            Boxes3D = boxes3.AsReadOnly(),
+            Extrusions3D = extrusions3.AsReadOnly(),
+            Outputs = graph.Outputs.AsReadOnly()
+        };
 
         void Visit(Node node)
         {
@@ -146,9 +167,12 @@ public static class GraphEngine
 
             double Num(string port) => Input<double>(port, "число");
             bool Bool(string port) => Input<bool>(port, "логическое значение");
+            string Str(string port) => Input<string>(port, "строку");
             Point2 Pt(string port) => Input<Point2>(port, "точку");
+            Point3 Pt3(string port) => Input<Point3>(port, "3D-точку");
             IReadOnlyList<double> NumList(string port) => Input<IReadOnlyList<double>>(port, "список чисел");
             IReadOnlyList<Point2> PtList(string port) => Input<IReadOnlyList<Point2>>(port, "список точек");
+            IReadOnlyList<Point3> Pt3List(string port) => Input<IReadOnlyList<Point3>>(port, "список 3D-точек");
             object Any(string port) => values[node.Inputs[port]];
 
             // Fixed-size parent keys prevent exponential growth on shared subgraphs.
@@ -184,7 +208,7 @@ public static class GraphEngine
             else
             {
                 var sw = Stopwatch.StartNew();
-                result = ComputeNode(node, values, cancellationToken, Num, Bool, Pt, NumList, PtList, Any);
+                result = ComputeNode(node, values, cancellationToken, Num, Bool, Str, Pt, Pt3, NumList, PtList, Pt3List, Any);
                 sw.Stop();
                 durationMs = sw.Elapsed.TotalMilliseconds;
 
@@ -192,6 +216,8 @@ public static class GraphEngine
                     throw new GraphException($"Переполнение в узле «{node.Id}».", "overflow", node.Id);
                 if (result is Segment line && line.Start == line.End)
                     throw new GraphException($"Отрезок «{node.Id}» имеет нулевую длину.", "zero_length", node.Id);
+                if (result is Segment3 line3 && line3.Start == line3.End)
+                    throw new GraphException($"3D-отрезок «{node.Id}» имеет нулевую длину.", "zero_length", node.Id);
 
                 cache?.Set(fingerprint, result);
             }
@@ -216,7 +242,9 @@ public static class GraphEngine
         "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" or "If" or
         "Range" or "LinSpace" or "ListCount" or "ListGet" or "ListJoin" or "GridPoints" or "PointsZip" or
         "Point" or "Line" or "Circle" or "Arc" or "Polyline" or "LineChain" or "LineZip" or "CircleAtPoints" or "TotalLength" or
-        "Move" or "Rotate" or "Scale" or "Mirror" or "ArrayLinear" or "ArrayRadial" => true,
+        "Move" or "Rotate" or "Scale" or "Mirror" or "ArrayLinear" or "ArrayRadial" or
+        "Point3D" or "Points3DZip" or "Line3D" or "Polyline3D" or "Box3D" or "Extrude" or "Move3D" or "ArrayLinear3D" or
+        "BimElement" or "TotalVolume" or "BimTakeoff" => true,
         _ => false
     };
 
@@ -234,9 +262,12 @@ public static class GraphEngine
         CancellationToken cancellationToken,
         Func<string, double> Num,
         Func<string, bool> Bool,
+        Func<string, string> Str,
         Func<string, Point2> Pt,
+        Func<string, Point3> Pt3,
         Func<string, IReadOnlyList<double>> NumList,
         Func<string, IReadOnlyList<Point2>> PtList,
+        Func<string, IReadOnlyList<Point3>> Pt3List,
         Func<string, object> Any)
     {
         return node.Type switch
@@ -297,6 +328,21 @@ public static class GraphEngine
             "Mirror" => MakeMirror(node.Id, Any("geometry"), Pt("p1"), Pt("p2")),
             "ArrayLinear" => MakeArrayLinear(node.Id, Any("geometry"), Num("dx"), Num("dy"), Num("count")),
             "ArrayRadial" => MakeArrayRadial(node.Id, Any("geometry"), Num("cx"), Num("cy"), Num("count"), Num("totalAngleDeg")),
+
+            // 3D-геометрия
+            "Point3D" => new Point3(Num("x"), Num("y"), Num("z")),
+            "Points3DZip" => ZipPoints3D(node.Id, NumList("xs"), NumList("ys"), NumList("zs")),
+            "Line3D" => new Segment3(node.Id, Pt3("start"), Pt3("end")),
+            "Polyline3D" => MakePolyline3D(node.Id, Pt3List("points")),
+            "Box3D" => MakeBox3D(node.Id, Pt3("origin"), Num("width"), Num("depth"), Num("height")),
+            "Extrude" => MakeExtrude(node.Id, Any("profile"), Num("height"), Num("elevation")),
+            "Move3D" => GeometryOps.TransformGeometry3D(Any("geometry"), node.Id, Num("dx"), Num("dy"), Num("dz")),
+            "ArrayLinear3D" => MakeArrayLinear3D(node.Id, Any("geometry"), Num("dx"), Num("dy"), Num("dz"), Num("count")),
+
+            // BIM
+            "BimElement" => MakeBimElement(node.Id, Any("geometry"), Str("category"), Str("mark"), Str("material"), Str("level"), Str("layer")),
+            "TotalVolume" => GeometryOps.Volume(Any("geometry")),
+            "BimTakeoff" => GeometryOps.BuildBimTakeoffJson(Any("geometry"), node.Id),
 
             _ => ExecuteDynamicNode(node, values, cancellationToken)
         };
@@ -530,18 +576,114 @@ public static class GraphEngine
         return all.AsReadOnly();
     }
 
+    private static IReadOnlyList<Point3> ZipPoints3D(string id, IReadOnlyList<double> xs, IReadOnlyList<double> ys, IReadOnlyList<double> zs)
+    {
+        if (xs.Count != ys.Count || xs.Count != zs.Count)
+            throw new GraphException($"Списки xs ({xs.Count}), ys ({ys.Count}) и zs ({zs.Count}) в узле «{id}» имеют разную длину.",
+                "length_mismatch", id);
+        var pts = new Point3[xs.Count];
+        for (int i = 0; i < xs.Count; i++)
+            pts[i] = new Point3(xs[i], ys[i], zs[i]);
+        return Array.AsReadOnly(pts);
+    }
+
+    private static Polyline3 MakePolyline3D(string id, IReadOnlyList<Point3> pts)
+    {
+        if (pts.Count < 2)
+            throw new GraphException($"3D-полилиния «{id}» требует минимум 2 точки.", "invalid_geometry", id, "points");
+        return new Polyline3(id, pts, Closed: false);
+    }
+
+    private static Box3 MakeBox3D(string id, Point3 origin, double w, double d, double h)
+    {
+        if (!double.IsFinite(w) || w <= 0)
+            throw new GraphException($"Ширина параллелепипеда «{id}» должна быть больше 0.", "invalid_dimension", id, "width");
+        if (!double.IsFinite(d) || d <= 0)
+            throw new GraphException($"Глубина параллелепипеда «{id}» должна быть больше 0.", "invalid_dimension", id, "depth");
+        if (!double.IsFinite(h) || h <= 0)
+            throw new GraphException($"Высота параллелепипеда «{id}» должна быть больше 0.", "invalid_dimension", id, "height");
+        if (!double.IsFinite(origin.X + w) || !double.IsFinite(origin.Y + d) || !double.IsFinite(origin.Z + h))
+            throw new GraphException($"Переполнение габаритов параллелепипеда «{id}».", "overflow", id);
+        return new Box3(id, origin, w, d, h);
+    }
+
+    private static Extrusion3 MakeExtrude(string id, object profile, double height, double elevation)
+    {
+        if (!double.IsFinite(height) || height <= 0)
+            throw new GraphException($"Высота выдавливания «{id}» должна быть больше 0.", "invalid_dimension", id, "height");
+        if (!double.IsFinite(elevation) || !double.IsFinite(elevation + height))
+            throw new GraphException($"Недопустимая отметка выдавливания «{id}».", "overflow", id, "elevation");
+
+        IReadOnlyList<Point2> pts;
+        var flattened = GeometryOps.FlattenGeometry(profile, id);
+        if (flattened.Count != 1)
+            throw new GraphException($"Выдавливание «{id}» ожидает ровно один замкнутый контур (Polyline или Circle).",
+                "invalid_geometry", id, "profile");
+        BimMetadata? bim = GeometryOps.GetBim(flattened[0]);
+        switch (flattened[0])
+        {
+            case Polyline2 pl when pl.Closed && pl.Points.Count >= 3:
+                pts = pl.Points;
+                break;
+            case Circle2 c:
+            {
+                const int sides = 32;
+                var ring = new Point2[sides];
+                for (int i = 0; i < sides; i++)
+                {
+                    double ang = 2.0 * Math.PI * i / sides;
+                    ring[i] = new Point2(c.Center.X + c.Radius * Math.Cos(ang), c.Center.Y + c.Radius * Math.Sin(ang));
+                }
+                pts = Array.AsReadOnly(ring);
+                break;
+            }
+            default:
+                throw new GraphException($"Выдавливание «{id}» ожидает замкнутую Polyline (минимум 3 точки) или Circle.",
+                    "invalid_geometry", id, "profile");
+        }
+        double area = GeometryOps.PolygonArea(pts);
+        if (!double.IsFinite(area) || area <= 1e-12)
+            throw new GraphException($"Контур выдавливания «{id}» имеет нулевую площадь.", "invalid_geometry", id, "profile");
+        return new Extrusion3(id, pts, elevation, height, bim);
+    }
+
+    private static IReadOnlyList<object> MakeArrayLinear3D(string id, object geom, double dx, double dy, double dz, double rawCount)
+    {
+        int count = ReadCount(id, rawCount);
+        var items = GeometryOps.FlattenGeometry(geom, id);
+        if ((long)items.Count * count > MaxCollectionItems)
+            throw new GraphException($"Превышен предел в {MaxCollectionItems} объектов в узле «{id}».", "range_limit", id);
+        var all = new List<object>(items.Count * count);
+        for (int i = 0; i < count; i++)
+            all.AddRange(GeometryOps.TransformGeometry3D(items, $"{id}_{i}", dx * i, dy * i, dz * i));
+        return all.AsReadOnly();
+    }
+
+    private static IReadOnlyList<object> MakeBimElement(
+        string id, object geom, string category, string mark, string material, string level, string layer)
+    {
+        string normalizedLayer = string.IsNullOrWhiteSpace(layer) ? "0" : layer.Trim();
+        var bim = new BimMetadata(category.Trim(), mark.Trim(), material.Trim(), level.Trim(), normalizedLayer);
+        return GeometryOps.WithBim(geom, id, bim);
+    }
+
     private static string InferRuntimeType(object result, string nodeType) => result switch
     {
         double => "Number",
         bool => "Boolean",
         string => "String",
         Point2 => "Point",
+        Point3 => "Point3",
         Segment => "Line",
         Circle2 => "Circle",
         Arc2 => "Arc",
         Polyline2 => "Polyline",
+        Segment3 => "Line3D",
+        Polyline3 => "Polyline3D",
+        Box3 or Extrusion3 => "Solid3D",
         IReadOnlyList<double> => "NumberList",
         IReadOnlyList<Point2> => "PointList",
+        IReadOnlyList<Point3> => "Point3List",
         IReadOnlyList<object> => "GeometryList",
         _ => NodeCatalog.OutputType(nodeType)
     };
@@ -553,6 +695,7 @@ public static class GraphEngine
         string s => s,
         IReadOnlyList<double> dl => $"[{dl.Count} чисел]",
         IReadOnlyList<Point2> pl => $"[{pl.Count} точек]",
+        IReadOnlyList<Point3> pl3 => $"[{pl3.Count} точек 3D]",
         IReadOnlyList<object> ol => $"[{ol.Count} объектов]",
         _ => Convert.ToString(result, CultureInfo.InvariantCulture) ?? ""
     };

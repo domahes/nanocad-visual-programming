@@ -292,6 +292,10 @@ public static class Subgraphs
                     Circle2 c => c with { Id = id },
                     Arc2 a => a with { Id = id },
                     Polyline2 p => p with { Id = id },
+                    Segment3 s3 => s3 with { Id = id },
+                    Polyline3 p3 => p3 with { Id = id },
+                    Box3 b => b with { Id = id },
+                    Extrusion3 e => e with { Id = id },
                     _ => throw new GraphException($"Неверная геометрия подграфа «{ctx.Id}».", "type_mismatch", ctx.Id)
                 });
             }

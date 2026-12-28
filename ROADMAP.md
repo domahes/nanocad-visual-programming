@@ -2,7 +2,7 @@
 
 Цель проекта — дать инженеру возможность собрать параметрический граф вручную или с помощью AI-агента, проверить результат и управляемо применить его к чертежу. Граф должен оставаться понятным и редактируемым без подключения к модели ИИ.
 
-**Реализовано v0.7 — расширения: подграфы, внешние библиотеки C# и управляемые AI/MCP-узлы.** Завершены приёмка v0.4.2, стабилизация v0.4.3, чтение nanoCAD v0.5A, общая сессия WPF ↔ MCP v0.5B, временная геометрия v0.5C, параметрическая синхронизация v0.6 и расширения v0.7 (**150/150** автотестов в 8 наборах + живое подтверждение единой отмены `NVPSYNC 60×35 → 80×50 → 1× Ctrl+Z → 60×35` в nanoCAD 26). Следующий шаг — **v0.8 (3D и BIM)**.
+**Реализовано v0.8 — 3D и BIM.** Завершены этапы v0.4.2–v0.8 (**159/159** автотестов в 9 наборах, полная матрица 3D/BIM API в nanoCAD `26.0.7714.4962`, живая проверка `NVPSYNC` для `frame-2floor` v1→v2→`1× Ctrl+Z`, `NVPTESTROLLBACK`, 3D `cad-preview` и сравнительный отчёт по специализированным агентам). Следующий шаг — **v0.9 (надёжность, производительность и удалённый доступ)**.
 
 ## Цели и инварианты
 
@@ -189,6 +189,15 @@ P0 нужен для первого редактора и доступа к яд
 - [x] **Пакет 7.3 — Управляемые AI/MCP-узлы (`AiPromptNode`, `McpToolNode`):** [ManualNode.cs](src/Graph.Core/ManualNode.cs), [ManualNodeRunner.cs](src/Graph.Editing/ManualNodeRunner.cs) — строго ручной запуск (`ManualOnly = true`; `AutoRun` использует зафиксированный ответ и не вызывает внешние источники), `TimeoutMs` + отмена, сохранение предыдущего ответа при ошибке/тайм-ауте, защита от секретов/API-ключей (`sensitive_data`), round-trip в JSON v1 и NVP.
 - [x] **Пакет 7.4 — Интеграция в хосты:** флаги `--ext <dll>`, `--ext-dir <dir>`, `--subgraphs <dir>` в `Graph.Cli`, `Graph.Mcp.Server` и `Graph.Editor.Wpf`; динамическое обновление `node_search`, `node_describe`, `graph://catalog/nodes`, `graph://schema/version/1` (с сохранением инварианта L0–L4); в WPF — сохранение/импорт подграфа, загрузка `.dll`, ленивый fallback символов в `GraphCanvas`, инспектор ручного запуска/сброса фиксации (заголовок `Graph Editor · 0.7`).
 - [x] **Пакет 7.5 — Закрытие хвоста отмены v0.6:** в [CadReadBridge.cs](src/Graph.NanoCad/CadReadBridge.cs) 4 read-only метода (`CaptureInteractiveSelection`, `GetLayers`, `GetSelection`, `BuildDocumentInfo`) переведены с `doc.LockDocument(Read) + StartTransaction()` на `StartOpenCloseTransaction()`. Подтверждено вживую в nanoCAD 26: `NVPSYNC (60×35)` → `NVPSYNC (80×50)` → **`1× Ctrl+Z`** возвращает все 3 линии (`Handle=[536,537,538]`) точно к `120×35` (`totalLen=258.9244`).
+
+### 3D и BIM · v0.8
+
+Выполнено: **159/159** автономных проверок в 9 наборах (включая новый `Graph.3dBim.Tests` 9/9) и живой сквозной прогон в отдельном сеансе nanoCAD `26.0.7714.4962` (`artifacts/v0.8/Graph.NanoCad.dll`).
+
+- [x] **Пакет 8.1 — Матрица доступности 3D/BIM API (`NVPDIAG3D`):** в [Cad3dProbe.cs](src/Graph.NanoCad/Cad3dProbe.cs) подтверждены создание, изменение на месте и чтение для `Line3D`, `Polyline3d`, `Solid3d_Box`, `Solid3d_Extrude`, `SubDMesh`, `PolyFaceMesh`, `BlockRef_BIM` (атрибут + `Xrecord`), `Transient3D` и наличие `mapimgd` (`Mc3dSolid`, `McPTColumn`, `McIfcEntity`); `1× Ctrl+Z` откатил 6 объектов в 0.
+- [x] **Пакет 8.2 — 3D-модель, узлы и превью:** в `Graph.Core` добавлены 11 встроенных типов (`Point3D`, `Points3DZip`, `Line3D`, `Polyline3D`, `Box3D`, `Extrude`, `Move3D`, `ArrayLinear3D`, `BimElement`, `TotalVolume`, `BimTakeoff` — всего 56 встроенных узлов), `BimMetadata` с защитой от секретов, расчёт объёмов и JSON-ведомости; добавлены примеры [frame-2floor.json](examples/3d/frame-2floor.json) и [truss-3d.json](examples/3d/truss-3d.json), изометрический SVG в CLI и переключатель `XY | XZ | Изо` в WPF (`Graph Editor · 0.8`).
+- [x] **Пакет 8.3 — Синхронизация 3D/BIM с DWG и `CadReadBridge`:** расширен контракт `Graph.CadBridge` (`CadPoint3`, `CadBimMetadata`, 3D-отпечаток SHA-256), запись/чтение Xrecord `NVP_BIM_V1` и автосоздание слоёв BIM в транзакции. Во время живого теста найден и исправлен баг накопления смещения `Solid3d.CreateBox` (`z=[30..110]` → `z=[0..80]` через выдавливание прямоугольника с `Elevation = o.Z`). Живой прогон: `SYNC_V1 (4 объекта, handles=[559,55D,560,564], maxZ=60, K1)` → `SYNC_V2 (те же 4 Handle, maxZ=80, K2)` → **`1× Ctrl+Z`** (точный возврат к `maxZ=60, K1, vol=960/960/1348.46`), `NVPTESTROLLBACK` (`4 → 4`), 3D `cad-preview` (`active=True/False`, `modelCount=4`).
+- [x] **Пакет 8.4 — Специализированные AI-агенты:** добавлены [SpecializedAgents.cs](src/Graph.Editing/SpecializedAgents.cs) (`Structural3dAgent` и `BimAuditorAgent`) и сравнительный отчёт [v0.8-agents-report.md](docs/v0.8-agents-report.md) (`General 0/3` vs `Specialized 3/3`, `BIM-compliant 3/3`).
 
 ## Порядок работ после стабилизации
 

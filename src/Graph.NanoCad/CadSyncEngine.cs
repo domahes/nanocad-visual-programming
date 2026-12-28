@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Graph.CadBridge;
 using Graph.Core;
 using HostMgd.ApplicationServices;
@@ -10,30 +12,114 @@ using Teigha.Geometry;
 
 namespace Graph.NanoCad;
 
-/// <summary>Transactional diff-based sync engine updating linked DWG entities in-place without duplicates.</summary>
+/// <summary>Entity-level BIM metadata + logical type stored in ExtensionDictionary/NVP_BIM_V1 Xrecord.</summary>
+internal sealed record EntityBimRecord(string LogicalType, CadBimMetadata? Bim)
+{
+    public const string XrecordName = "NVP_BIM_V1";
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    public static void WriteInTransaction(Entity entity, Transaction tr, EntityBimRecord record)
+    {
+        if (entity.ExtensionDictionary.IsNull)
+            entity.CreateExtensionDictionary();
+        var dict = (DBDictionary)tr.GetObject(entity.ExtensionDictionary, OpenMode.ForWrite);
+        Xrecord xrec;
+        if (dict.Contains(XrecordName))
+        {
+            xrec = (Xrecord)tr.GetObject(dict.GetAt(XrecordName), OpenMode.ForWrite);
+        }
+        else
+        {
+            xrec = new Xrecord();
+            dict.SetAt(XrecordName, xrec);
+            tr.AddNewlyCreatedDBObject(xrec, true);
+        }
+        string json = JsonSerializer.Serialize(record, JsonOptions);
+        var buf = new ResultBuffer();
+        for (int i = 0; i < json.Length; i += 200)
+            buf.Add(new TypedValue((int)DxfCode.Text, json.Substring(i, Math.Min(200, json.Length - i))));
+        xrec.Data = buf;
+    }
+
+    public static EntityBimRecord? ReadFromTransaction(Entity entity, Transaction tr)
+    {
+        if (entity.ExtensionDictionary.IsNull) return null;
+        if (tr.GetObject(entity.ExtensionDictionary, OpenMode.ForRead, false) is not DBDictionary dict)
+            return null;
+        if (!dict.Contains(XrecordName)) return null;
+        if (tr.GetObject(dict.GetAt(XrecordName), OpenMode.ForRead, false) is not Xrecord xrec)
+            return null;
+        var data = xrec.Data;
+        if (data == null) return null;
+        var parts = new List<string>();
+        foreach (var tv in data.AsArray())
+            if (tv.TypeCode == (int)DxfCode.Text && tv.Value is string s) parts.Add(s);
+        if (parts.Count == 0) return null;
+        try { return JsonSerializer.Deserialize<EntityBimRecord>(string.Concat(parts), JsonOptions); }
+        catch { return null; }
+    }
+}
+
+/// <summary>Transactional diff-based sync engine updating linked 2D/3D/BIM DWG entities in-place without duplicates.</summary>
 internal static class CadSyncEngine
 {
+    private static string LayerOf(BimMetadata? bim, string fallback) =>
+        bim != null && !string.IsNullOrWhiteSpace(bim.Layer) ? bim.Layer : fallback;
+
+    private static CadBimMetadata? ToCadBim(BimMetadata? bim) =>
+        bim == null ? null : new CadBimMetadata(bim.Category, bim.Mark, bim.Material, bim.Level);
+
     public static IReadOnlyList<CadSyncEntity> FromPlan(CadPlan plan, string layer = "0")
     {
         var list = new List<CadSyncEntity>(plan.Count);
         foreach (var l in plan.Lines)
-            list.Add(new CadSyncEntity(l.Id, "Line", layer,
+            list.Add(new CadSyncEntity(l.Id, "Line", LayerOf(l.Bim, layer),
                 Start: new CadPoint2(l.Start.X, l.Start.Y),
-                End: new CadPoint2(l.End.X, l.End.Y)));
+                End: new CadPoint2(l.End.X, l.End.Y),
+                Bim: ToCadBim(l.Bim)));
         foreach (var c in plan.Circles)
-            list.Add(new CadSyncEntity(c.Id, "Circle", layer,
+            list.Add(new CadSyncEntity(c.Id, "Circle", LayerOf(c.Bim, layer),
                 Center: new CadPoint2(c.Center.X, c.Center.Y),
-                Radius: c.Radius));
+                Radius: c.Radius,
+                Bim: ToCadBim(c.Bim)));
         foreach (var a in plan.Arcs)
-            list.Add(new CadSyncEntity(a.Source.Id, "Arc", layer,
+            list.Add(new CadSyncEntity(a.Source.Id, "Arc", LayerOf(a.Source.Bim, layer),
                 Center: new CadPoint2(a.Source.Center.X, a.Source.Center.Y),
                 Radius: a.Source.Radius,
                 StartAngleDeg: a.StartRadians * 180.0 / Math.PI,
-                EndAngleDeg: a.EndRadians * 180.0 / Math.PI));
+                EndAngleDeg: a.EndRadians * 180.0 / Math.PI,
+                Bim: ToCadBim(a.Source.Bim)));
         foreach (var p in plan.Polylines)
-            list.Add(new CadSyncEntity(p.Id, "Polyline", layer,
+            list.Add(new CadSyncEntity(p.Id, "Polyline", LayerOf(p.Bim, layer),
                 Points: p.Points.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
-                Closed: p.Closed));
+                Closed: p.Closed,
+                Bim: ToCadBim(p.Bim)));
+        foreach (var l3 in plan.Lines3D)
+            list.Add(new CadSyncEntity(l3.Id, "Line3D", LayerOf(l3.Bim, layer),
+                Start3: new CadPoint3(l3.Start.X, l3.Start.Y, l3.Start.Z),
+                End3: new CadPoint3(l3.End.X, l3.End.Y, l3.End.Z),
+                Bim: ToCadBim(l3.Bim)));
+        foreach (var p3 in plan.Polylines3D)
+            list.Add(new CadSyncEntity(p3.Id, "Polyline3D", LayerOf(p3.Bim, layer),
+                Points3: p3.Points.Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray(),
+                Closed: p3.Closed,
+                Bim: ToCadBim(p3.Bim)));
+        foreach (var b in plan.Boxes3D)
+            list.Add(new CadSyncEntity(b.Id, "Box3D", LayerOf(b.Bim, layer),
+                Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                Width: b.Width, Depth: b.Depth, Height: b.Height,
+                Bim: ToCadBim(b.Bim)));
+        foreach (var e in plan.Extrusions3D)
+            list.Add(new CadSyncEntity(e.Id, "Extrusion3D", LayerOf(e.Bim, layer),
+                Points: e.Profile.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                Closed: true,
+                Elevation: e.Elevation,
+                Height: e.Height,
+                Bim: ToCadBim(e.Bim)));
         return list;
     }
 
@@ -105,9 +191,13 @@ internal static class CadSyncEngine
             }
             else if (change.Action == "create" && change.Target != null)
             {
-                var createdEntity = CreateEntity(db, change.Target);
+                string layerName = string.IsNullOrWhiteSpace(change.Target.Layer) ? "0" : change.Target.Layer;
+                EnsureLayerExists(db, tr, layerName);
+                var createdEntity = CreateEntity(db, change.Target, layerName);
                 model.AppendEntity(createdEntity);
                 tr.AddNewlyCreatedDBObject(createdEntity, true);
+                if (NeedsBimRecord(change.Target))
+                    EntityBimRecord.WriteInTransaction(createdEntity, tr, new EntityBimRecord(change.Target.Type, change.Target.Bim));
                 string handle = createdEntity.Handle.ToString();
                 nextBindings.Add(new CadObjectBinding(graphKey, change.OutputId, handle, change.EntityType,
                     CadGeometryFingerprint.Compute(change.Target), now));
@@ -116,7 +206,9 @@ internal static class CadSyncEngine
             }
             else if ((change.Action == "update" || (change.Action == "conflict" && change.Target != null)) && change.Target != null && change.Handle != null)
             {
-                string finalHandle = UpdateOrReplace(db, tr, model, change.Handle, change.Target);
+                string layerName = string.IsNullOrWhiteSpace(change.Target.Layer) ? "0" : change.Target.Layer;
+                EnsureLayerExists(db, tr, layerName);
+                string finalHandle = UpdateOrReplace(db, tr, model, change.Handle, change.Target, layerName);
                 nextBindings.Add(new CadObjectBinding(graphKey, change.OutputId, finalHandle, change.EntityType,
                     CadGeometryFingerprint.Compute(change.Target), now));
                 updated++;
@@ -161,6 +253,21 @@ internal static class CadSyncEngine
         return count;
     }
 
+    private static bool NeedsBimRecord(CadSyncEntity e) =>
+        e.Bim != null || e.Type is "Line3D" or "Polyline3D" or "Box3D" or "Extrusion3D";
+
+    private static void EnsureLayerExists(Database db, Transaction tr, string layerName)
+    {
+        if (string.IsNullOrWhiteSpace(layerName) || string.Equals(layerName, "0", StringComparison.OrdinalIgnoreCase))
+            return;
+        var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+        if (lt.Has(layerName)) return;
+        lt.UpgradeOpen();
+        var rec = new LayerTableRecord { Name = layerName };
+        lt.Add(rec);
+        tr.AddNewlyCreatedDBObject(rec, true);
+    }
+
     private static Dictionary<string, CadEntitySnapshot> LoadLiveEntities(
         Database db, Transaction tr, IReadOnlyList<CadObjectBinding> bindings, string graphKey)
     {
@@ -170,37 +277,45 @@ internal static class CadSyncEngine
             if (!string.Equals(b.GraphKey, graphKey, StringComparison.Ordinal)) continue;
             if (!TryGetObjectId(db, b.Handle, out ObjectId oid) || oid.IsErased) continue;
             if (tr.GetObject(oid, OpenMode.ForRead, false) is not Entity entity) continue;
-            map[b.Handle] = CadReadBridge.SnapshotEntity(entity);
+            map[b.Handle] = CadReadBridge.SnapshotEntity(entity, tr);
         }
         return map;
     }
 
-    private static string UpdateOrReplace(Database db, Transaction tr, BlockTableRecord model, string handle, CadSyncEntity target)
+    private static string UpdateOrReplace(Database db, Transaction tr, BlockTableRecord model, string handle, CadSyncEntity target, string layerName)
     {
         if (TryGetObjectId(db, handle, out ObjectId oid) && !oid.IsErased &&
             tr.GetObject(oid, OpenMode.ForWrite, false) is Entity existing)
         {
-            if (TryUpdateInPlace(existing, target))
+            if (TryUpdateInPlace(existing, tr, target))
             {
-                existing.Layer = target.Layer ?? "0";
+                existing.Layer = layerName;
+                if (NeedsBimRecord(target))
+                    EntityBimRecord.WriteInTransaction(existing, tr, new EntityBimRecord(target.Type, target.Bim));
                 return existing.Handle.ToString();
             }
             existing.Erase(true);
         }
 
-        var replacement = CreateEntity(db, target);
+        var replacement = CreateEntity(db, target, layerName);
         model.AppendEntity(replacement);
         tr.AddNewlyCreatedDBObject(replacement, true);
+        if (NeedsBimRecord(target))
+            EntityBimRecord.WriteInTransaction(replacement, tr, new EntityBimRecord(target.Type, target.Bim));
         return replacement.Handle.ToString();
     }
 
-    private static bool TryUpdateInPlace(Entity existing, CadSyncEntity target)
+    private static bool TryUpdateInPlace(Entity existing, Transaction tr, CadSyncEntity target)
     {
         switch (existing)
         {
             case Line line when target.Type == "Line" && target.Start != null && target.End != null:
                 line.StartPoint = ToWorld(target.Start);
                 line.EndPoint = ToWorld(target.End);
+                return true;
+            case Line line3 when target.Type == "Line3D" && target.Start3 != null && target.End3 != null:
+                line3.StartPoint = ToWorld3(target.Start3);
+                line3.EndPoint = ToWorld3(target.End3);
                 return true;
             case Circle circle when target.Type == "Circle" && target.Center != null && target.Radius is > 0:
                 circle.Center = ToWorld(target.Center);
@@ -214,7 +329,7 @@ internal static class CadSyncEngine
                 arc.StartAngle = sr;
                 arc.EndAngle = er;
                 return true;
-            case Polyline pl when target.Type == "Polyline" && target.Points is { Count: >= 2 }:
+            case Teigha.DatabaseServices.Polyline pl when target.Type == "Polyline" && target.Points is { Count: >= 2 }:
                 while (pl.NumberOfVertices > 0) pl.RemoveVertexAt(pl.NumberOfVertices - 1);
                 pl.Normal = Vector3d.ZAxis;
                 pl.Elevation = 0;
@@ -222,17 +337,38 @@ internal static class CadSyncEngine
                     pl.AddVertexAt(i, new Point2d(target.Points[i].X, target.Points[i].Y), 0, 0, 0);
                 pl.Closed = target.Closed;
                 return true;
+            case Polyline3d pl3 when target.Type == "Polyline3D" && target.Points3 is { Count: >= 2 }:
+                var vertIds = new List<ObjectId>();
+                foreach (ObjectId vId in pl3) vertIds.Add(vId);
+                if (vertIds.Count != target.Points3.Count) return false;
+                for (int i = 0; i < vertIds.Count; i++)
+                {
+                    var v = (PolylineVertex3d)tr.GetObject(vertIds[i], OpenMode.ForWrite);
+                    v.Position = ToWorld3(target.Points3[i]);
+                }
+                pl3.Closed = target.Closed;
+                return true;
+            case Solid3d box when target.Type == "Box3D" && target.Origin3 != null &&
+                                  target.Width is > 0 && target.Depth is > 0 && target.Height is > 0:
+                BuildBoxIntoSolid(box, target);
+                return true;
+            case Solid3d ext when target.Type == "Extrusion3D" && target.Points is { Count: >= 3 } &&
+                                  target.Elevation.HasValue && target.Height is > 0:
+                BuildExtrusionIntoSolid(ext, target);
+                return true;
             default:
                 return false;
         }
     }
 
-    private static Entity CreateEntity(Database db, CadSyncEntity target)
+    private static Entity CreateEntity(Database db, CadSyncEntity target, string layerName)
     {
         Entity entity = target.Type switch
         {
             "Line" when target.Start != null && target.End != null =>
                 new Line(ToWorld(target.Start), ToWorld(target.End)),
+            "Line3D" when target.Start3 != null && target.End3 != null =>
+                new Line(ToWorld3(target.Start3), ToWorld3(target.End3)),
             "Circle" when target.Center != null && target.Radius is > 0 =>
                 new Circle(ToWorld(target.Center), Vector3d.ZAxis, target.Radius.Value),
             "Arc" when target.Center != null && target.Radius is > 0
@@ -240,12 +376,78 @@ internal static class CadSyncEngine
                 BuildArc(target),
             "Polyline" when target.Points is { Count: >= 2 } =>
                 BuildPolyline(target),
+            "Polyline3D" when target.Points3 is { Count: >= 2 } =>
+                BuildPolyline3d(target),
+            "Box3D" when target.Origin3 != null && target.Width is > 0 && target.Depth is > 0 && target.Height is > 0 =>
+                CreateBoxSolid(db, target),
+            "Extrusion3D" when target.Points is { Count: >= 3 } && target.Elevation.HasValue && target.Height is > 0 =>
+                CreateExtrusionSolid(db, target),
             _ => throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest,
                 $"Unsupported or invalid sync entity '{target.OutputId}' ({target.Type}).")
         };
-        entity.SetDatabaseDefaults(db);
-        if (!string.IsNullOrWhiteSpace(target.Layer)) entity.Layer = target.Layer;
+        if (entity is not Solid3d) entity.SetDatabaseDefaults(db);
+        entity.Layer = layerName;
         return entity;
+    }
+
+    internal static Solid3d CreateBoxSolid(Database? db, CadSyncEntity target)
+    {
+        var solid = new Solid3d();
+        if (db != null) solid.SetDatabaseDefaults(db);
+        BuildBoxIntoSolid(solid, target);
+        return solid;
+    }
+
+    private static void BuildBoxIntoSolid(Solid3d solid, CadSyncEntity target)
+    {
+        double w = target.Width!.Value, d = target.Depth!.Value, h = target.Height!.Value;
+        var o = target.Origin3!;
+        // nanoCAD's Solid3d.CreateBox preserves prior TransformBy offsets on in-place updates;
+        // extruding an explicit world-elevation rectangle keeps bounds exact across updates.
+        using var profile = new Teigha.DatabaseServices.Polyline(4)
+        {
+            Normal = Vector3d.ZAxis,
+            Elevation = o.Z
+        };
+        profile.AddVertexAt(0, new Point2d(o.X, o.Y), 0, 0, 0);
+        profile.AddVertexAt(1, new Point2d(o.X + w, o.Y), 0, 0, 0);
+        profile.AddVertexAt(2, new Point2d(o.X + w, o.Y + d), 0, 0, 0);
+        profile.AddVertexAt(3, new Point2d(o.X, o.Y + d), 0, 0, 0);
+        profile.Closed = true;
+        var curves = new DBObjectCollection { profile };
+        using var regions = Region.CreateFromCurves(curves);
+        if (regions.Count == 0)
+            throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest,
+                $"Не удалось построить контур Box3D '{target.OutputId}'.");
+        using var region = (Region)regions[0];
+        solid.Extrude(region, h, 0);
+    }
+
+    internal static Solid3d CreateExtrusionSolid(Database? db, CadSyncEntity target)
+    {
+        var solid = new Solid3d();
+        if (db != null) solid.SetDatabaseDefaults(db);
+        BuildExtrusionIntoSolid(solid, target);
+        return solid;
+    }
+
+    private static void BuildExtrusionIntoSolid(Solid3d solid, CadSyncEntity target)
+    {
+        using var profile = new Teigha.DatabaseServices.Polyline(target.Points!.Count)
+        {
+            Normal = Vector3d.ZAxis,
+            Elevation = target.Elevation!.Value
+        };
+        for (int i = 0; i < target.Points.Count; i++)
+            profile.AddVertexAt(i, new Point2d(target.Points[i].X, target.Points[i].Y), 0, 0, 0);
+        profile.Closed = true;
+        var curves = new DBObjectCollection { profile };
+        using var regions = Region.CreateFromCurves(curves);
+        if (regions.Count == 0)
+            throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest,
+                $"Не удалось построить область для выдавливания '{target.OutputId}'.");
+        using var region = (Region)regions[0];
+        solid.Extrude(region, target.Height!.Value, 0);
     }
 
     private static Arc BuildArc(CadSyncEntity target)
@@ -254,13 +456,20 @@ internal static class CadSyncEngine
         return new Arc(ToWorld(target.Center!), Vector3d.ZAxis, target.Radius!.Value, sr, er);
     }
 
-    private static Polyline BuildPolyline(CadSyncEntity target)
+    private static Teigha.DatabaseServices.Polyline BuildPolyline(CadSyncEntity target)
     {
-        var pl = new Polyline(target.Points!.Count) { Normal = Vector3d.ZAxis, Elevation = 0 };
+        var pl = new Teigha.DatabaseServices.Polyline(target.Points!.Count) { Normal = Vector3d.ZAxis, Elevation = 0 };
         for (int i = 0; i < target.Points.Count; i++)
             pl.AddVertexAt(i, new Point2d(target.Points[i].X, target.Points[i].Y), 0, 0, 0);
         pl.Closed = target.Closed;
         return pl;
+    }
+
+    private static Polyline3d BuildPolyline3d(CadSyncEntity target)
+    {
+        var pts = new Point3dCollection();
+        foreach (var p in target.Points3!) pts.Add(ToWorld3(p));
+        return new Polyline3d(Poly3dType.SimplePoly, pts, target.Closed);
     }
 
     private static (double StartRad, double EndRad) NormalizeArcRadians(double startDeg, double endDeg)
@@ -280,4 +489,5 @@ internal static class CadSyncEngine
     }
 
     private static Point3d ToWorld(CadPoint2 p) => new(p.X, p.Y, 0);
+    private static Point3d ToWorld3(CadPoint3 p) => new(p.X, p.Y, p.Z);
 }

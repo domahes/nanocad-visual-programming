@@ -37,6 +37,15 @@ public sealed class Commands
         }
     }
 
+    [CommandMethod("NVPDIAG3D")]
+    public void Diag3d()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        foreach (string line in Cad3dProbe.Run(doc))
+            doc.Editor.WriteMessage("\n" + line);
+    }
+
     [CommandMethod("NVPTESTROLLBACK")]
     public void TestRollback()
     {
@@ -241,8 +250,6 @@ public sealed class Commands
         foreach (var path in plan.Polylines)
         {
             using var entity = new Polyline(path.Points.Count);
-            // AddVertexAt takes OCS coordinates. With +Z normal and zero
-            // elevation the polyline's axes coincide with the world XY plane.
             entity.Normal = Vector3d.ZAxis;
             entity.Elevation = 0;
             for (int i = 0; i < path.Points.Count; i++)
@@ -252,6 +259,37 @@ public sealed class Commands
             }
             entity.Closed = path.Closed;
             Append(entity);
+        }
+        foreach (var l3 in plan.Lines3D)
+        {
+            using var line = new Line(new Point3d(l3.Start.X, l3.Start.Y, l3.Start.Z), new Point3d(l3.End.X, l3.End.Y, l3.End.Z));
+            Append(line);
+        }
+        foreach (var p3 in plan.Polylines3D)
+        {
+            var pts = new Point3dCollection();
+            foreach (var p in p3.Points) pts.Add(new Point3d(p.X, p.Y, p.Z));
+            using var entity = new Polyline3d(Poly3dType.SimplePoly, pts, p3.Closed);
+            Append(entity);
+        }
+        foreach (var b in plan.Boxes3D)
+        {
+            var entity = CadSyncEngine.CreateBoxSolid(db, new Graph.CadBridge.CadSyncEntity(b.Id, "Box3D", "0",
+                Origin3: new Graph.CadBridge.CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                Width: b.Width, Depth: b.Depth, Height: b.Height));
+            model.AppendEntity(entity);
+            transaction.AddNewlyCreatedDBObject(entity, true);
+            entity.Dispose();
+        }
+        foreach (var e in plan.Extrusions3D)
+        {
+            var pts = new System.Collections.Generic.List<Graph.CadBridge.CadPoint2>(e.Profile.Count);
+            foreach (var p in e.Profile) pts.Add(new Graph.CadBridge.CadPoint2(p.X, p.Y));
+            var entity = CadSyncEngine.CreateExtrusionSolid(db, new Graph.CadBridge.CadSyncEntity(e.Id, "Extrusion3D", "0",
+                Points: pts, Closed: true, Elevation: e.Elevation, Height: e.Height));
+            model.AppendEntity(entity);
+            transaction.AddNewlyCreatedDBObject(entity, true);
+            entity.Dispose();
         }
         transaction.Commit();
     }

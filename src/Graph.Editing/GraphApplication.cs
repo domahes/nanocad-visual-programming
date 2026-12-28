@@ -27,10 +27,16 @@ public sealed record ValidationReport(
     IReadOnlyList<Diagnostic> Diagnostics);
 
 public sealed record PointDto(double X, double Y);
+public sealed record Point3Dto(double X, double Y, double Z);
+public sealed record BimDto(string Category, string Mark, string Material, string Level, string Layer);
 public sealed record SegmentDto(string Id, PointDto Start, PointDto End);
 public sealed record CircleDto(string Id, PointDto Center, double Radius);
 public sealed record ArcDto(string Id, PointDto Center, double Radius, double StartAngleDeg, double EndAngleDeg);
 public sealed record PolylineDto(string Id, IReadOnlyList<PointDto> Points, bool Closed);
+public sealed record Segment3Dto(string Id, Point3Dto Start, Point3Dto End, BimDto? Bim = null);
+public sealed record Polyline3Dto(string Id, IReadOnlyList<Point3Dto> Points, bool Closed, BimDto? Bim = null);
+public sealed record Box3Dto(string Id, Point3Dto Origin, double Width, double Depth, double Height, double Volume, BimDto? Bim = null);
+public sealed record Extrusion3Dto(string Id, IReadOnlyList<PointDto> Profile, double Elevation, double Height, double Volume, BimDto? Bim = null);
 public sealed record NodeEvaluationDto(
     string Id,
     string Type,
@@ -53,6 +59,11 @@ public sealed record EvaluationReport(
     public IReadOnlyList<CircleDto> Circles { get; init; } = Circles ?? Array.Empty<CircleDto>();
     public IReadOnlyList<ArcDto> Arcs { get; init; } = Arcs ?? Array.Empty<ArcDto>();
     public IReadOnlyList<PolylineDto> Polylines { get; init; } = Polylines ?? Array.Empty<PolylineDto>();
+    public IReadOnlyList<Segment3Dto> Lines3D { get; init; } = Array.Empty<Segment3Dto>();
+    public IReadOnlyList<Polyline3Dto> Polylines3D { get; init; } = Array.Empty<Polyline3Dto>();
+    public IReadOnlyList<Box3Dto> Boxes3D { get; init; } = Array.Empty<Box3Dto>();
+    public IReadOnlyList<Extrusion3Dto> Extrusions3D { get; init; } = Array.Empty<Extrusion3Dto>();
+    public double TotalVolume { get; init; }
 }
 
 public sealed record BoundsDto(double MinX, double MinY, double MaxX, double MaxY, double Width, double Height);
@@ -311,7 +322,28 @@ public sealed class GraphApplication
             var circles = result.Circles.Select(c => new CircleDto(c.Id, new PointDto(c.Center.X, c.Center.Y), c.Radius)).ToArray();
             var arcs = result.Arcs.Select(a => new ArcDto(a.Id, new PointDto(a.Center.X, a.Center.Y), a.Radius, a.StartAngleDeg, a.EndAngleDeg)).ToArray();
             var polylines = result.Polylines.Select(p => new PolylineDto(p.Id, p.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToArray(), p.Closed)).ToArray();
-            return new EvaluationReport(true, nodes, lines, result.TotalDurationMs, Array.Empty<Diagnostic>(), circles, arcs, polylines);
+            static BimDto? ToBim(BimMetadata? b) => b == null ? null : new BimDto(b.Category, b.Mark, b.Material, b.Level, b.Layer);
+            var lines3 = result.Lines3D.Select(l => new Segment3Dto(l.Id,
+                new Point3Dto(l.Start.X, l.Start.Y, l.Start.Z),
+                new Point3Dto(l.End.X, l.End.Y, l.End.Z),
+                ToBim(l.Bim))).ToArray();
+            var polylines3 = result.Polylines3D.Select(p => new Polyline3Dto(p.Id,
+                p.Points.Select(pt => new Point3Dto(pt.X, pt.Y, pt.Z)).ToArray(),
+                p.Closed, ToBim(p.Bim))).ToArray();
+            var boxes3 = result.Boxes3D.Select(b => new Box3Dto(b.Id,
+                new Point3Dto(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                b.Width, b.Depth, b.Height, b.Volume, ToBim(b.Bim))).ToArray();
+            var extrusions3 = result.Extrusions3D.Select(e => new Extrusion3Dto(e.Id,
+                e.Profile.Select(pt => new PointDto(pt.X, pt.Y)).ToArray(),
+                e.Elevation, e.Height, e.Volume, ToBim(e.Bim))).ToArray();
+            return new EvaluationReport(true, nodes, lines, result.TotalDurationMs, Array.Empty<Diagnostic>(), circles, arcs, polylines)
+            {
+                Lines3D = lines3,
+                Polylines3D = polylines3,
+                Boxes3D = boxes3,
+                Extrusions3D = extrusions3,
+                TotalVolume = result.TotalVolume
+            };
         }
         catch (OperationCanceledException)
         {
@@ -346,8 +378,9 @@ public sealed class GraphApplication
                 eval.Diagnostics.FirstOrDefault()?.Message ?? "Ошибка графа.", null, eval.Diagnostics);
 
         var bounds = ComputeBounds(eval.Lines, eval.Circles, eval.Arcs, eval.Polylines);
-        int totalObjects = eval.Lines.Count + eval.Circles.Count + eval.Arcs.Count + eval.Polylines.Count;
-        if (bounds == null)
+        int count3d = eval.Lines3D.Count + eval.Polylines3D.Count + eval.Boxes3D.Count + eval.Extrusions3D.Count;
+        int totalObjects = eval.Lines.Count + eval.Circles.Count + eval.Arcs.Count + eval.Polylines.Count + count3d;
+        if (bounds == null && count3d == 0)
             return new PreviewReport(true, eval.Nodes.Count, eval.Lines, null,
                 $"Узлов {eval.Nodes.Count}, объектов 0", null, Array.Empty<Diagnostic>(),
                 eval.Circles, eval.Arcs, eval.Polylines);
@@ -357,8 +390,14 @@ public sealed class GraphApplication
         if (eval.Circles.Count > 0) parts.Add($"окружностей {eval.Circles.Count}");
         if (eval.Arcs.Count > 0) parts.Add($"дуг {eval.Arcs.Count}");
         if (eval.Polylines.Count > 0) parts.Add($"полилиний {eval.Polylines.Count}");
-        var summary = $"Узлов {eval.Nodes.Count}, {(parts.Count > 0 ? string.Join(", ", parts) : $"объектов {totalObjects}")} ({Fmt(bounds.Width)} × {Fmt(bounds.Height)})";
-        string? svg = includeSvg ? RenderSvg(eval.Lines, eval.Circles, eval.Arcs, eval.Polylines, bounds) : null;
+        if (eval.Lines3D.Count > 0) parts.Add($"отрезков 3D {eval.Lines3D.Count}");
+        if (eval.Polylines3D.Count > 0) parts.Add($"полилиний 3D {eval.Polylines3D.Count}");
+        if (eval.Boxes3D.Count > 0) parts.Add($"Box3D {eval.Boxes3D.Count}");
+        if (eval.Extrusions3D.Count > 0) parts.Add($"Extrude3D {eval.Extrusions3D.Count}");
+        string dims = bounds != null ? $" ({Fmt(bounds.Width)} × {Fmt(bounds.Height)})" : "";
+        string vol = eval.TotalVolume > 0 ? $", объём {Fmt(eval.TotalVolume)}" : "";
+        var summary = $"Узлов {eval.Nodes.Count}, {(parts.Count > 0 ? string.Join(", ", parts) : $"объектов {totalObjects}")}{dims}{vol}";
+        string? svg = includeSvg && bounds != null ? RenderSvg(eval.Lines, eval.Circles, eval.Arcs, eval.Polylines, bounds) : null;
         return new PreviewReport(true, eval.Nodes.Count, eval.Lines, bounds, summary, svg, Array.Empty<Diagnostic>(),
             eval.Circles, eval.Arcs, eval.Polylines);
     }

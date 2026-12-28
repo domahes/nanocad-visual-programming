@@ -158,6 +158,11 @@ internal sealed partial class EditorView
         if (result.Circles.Count > 0) parts.Add($"Окружности  {result.Circles.Count}");
         if (result.Arcs.Count > 0) parts.Add($"Дуги  {result.Arcs.Count}");
         if (result.Polylines.Count > 0) parts.Add($"Полилинии  {result.Polylines.Count}");
+        if (result.Lines3D.Count > 0) parts.Add($"Линии 3D  {result.Lines3D.Count}");
+        if (result.Polylines3D.Count > 0) parts.Add($"Полилинии 3D  {result.Polylines3D.Count}");
+        int solids = result.Boxes3D.Count + result.Extrusions3D.Count;
+        if (solids > 0) parts.Add($"Твёрдые 3D  {solids}");
+        if (result.TotalVolume > 0) parts.Add($"Объём  {Number(result.TotalVolume)}");
         return parts.Count > 0 ? string.Join("  ·  ", parts) : "Отрезки  0";
     }
 

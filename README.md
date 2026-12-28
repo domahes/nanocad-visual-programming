@@ -1,6 +1,6 @@
 # Узловой граф для nanoCAD 26
 
-**v0.7 · расширения (подграфы, внешние библиотеки C# и управляемые AI/MCP-узлы).** В автономном редакторе WPF для Windows можно собрать граф из 45 встроенных типов узлов (включая `AiPromptNode` и `McpToolNode` с ручным запуском и фиксацией ответа), переиспользовать подграфы `.nvpsub.json`, подключать внешние библиотеки узлов C# (`.dll`) без пересборки ядра, открывать общую сессию кнопкой **MCP** и синхронизировать результат с DWG по `Handle` (`NVPSYNC`, `NVPSYNCFORCE`, `NVPAPPLY`, `NVPTESTROLLBACK`).
+**v0.8 · 3D и BIM.** В автономном редакторе WPF для Windows можно собрать 2D/3D-граф из **56** встроенных типов узлов (включая `Point3D`, `Line3D`, `Polyline3D`, `Box3D`, `Extrude`, `Move3D`, `ArrayLinear3D`, `BimElement`, `TotalVolume`, `BimTakeoff` и управляемые `AiPromptNode`/`McpToolNode`), переключать проекцию `XY | XZ | Изо`, переиспользовать подграфы `.nvpsub.json`, подключать внешние библиотеки C# (`.dll`), работать с MCP и синхронизировать 2D/3D/BIM-объекты с DWG по `Handle` (`NVPSYNC`, `NVPAPPLY`, `NVPTESTROLLBACK`, `NVPDIAG3D`).
 
 ![Редактор WPF с графом фермы, библиотекой узлов, свойствами и проекцией](docs/editor.png)
 
@@ -91,19 +91,26 @@ dotnet .\artifacts\v0.7\Graph.Cli.dll --ext .\artifacts\v0.7\extensions\SampleNo
 dotnet .\artifacts\v0.7\Graph.Mcp.Server.dll --root .\examples --ext .\artifacts\v0.7\extensions\SampleNodeLibrary.dll --subgraphs .\subgraphs
 ```
 
+### 3D и BIM (v0.8)
+
+- **Примеры:** [frame-2floor.json](examples/3d/frame-2floor.json) (колонны `Box3D` + массив `ArrayLinear3D`, плита `Extrude`, связь `Line3D`, BIM-теги на слоях `BIM_Columns`/`BIM_Slabs`/`BIM_Braces`, `TotalVolume`, `BimTakeoff`) и [truss-3d.json](examples/3d/truss-3d.json).
+- **Диагностика API в nanoCAD 26:** команда `NVPDIAG3D` проверяет создание, обновление и чтение `Line3D`, `Polyline3d`, `Solid3d`, `SubDMesh`, `PolyFaceMesh`, `BlockReference` + атрибуты/`Xrecord`, `Transient3D` и доступность `mapimgd`.
+- **Специализированные агенты:** `Structural3dAgent` и `BimAuditorAgent` ([отчёт сравнения](docs/v0.8-agents-report.md)).
+
 ### Автономные проверки
 
 Выполните из корня репозитория после сборки с `-Editor -Mcp`. Тест WPF работает в STA, вызывает обработчики элементов управления, сохраняет тестовые проекты, экспорт и снимки в отдельном подкаталоге `artifacts/editor/`. MCP-тест запускает дочерний сервер по `stdio`. Ни один из этих тестов не запускает nanoCAD.
 
 ```powershell
-dotnet .\artifacts\v0.7\Graph.Tests.dll
-dotnet .\artifacts\v0.7\Graph.CadBridge.Tests.dll
-dotnet .\artifacts\v0.7\Graph.Cli.Tests.dll
-dotnet .\artifacts\v0.7\Graph.Editing.Tests.dll
-dotnet .\artifacts\v0.7\Graph.Editor.Wpf.Tests.dll
-dotnet .\artifacts\v0.7\Graph.Mcp.Server.Tests.dll
-dotnet .\artifacts\v0.7\Graph.Session.Tests.dll
-dotnet .\artifacts\v0.7\Graph.Extensions.Tests.dll
+dotnet .\artifacts\v0.8\Graph.Tests.dll
+dotnet .\artifacts\v0.8\Graph.CadBridge.Tests.dll
+dotnet .\artifacts\v0.8\Graph.Cli.Tests.dll
+dotnet .\artifacts\v0.8\Graph.Editing.Tests.dll
+dotnet .\artifacts\v0.8\Graph.Editor.Wpf.Tests.dll
+dotnet .\artifacts\v0.8\Graph.Mcp.Server.Tests.dll
+dotnet .\artifacts\v0.8\Graph.Session.Tests.dll
+dotnet .\artifacts\v0.8\Graph.Extensions.Tests.dll
+dotnet .\artifacts\v0.8\Graph.3dBim.Tests.dll
 ```
 
 Код возврата каждого процесса должен быть 0. Проверки WPF проходят без видимого окна. Диалоги, реальные жесты мышью и масштабирование Windows требуют ручной проверки. Проверки плана CAD охватывают преобразование данных до транзакции. Фактическое поведение платформы и совместимость со сторонними MCP-клиентами требуют отдельной приёмки.
