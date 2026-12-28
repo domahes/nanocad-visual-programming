@@ -46,6 +46,8 @@ internal static class Program
             ("Отмена вычисления (CancellationToken)", CancellationWorks),
             ("Кэширование неизменённых узлов и замер времени", CacheAndTiming),
             ("Прогресс вычисления по узлам", ProgressReports),
+            ("Инженерные узлы: математика, логика, списки, геометрия, преобразования", ExtendedNodes),
+            ("Эталонные примеры v0.4 (ферма N секций, сетка колонн, радиальный массив)", BenchmarkExamples),
         };
 
         int failed = 0;
@@ -96,19 +98,21 @@ internal static class Program
 
     private static void CatalogMetadata()
     {
-        Check(NodeCatalog.All.Count == 4);
+        Check(NodeCatalog.All.Count == 43);
         var point = NodeCatalog.Describe("Point");
         Check(point.Category == "Геометрия" && point.DisplayName == "Точка");
         Check(NodeCatalog.InputType("Point", "x") == "Number");
-        Check(NodeCatalog.Search("Геометрия").Select(d => d.Type).SequenceEqual(new[] { "Point", "Line" }));
-        Check(NodeCatalog.Search("слож").Select(d => d.Type).SequenceEqual(new[] { "Add" }));
-        Check(NodeCatalog.Search(category: "Ввод").Select(d => d.Type).SequenceEqual(new[] { "Number" }));
+        Check(NodeCatalog.Search("Геометрия").Select(d => d.Type).Contains("Point"));
+        Check(NodeCatalog.Search("Геометрия").Select(d => d.Type).Contains("Line"));
+        Check(NodeCatalog.Search("Геометрия").Select(d => d.Type).Contains("Circle"));
+        Check(NodeCatalog.Search("Сложение").Select(d => d.Type).SequenceEqual(new[] { "Add" }));
+        Check(NodeCatalog.Search(category: "Ввод").Select(d => d.Type).SequenceEqual(new[] { "Number", "Boolean", "String" }));
 
         using var doc = JsonDocument.Parse(NodeCatalog.ToJson());
         var root = doc.RootElement;
         Check(root.GetProperty("schemaVersion").GetInt32() == 1);
         var nodes = root.GetProperty("nodes");
-        Check(nodes.GetArrayLength() == 4);
+        Check(nodes.GetArrayLength() == 43);
         var line = nodes.EnumerateArray().Single(n => n.GetProperty("type").GetString() == "Line");
         var inputs = line.GetProperty("inputs").EnumerateArray().ToList();
         Check(inputs.Count == 2 &&
@@ -153,6 +157,54 @@ internal static class Program
         Check(res.Nodes.Count == 10 && steps.Count == 10);
         for (int i = 0; i < 10; i++)
             Check(steps[i].Done == i + 1 && steps[i].Total == 10 && steps[i].Message.Length > 0);
+    }
+
+    private static void ExtendedNodes()
+    {
+        const string json = @"{
+  ""version"": 1,
+  ""nodes"": [
+    { ""id"": ""a"", ""type"": ""Number"", ""value"": 10 },
+    { ""id"": ""b"", ""type"": ""Number"", ""value"": 2 },
+    { ""id"": ""zero"", ""type"": ""Number"", ""value"": 0 },
+    { ""id"": ""ang"", ""type"": ""Number"", ""value"": 90 },
+    { ""id"": ""sub"", ""type"": ""Subtract"", ""inputs"": { ""a"": ""a"", ""b"": ""b"" } },
+    { ""id"": ""mul"", ""type"": ""Multiply"", ""inputs"": { ""a"": ""a"", ""b"": ""b"" } },
+    { ""id"": ""div"", ""type"": ""Divide"", ""inputs"": { ""a"": ""a"", ""b"": ""b"" } },
+    { ""id"": ""sin"", ""type"": ""Sin"", ""inputs"": { ""deg"": ""ang"" } },
+    { ""id"": ""cond"", ""type"": ""Greater"", ""inputs"": { ""a"": ""a"", ""b"": ""b"" } },
+    { ""id"": ""pick"", ""type"": ""If"", ""inputs"": { ""cond"": ""cond"", ""then"": ""mul"", ""else"": ""sub"" } },
+    { ""id"": ""c"", ""type"": ""Point"", ""inputs"": { ""x"": ""zero"", ""y"": ""zero"" } },
+    { ""id"": ""circ"", ""type"": ""Circle"", ""inputs"": { ""center"": ""c"", ""radius"": ""pick"" } },
+    { ""id"": ""arc"", ""type"": ""Arc"", ""inputs"": { ""center"": ""c"", ""radius"": ""div"", ""startAngle"": ""zero"", ""endAngle"": ""ang"" } },
+    { ""id"": ""moved"", ""type"": ""Move"", ""inputs"": { ""geometry"": ""circ"", ""dx"": ""a"", ""dy"": ""b"" } },
+    { ""id"": ""len"", ""type"": ""TotalLength"", ""inputs"": { ""geometry"": ""moved"" } }
+  ],
+  ""outputs"": [""moved"", ""arc""]
+}";
+        var res = GraphEngine.Evaluate(json);
+        Check(res.Circles.Count == 1 && res.Circles[0].Radius == 20 && res.Circles[0].Center == new Point2(10, 2));
+        Check(res.Arcs.Count == 1 && res.Arcs[0].Radius == 5);
+        var byId = res.Nodes.ToDictionary(n => n.Id);
+        Check(Math.Abs((double)byId["sin"].Value! - 1.0) < 1e-9);
+        Check(Math.Abs((double)byId["len"].Value! - 2.0 * Math.PI * 20.0) < 1e-6);
+    }
+
+    private static void BenchmarkExamples()
+    {
+        var truss4 = GraphEngine.Load("examples/parametric-truss.json");
+        Check(truss4.Lines.Count == 13);
+
+        var trussObj = JsonNode.Parse(File.ReadAllText("examples/parametric-truss.json"))!.AsObject();
+        Node(trussObj, "bays")["value"] = 8;
+        var truss8 = GraphEngine.Evaluate(trussObj.ToJsonString());
+        Check(truss8.Lines.Count == 25);
+
+        var grid = GraphEngine.Load("examples/column-grid.json");
+        Check(grid.Circles.Count == 12);
+
+        var radial = GraphEngine.Load("examples/radial-array.json");
+        Check(radial.Lines.Count == 12);
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

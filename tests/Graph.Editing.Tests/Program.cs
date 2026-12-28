@@ -37,7 +37,8 @@ internal static class Program
             ("Ручной и автоматический режимы выполнения", ManualAndAutoModes),
             ("Промежуточные значения Watch при ошибке и кэш документа", WatchAndCache),
             ("GraphApplication и ограничения доступа L0-L1", ApplicationSecurity),
-            ("GraphApplication: ресурсы и шаблоны запросов", ApplicationContext)
+            ("GraphApplication: ресурсы и шаблоны запросов", ApplicationContext),
+            ("Boolean/String узлы, ProposeChanges и GraphAssistant", AssistantAndProposals)
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -51,10 +52,13 @@ internal static class Program
 
     private static void Catalog()
     {
-        Check(NodeCatalog.Types.Count == 4 && NodeCatalog.Ports("Number").Count == 0);
+        Check(NodeCatalog.Types.Count == 43 && NodeCatalog.Ports("Number").Count == 0);
         Check(NodeCatalog.Ports("Point").SequenceEqual(new[] { "x", "y" }));
         Check(NodeCatalog.OutputType("Add") == NodeCatalog.InputType("Point", "x"));
         Check(NodeCatalog.OutputType("Point") == NodeCatalog.InputType("Line", "end"));
+        Check(NodeCatalog.IsCompatible("Line", "Geometry"));
+        Check(NodeCatalog.IsCompatible("Circle", "GeometryList"));
+        Check(!NodeCatalog.IsCompatible("Point", "Number"));
         Reject("unknown_port", () => NodeCatalog.InputType("Line", "x"));
     }
 
@@ -377,6 +381,51 @@ internal static class Program
         Check(app.GetPrompt("create_parametric_graph", new Dictionary<string, string> { ["goal"] = "ферма 12м" }).Messages[0].Text.Contains("Number"));
         Reject("invalid_arguments", () => app.GetPrompt("create_parametric_graph"));
         Reject("unknown_prompt", () => app.GetPrompt("no_such_prompt"));
+    }
+
+    private static void AssistantAndProposals()
+    {
+        var doc = GraphDocument.Empty();
+        doc.Apply(Change(doc,
+            new AddNode("flag", "Boolean", BoolValue: true),
+            new AddNode("label", "String", StringValue: "Ферма"),
+            new AddNode("a", "Number", 1),
+            new AddNode("b", "Number", 2),
+            new AddNode("pick", "If"),
+            new Connect("flag", "pick", "cond"),
+            new Connect("a", "pick", "then"),
+            new Connect("b", "pick", "else"),
+            new AddNode("p1", "Point"),
+            new Connect("pick", "p1", "x"),
+            new Connect("a", "p1", "y"),
+            new AddNode("c", "Circle"),
+            new Connect("p1", "c", "center"),
+            new Connect("b", "c", "radius")));
+        Check(doc.Error == null && doc.Result!.Circles.Count == 1);
+        doc.Apply(Change(doc, new SetBoolean("flag", false), new SetString("label", "Сетка")));
+        Check(doc.Result!.Circles[0].Center.X == 2);
+        Check(GraphDocument.Parse(doc.ToJson()).Nodes.Single(n => n.Id == "label").StringValue == "Сетка");
+
+        // Dry-run proposal and stale revision check
+        string root = Directory.GetCurrentDirectory();
+        var app = new GraphApplication(new[] { root });
+        var snap = app.GetGraph("examples/truss.json");
+        var prop = app.ProposeChanges(snap.DocumentId, snap.Revision, new GraphCommand[] { new SetNumber("half", 80) });
+        Check(prop.Valid && prop.Diff.ModifiedNodes.SequenceEqual(new[] { "half" }) && prop.Bounds!.Width == 160);
+        // Live document must remain unchanged after dry-run proposal
+        Check(app.ReadResource($"graph://documents/{snap.DocumentId:D}").Text.Contains("60"));
+        Reject("stale_revision", () => app.ProposeChanges(snap.DocumentId, snap.Revision + 5, new GraphCommand[] { new SetNumber("half", 90) }));
+
+        // AI Assistant v1 deterministic generation
+        var pTruss = app.GenerateProposal("Создай параметрическую ферму пролётом 12 метров, высотой 1.5 метра, с 8 секциями");
+        Check(pTruss.TemplateUsed == "parametric_truss" && pTruss.Evaluation.Valid && pTruss.Evaluation.Lines.Count == 25);
+        Check(pTruss.Bounds!.Width == 12000 && pTruss.Bounds.Height == 1500);
+
+        var pGrid = app.GenerateProposal("Сетка колонн 4x3 шаг x 6000 шаг y 5000 радиус 300");
+        Check(pGrid.TemplateUsed == "column_grid" && pGrid.Evaluation.Valid && pGrid.Evaluation.Circles.Count == 12);
+
+        var pRadial = app.GenerateProposal("Радиальный массив 10 элементов r1 15 r2 45");
+        Check(pRadial.TemplateUsed == "radial_array" && pRadial.Evaluation.Valid && pRadial.Evaluation.Lines.Count == 10);
     }
 
     private static void Reject(string code, Action action)

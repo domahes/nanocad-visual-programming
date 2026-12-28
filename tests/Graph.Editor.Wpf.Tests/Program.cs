@@ -87,6 +87,7 @@ internal static class Program
             Check("Поиск библиотеки по категории из NodeCatalog",
                 Button(searchView, "Добавить узел «Точка»").Visibility == Visibility.Visible &&
                 Button(searchView, "Добавить узел «Отрезок»").Visibility == Visibility.Visible &&
+                Button(searchView, "Добавить узел «Окружность»").Visibility == Visibility.Visible &&
                 Button(searchView, "Добавить узел «Число»").Visibility == Visibility.Collapsed &&
                 Button(searchView, "Добавить узел «Сложение»").Visibility == Visibility.Collapsed);
             searchBox.Text = "";
@@ -183,6 +184,16 @@ internal static class Program
             Check("Кнопка «Запуск» пересчитывает граф и включает экспорт",
                 !runWs.Graph.IsEvaluationStale && runExport.IsEnabled &&
                 runWs.Graph.Result!.Lines[2].End.X == 150);
+
+            // v0.4: open and render extended benchmark graphs in WPF editor
+            var trussN = Workspace.Open("examples/parametric-truss.json");
+            Render(new EditorView(trussN), folder, "parametric-truss", 1440, 865);
+            Check("Открыта параметрическая ферма с переменным числом секций",
+                trussN.Graph.Error == null && trussN.Graph.Result!.Lines.Count == 13);
+            var gridWs = Workspace.Open("examples/column-grid.json");
+            Render(new EditorView(gridWs), folder, "column-grid", 1440, 865);
+            Check("Открыта сетка колонн (12 окружностей)",
+                gridWs.Graph.Error == null && gridWs.Graph.Result!.Circles.Count == 12);
 
             return 0;
         }

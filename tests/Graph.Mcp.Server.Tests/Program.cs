@@ -82,14 +82,18 @@ internal static class Program
                 Check(ping["result"] != null && ping["error"] == null);
             });
 
-            Test("tools/list возвращает 6 стартовых инструментов", () =>
+            Test("tools/list возвращает 8 инструментов v0.4", () =>
             {
                 var list = Send(nextId++, "tools/list");
                 var tools = list["result"]!["tools"]!.AsArray()
                     .Select(t => (string)t!["name"]!)
                     .ToHashSet(StringComparer.Ordinal);
-                var expected = new[] { "node_search", "node_describe", "graph_get", "graph_validate", "graph_evaluate", "graph_preview" };
-                Check(expected.All(tools.Contains) && tools.Count == 6);
+                var expected = new[]
+                {
+                    "node_search", "node_describe", "graph_get", "graph_validate",
+                    "graph_evaluate", "graph_preview", "graph_propose_changes", "graph_generate_proposal"
+                };
+                Check(expected.All(tools.Contains) && tools.Count == 8);
             });
 
             Test("node_search и node_describe", () =>
@@ -98,7 +102,7 @@ internal static class Program
                 var sc = search["result"]!["structuredContent"]!;
                 Check(!(bool)search["result"]!["isError"]!);
                 var found = sc["nodes"]!.AsArray().Select(n => (string)n!["type"]!).ToArray();
-                Check(found.SequenceEqual(new[] { "Point", "Line" }));
+                Check(found.Contains("Point") && found.Contains("Line") && found.Contains("Circle") && found.Contains("Polyline"));
 
                 var desc = Send(nextId++, "tools/call", new { name = "node_describe", arguments = new { type = "Point" } });
                 var inputs = desc["result"]!["structuredContent"]!["node"]!["inputs"]!.AsArray();
@@ -235,6 +239,49 @@ internal static class Program
                 Check((bool)sc["valid"]!);
                 Check((double)sc["bounds"]!["width"]! == 120 && (double)sc["bounds"]!["height"]! == 35);
                 Check(((string)sc["svg"]!).StartsWith("<svg", StringComparison.Ordinal));
+            });
+
+            Test("graph_propose_changes (diff + защита ревизии) и graph_generate_proposal", () =>
+            {
+                var prop = Send(nextId++, "tools/call", new
+                {
+                    name = "graph_propose_changes",
+                    arguments = new
+                    {
+                        documentId = loadedDocId,
+                        baseRevision = 0,
+                        commands = new object[]
+                        {
+                            new { op = "setNumber", id = "half", value = 80 }
+                        }
+                    }
+                });
+                var psc = prop["result"]!["structuredContent"]!;
+                Check(!(bool)prop["result"]!["isError"]! && (bool)psc["valid"]!);
+                Check((double)psc["bounds"]!["width"]! == 160);
+                Check((string?)psc["diff"]!["modifiedNodes"]![0]! == "half");
+
+                var stale = Send(nextId++, "tools/call", new
+                {
+                    name = "graph_propose_changes",
+                    arguments = new
+                    {
+                        documentId = loadedDocId,
+                        baseRevision = 99,
+                        commands = new object[] { new { op = "setNumber", id = "half", value = 80 } }
+                    }
+                });
+                Check((bool)stale["result"]!["isError"]! && (string?)stale["result"]!["structuredContent"]!["error"]!["code"] == "stale_revision");
+
+                var gen = Send(nextId++, "tools/call", new
+                {
+                    name = "graph_generate_proposal",
+                    arguments = new { description = "Создай ферму пролётом 12 м высотой 1.5 м с 8 секциями" }
+                });
+                var gsc = gen["result"]!["structuredContent"]!;
+                Check(!(bool)gen["result"]!["isError"]! && (string?)gsc["templateUsed"] == "parametric_truss");
+                Check((int)gsc["evaluation"]!["lines"]!.AsArray().Count == 25);
+                Check((double)gsc["bounds"]!["width"]! == 12000);
             });
 
             Test("L0-L1 защита от path traversal", () =>
