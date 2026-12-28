@@ -7,6 +7,7 @@
   <ItemGroup>
     <!-- Ship a single command DLL without a separate assembly resolver in nanoCAD. -->
     <Compile Include="../Graph.Core/*.cs" Link="Core/%(Filename)%(Extension)" />
+    <Compile Include="../Graph.CadBridge/*.cs" Link="CadBridge/%(Filename)%(Extension)" />
     <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
     <Reference Include="hostmgd" HintPath="$(NanoCadRefs)\hostmgd.dll" Private="false" />
     <Reference Include="hostdbmgd" HintPath="$(NanoCadRefs)\hostdbmgd.dll" Private="false" />

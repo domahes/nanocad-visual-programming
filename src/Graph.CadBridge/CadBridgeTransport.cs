@@ -1,0 +1,387 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Graph.CadBridge;
+
+public static class CadBridgeFraming
+{
+    public static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    public static async Task WriteAsync<T>(Stream stream, T payload, CancellationToken ct)
+    {
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+        if (json.Length > CadBridgeConstants.MaxMessageBytes)
+            throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest,
+                $"Message size {json.Length} exceeds limit {CadBridgeConstants.MaxMessageBytes}.");
+        byte[] header = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(header, json.Length);
+        await stream.WriteAsync(header, 0, header.Length, ct).ConfigureAwait(false);
+        await stream.WriteAsync(json, 0, json.Length, ct).ConfigureAwait(false);
+        await stream.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    public static async Task<T?> ReadAsync<T>(Stream stream, CancellationToken ct)
+    {
+        byte[] header = new byte[4];
+        bool hasHeader = await ReadExactAsync(stream, header, 4, ct).ConfigureAwait(false);
+        if (!hasHeader) return default;
+        int length = BinaryPrimitives.ReadInt32LittleEndian(header);
+        if (length <= 0 || length > CadBridgeConstants.MaxMessageBytes)
+            throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest,
+                $"Invalid frame length {length}.");
+        byte[] body = new byte[length];
+        bool hasBody = await ReadExactAsync(stream, body, length, ct).ConfigureAwait(false);
+        if (!hasBody)
+            throw new CadBridgeException(CadBridgeErrorCodes.Disconnected,
+                "Connection closed before message body finished.");
+        return JsonSerializer.Deserialize<T>(body, JsonOptions);
+    }
+
+    private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, int count, CancellationToken ct)
+    {
+        int offset = 0;
+        while (offset < count)
+        {
+            int read = await stream.ReadAsync(buffer, offset, count - offset, ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                if (offset == 0) return false;
+                throw new CadBridgeException(CadBridgeErrorCodes.Disconnected,
+                    "Unexpected end of stream.");
+            }
+            offset += read;
+        }
+        return true;
+    }
+}
+
+public sealed class CadBridgeServer : IDisposable
+{
+    private static readonly string[] WritePrefixes =
+    {
+        "cad/draw", "cad/write", "cad/apply", "cad/create",
+        "cad/delete", "cad/modify", "cad/update", "cad/set"
+    };
+
+    private readonly ICadReadAdapter _adapter;
+    private readonly string _pipeName;
+    private readonly Func<Func<object?>, CancellationToken, Task<object?>>? _dispatcher;
+    private readonly CancellationTokenSource _cts = new();
+    private Task? _loopTask;
+    private int _started;
+    private int _disposed;
+
+    public string PipeName => _pipeName;
+    public bool IsRunning => _loopTask != null && !_loopTask.IsCompleted && !_cts.IsCancellationRequested;
+
+    public CadBridgeServer(
+        ICadReadAdapter adapter,
+        string pipeName = CadBridgeConstants.DefaultPipeName,
+        Func<Func<object?>, CancellationToken, Task<object?>>? dispatcher = null)
+    {
+        _adapter = adapter ?? throw new ArgumentNullException(nameof(adapter));
+        if (string.IsNullOrWhiteSpace(pipeName))
+            throw new ArgumentException("Pipe name cannot be empty.", nameof(pipeName));
+        _pipeName = pipeName;
+        _dispatcher = dispatcher;
+    }
+
+    public void Start()
+    {
+        if (Interlocked.Exchange(ref _started, 1) != 0) return;
+        _loopTask = Task.Run(() => AcceptLoopAsync(_cts.Token));
+    }
+
+    public void Stop()
+    {
+        if (_cts.IsCancellationRequested) return;
+        _cts.Cancel();
+        try
+        {
+            // Unblock WaitForConnectionAsync if listening.
+            using var wake = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            wake.Connect(50);
+        }
+        catch { /* Server may already be stopped or busy. */ }
+        try { _loopTask?.Wait(1000); } catch { /* Ignore shutdown cancellation. */ }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Stop();
+        _cts.Dispose();
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            NamedPipeServerStream? pipe = null;
+            try
+            {
+                pipe = new NamedPipeServerStream(
+                    _pipeName,
+                    PipeDirection.InOut,
+                    1,
+                    PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous);
+
+                await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) break;
+                await HandleConnectionAsync(pipe, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception)
+            {
+                // Keep listening across transient client disconnects/errors.
+                if (ct.IsCancellationRequested) break;
+                await Task.Delay(50, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (pipe != null)
+                {
+                    try { pipe.Dispose(); } catch { }
+                }
+            }
+        }
+    }
+
+    private async Task HandleConnectionAsync(NamedPipeServerStream pipe, CancellationToken ct)
+    {
+        CadBridgeRequest? request;
+        try
+        {
+            request = await CadBridgeFraming.ReadAsync<CadBridgeRequest>(pipe, ct).ConfigureAwait(false);
+        }
+        catch (CadBridgeException ex)
+        {
+            await TryWriteAsync(pipe, Fail("", ex.Code, ex.Message), ct).ConfigureAwait(false);
+            return;
+        }
+        catch (JsonException ex)
+        {
+            await TryWriteAsync(pipe, Fail("", CadBridgeErrorCodes.InvalidRequest, ex.Message), ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (request == null) return; // Wake-up ping on shutdown.
+        CadBridgeResponse response = await ProcessAsync(request, ct).ConfigureAwait(false);
+        await TryWriteAsync(pipe, response, ct).ConfigureAwait(false);
+    }
+
+    private async Task<CadBridgeResponse> ProcessAsync(CadBridgeRequest request, CancellationToken ct)
+    {
+        string id = request.Id ?? "";
+        if (request.ProtocolVersion != CadBridgeConstants.ProtocolVersion)
+        {
+            return Fail(id, CadBridgeErrorCodes.UnsupportedProtocol,
+                $"Unsupported protocol version {request.ProtocolVersion}; expected {CadBridgeConstants.ProtocolVersion}.");
+        }
+        if (string.IsNullOrWhiteSpace(request.Method))
+            return Fail(id, CadBridgeErrorCodes.InvalidRequest, "Missing method name.");
+
+        foreach (string prefix in WritePrefixes)
+        {
+            if (request.Method.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return Fail(id, CadBridgeErrorCodes.ReadOnlyViolation,
+                    $"Method '{request.Method}' is forbidden: v0.5A bridge is read-only.");
+            }
+        }
+
+        Func<object?> action;
+        try
+        {
+            action = request.Method switch
+            {
+                CadBridgeConstants.MethodPing => () => _adapter.Ping(),
+                CadBridgeConstants.MethodGetDocument => () =>
+                {
+                    var p = DeserializeParams<CadDocumentRequestParams>(request.Params);
+                    return _adapter.GetDocument(p?.ExpectedDocumentId);
+                },
+                CadBridgeConstants.MethodGetLayers => () =>
+                {
+                    var p = DeserializeParams<CadDocumentRequestParams>(request.Params);
+                    return _adapter.GetLayers(p?.ExpectedDocumentId);
+                },
+                CadBridgeConstants.MethodGetSelection => () =>
+                {
+                    var p = DeserializeParams<CadSelectionRequestParams>(request.Params);
+                    return _adapter.GetSelection(p?.ExpectedDocumentId, p?.IncludeModelWhenEmpty ?? false);
+                },
+                _ => throw new CadBridgeException(CadBridgeErrorCodes.UnknownMethod,
+                    $"Unknown method '{request.Method}'.")
+            };
+        }
+        catch (CadBridgeException ex)
+        {
+            return Fail(id, ex.Code, ex.Message);
+        }
+        catch (JsonException ex)
+        {
+            return Fail(id, CadBridgeErrorCodes.InvalidRequest, $"Invalid params: {ex.Message}");
+        }
+
+        try
+        {
+            object? result = _dispatcher != null
+                ? await _dispatcher(action, ct).ConfigureAwait(false)
+                : await Task.Run(action, ct).ConfigureAwait(false);
+            JsonElement payload = JsonSerializer.SerializeToElement(result, CadBridgeFraming.JsonOptions);
+            return new CadBridgeResponse(CadBridgeConstants.ProtocolVersion, id, true, payload, null);
+        }
+        catch (CadBridgeException ex)
+        {
+            return Fail(id, ex.Code, ex.Message);
+        }
+        catch (OperationCanceledException)
+        {
+            return Fail(id, CadBridgeErrorCodes.Timeout, "Request cancelled or timed out.");
+        }
+        catch (Exception ex)
+        {
+            return Fail(id, CadBridgeErrorCodes.InternalError, ex.Message);
+        }
+    }
+
+    private static T? DeserializeParams<T>(JsonElement? element)
+    {
+        if (element == null || element.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+            return default;
+        return element.Value.Deserialize<T>(CadBridgeFraming.JsonOptions);
+    }
+
+    private static CadBridgeResponse Fail(string id, string code, string message) =>
+        new(CadBridgeConstants.ProtocolVersion, id, false, null, new CadBridgeError(code, message));
+
+    private static async Task TryWriteAsync(Stream stream, CadBridgeResponse response, CancellationToken ct)
+    {
+        try { await CadBridgeFraming.WriteAsync(stream, response, ct).ConfigureAwait(false); }
+        catch { /* Client may already have disconnected after timeout. */ }
+    }
+}
+
+public sealed class CadBridgeClient
+{
+    private readonly string _pipeName;
+    private readonly int _connectTimeoutMs;
+    private readonly int _requestTimeoutMs;
+
+    public string PipeName => _pipeName;
+
+    public CadBridgeClient(
+        string pipeName = CadBridgeConstants.DefaultPipeName,
+        int connectTimeoutMs = CadBridgeConstants.DefaultConnectTimeoutMs,
+        int requestTimeoutMs = CadBridgeConstants.DefaultRequestTimeoutMs)
+    {
+        if (string.IsNullOrWhiteSpace(pipeName))
+            throw new ArgumentException("Pipe name cannot be empty.", nameof(pipeName));
+        _pipeName = pipeName;
+        _connectTimeoutMs = connectTimeoutMs;
+        _requestTimeoutMs = requestTimeoutMs;
+    }
+
+    public async Task<CadPingInfo> PingAsync(CancellationToken ct = default) =>
+        await InvokeAsync<CadPingInfo>(CadBridgeConstants.MethodPing, null, ct).ConfigureAwait(false);
+
+    public async Task<CadDocumentInfo> GetDocumentAsync(string? expectedDocumentId = null, CancellationToken ct = default) =>
+        await InvokeAsync<CadDocumentInfo>(
+            CadBridgeConstants.MethodGetDocument,
+            new CadDocumentRequestParams(expectedDocumentId),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadLayerInfo[]> GetLayersAsync(string? expectedDocumentId = null, CancellationToken ct = default) =>
+        await InvokeAsync<CadLayerInfo[]>(
+            CadBridgeConstants.MethodGetLayers,
+            new CadDocumentRequestParams(expectedDocumentId),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadSelectionSnapshot> GetSelectionAsync(
+        string? expectedDocumentId = null,
+        bool includeModelWhenEmpty = false,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadSelectionSnapshot>(
+            CadBridgeConstants.MethodGetSelection,
+            new CadSelectionRequestParams(expectedDocumentId, includeModelWhenEmpty),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadBridgeResponse> SendRawAsync(CadBridgeRequest request, CancellationToken ct = default)
+    {
+        using var pipe = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        try
+        {
+            await pipe.ConnectAsync(_connectTimeoutMs, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new CadBridgeException(CadBridgeErrorCodes.Timeout,
+                $"Timed out connecting to pipe '{_pipeName}'.", ex);
+        }
+        catch (IOException ex)
+        {
+            throw new CadBridgeException(CadBridgeErrorCodes.Disconnected,
+                $"Unable to connect to pipe '{_pipeName}': {ex.Message}", ex);
+        }
+
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(_requestTimeoutMs);
+        try
+        {
+            await CadBridgeFraming.WriteAsync(pipe, request, reqCts.Token).ConfigureAwait(false);
+            var response = await CadBridgeFraming.ReadAsync<CadBridgeResponse>(pipe, reqCts.Token).ConfigureAwait(false);
+            if (response == null)
+                throw new CadBridgeException(CadBridgeErrorCodes.Disconnected,
+                    "Bridge closed connection without sending a response.");
+            return response;
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            throw new CadBridgeException(CadBridgeErrorCodes.Timeout,
+                $"Request '{request.Method}' timed out after {_requestTimeoutMs} ms.", ex);
+        }
+        catch (IOException ex)
+        {
+            throw new CadBridgeException(CadBridgeErrorCodes.Disconnected,
+                $"Bridge connection lost: {ex.Message}", ex);
+        }
+    }
+
+    private async Task<T> InvokeAsync<T>(string method, object? parameters, CancellationToken ct)
+    {
+        JsonElement? paramElement = parameters != null
+            ? JsonSerializer.SerializeToElement(parameters, CadBridgeFraming.JsonOptions)
+            : null;
+        var req = new CadBridgeRequest(
+            CadBridgeConstants.ProtocolVersion,
+            Guid.NewGuid().ToString("N"),
+            method,
+            paramElement);
+        var resp = await SendRawAsync(req, ct).ConfigureAwait(false);
+        if (!resp.Ok)
+        {
+            var err = resp.Error ?? new CadBridgeError(CadBridgeErrorCodes.InternalError, "Unknown bridge error.");
+            throw new CadBridgeException(err.Code, err.Message);
+        }
+        if (resp.Result == null)
+            throw new CadBridgeException(CadBridgeErrorCodes.InternalError, "Empty result payload.");
+        return resp.Result.Value.Deserialize<T>(CadBridgeFraming.JsonOptions)
+            ?? throw new CadBridgeException(CadBridgeErrorCodes.InternalError, "Failed to deserialize result.");
+    }
+}

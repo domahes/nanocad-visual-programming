@@ -1,0 +1,266 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using Graph.CadBridge;
+
+namespace Graph.CadBridge.Tests;
+
+internal static class Program
+{
+    private static int _passed;
+
+    private static async Task<int> Main()
+    {
+        try
+        {
+            await Test("Handshake (cad/ping) и свойства документа (только чтение)", TestPingAndDocumentAsync);
+            await Test("Чтение слоёв с флагами видимости/заморозки/блокировки", TestLayersAsync);
+            await Test("Снимок выборки и точные суммы длин по слоям", TestSelectionAndLayerSumsAsync);
+            await Test("Переключение между выборкой и полным пространством модели", TestModelFallbackAsync);
+            await Test("Отказ при смене активного документа (document_mismatch)", TestDocumentSwitchRejectionAsync);
+            await Test("Запрет методов записи, неизвестных команд и неверной версии протокола", TestSecurityAndProtocolErrorsAsync);
+            await Test("Обработка тайм-аута и восстановление сервера после задержки", TestTimeoutAndRecoveryAsync);
+            await Test("Чистый отказ при отсутствии/остановке канала (disconnected/timeout)", TestDisconnectHandlingAsync);
+            await Test("Передача ошибки host_busy из диспетчера хоста", TestDispatcherHostBusyAsync);
+
+            Console.WriteLine($"Пройдено {_passed} из {_passed}");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"FAIL: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static async Task Test(string name, Func<Task> body)
+    {
+        await body();
+        _passed++;
+        Console.WriteLine("OK  " + name);
+    }
+
+    private static string UniquePipe() => $"nvp-cad-test-{Guid.NewGuid():N}";
+
+    private static FakeCadReadAdapter BuildSampleAdapter()
+    {
+        var adapter = new FakeCadReadAdapter();
+        adapter.AddDocument(
+            documentId: "doc-1",
+            name: "control-plan.dwg",
+            layers: new[]
+            {
+                new CadLayerInfo("0", false, false, false, 7),
+                new CadLayerInfo("Walls", false, false, true, 1),
+                new CadLayerInfo("Columns", false, true, false, 3),
+                new CadLayerInfo("Arcs", true, false, false, 5)
+            },
+            modelEntities: new[]
+            {
+                new CadEntitySnapshot("101", "Line", "Walls", 1, Length: 6000, Area: null, Closed: false,
+                    Start: new CadPoint2(0, 0), End: new CadPoint2(6000, 0)),
+                new CadEntitySnapshot("102", "Line", "Walls", 1, Length: 4000, Area: null, Closed: false,
+                    Start: new CadPoint2(6000, 0), End: new CadPoint2(6000, 4000)),
+                new CadEntitySnapshot("103", "Circle", "Columns", 3,
+                    Length: 2 * Math.PI * 250, Area: Math.PI * 250 * 250, Closed: true,
+                    Center: new CadPoint2(0, 0), Radius: 250),
+                new CadEntitySnapshot("104", "Arc", "Arcs", 5,
+                    Length: Math.PI * 5, Area: null, Closed: false,
+                    Center: new CadPoint2(20, 20), Radius: 10, StartAngleDeg: 0, EndAngleDeg: 90)
+            },
+            selectionHandles: new[] { "101", "102", "103" },
+            makeActive: true,
+            bind: true);
+
+        adapter.AddDocument(
+            documentId: "doc-2",
+            name: "other.dwg",
+            layers: new[] { new CadLayerInfo("0", false, false, false, 7) },
+            modelEntities: Array.Empty<CadEntitySnapshot>(),
+            makeActive: false,
+            bind: false);
+
+        return adapter;
+    }
+
+    private static async Task TestPingAndDocumentAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+
+        var client = new CadBridgeClient(pipe);
+        var ping = await client.PingAsync();
+        Check(ping.ProtocolVersion == CadBridgeConstants.ProtocolVersion);
+        Check(ping.ReadOnly);
+        Check(ping.BoundDocumentId == "doc-1");
+        Check(ping.ActiveDocument?.DocumentId == "doc-1");
+
+        var doc = await client.GetDocumentAsync("doc-1");
+        Check(doc.Name == "control-plan.dwg");
+        Check(doc.ReadOnly);
+        Check(doc.LayerCount == 4 && doc.ModelEntityCount == 4 && doc.SelectionCount == 3);
+    }
+
+    private static async Task TestLayersAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+
+        var layers = await new CadBridgeClient(pipe).GetLayersAsync("doc-1");
+        Check(layers.Length == 4);
+        var walls = layers.Single(l => l.Name == "Walls");
+        var cols = layers.Single(l => l.Name == "Columns");
+        var arcs = layers.Single(l => l.Name == "Arcs");
+        Check(walls.IsLocked && !walls.IsOff && walls.ColorIndex == 1);
+        Check(cols.IsFrozen && cols.ColorIndex == 3);
+        Check(arcs.IsOff && arcs.ColorIndex == 5);
+    }
+
+    private static async Task TestSelectionAndLayerSumsAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+
+        var snap = await new CadBridgeClient(pipe).GetSelectionAsync("doc-1");
+        Check(snap.DocumentId == "doc-1" && snap.Scope == "selection");
+        Check(snap.Entities.Count == 3);
+        Check(snap.LayerSummaries.Count == 2);
+
+        var walls = snap.LayerSummaries.Single(s => s.Layer == "Walls");
+        var cols = snap.LayerSummaries.Single(s => s.Layer == "Columns");
+        Check(walls.EntityCount == 2 && Near(walls.TotalLength, 10000));
+        Check(cols.EntityCount == 1 && Near(cols.TotalLength, 2 * Math.PI * 250));
+        Check(Near(snap.TotalLength, 10000 + 2 * Math.PI * 250));
+    }
+
+    private static async Task TestModelFallbackAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        adapter.SetSelection("doc-1", Array.Empty<string>());
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+
+        var client = new CadBridgeClient(pipe);
+        var emptySel = await client.GetSelectionAsync("doc-1", includeModelWhenEmpty: false);
+        Check(emptySel.Scope == "selection" && emptySel.Entities.Count == 0 && emptySel.TotalLength == 0);
+
+        var modelSnap = await client.GetSelectionAsync("doc-1", includeModelWhenEmpty: true);
+        Check(modelSnap.Scope == "model" && modelSnap.Entities.Count == 4);
+        Check(Near(modelSnap.TotalLength, 10000 + 2 * Math.PI * 250 + Math.PI * 5));
+    }
+
+    private static async Task TestDocumentSwitchRejectionAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+
+        var client = new CadBridgeClient(pipe);
+        adapter.SwitchDocument("doc-2");
+        await ExpectError(() => client.GetSelectionAsync("doc-1"), CadBridgeErrorCodes.DocumentMismatch);
+        await ExpectError(() => client.GetLayersAsync("doc-2"), CadBridgeErrorCodes.DocumentMismatch);
+
+        adapter.BoundDocumentId = null;
+        await ExpectError(() => client.GetDocumentAsync("doc-1"), CadBridgeErrorCodes.DocumentMismatch);
+        var doc2 = await client.GetDocumentAsync("doc-2");
+        Check(doc2.DocumentId == "doc-2");
+    }
+
+    private static async Task TestSecurityAndProtocolErrorsAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+
+        var client = new CadBridgeClient(pipe);
+        foreach (var forbidden in new[] { "cad/draw", "cad/apply_plan", "cad/delete_entity", "cad/modify_layer" })
+        {
+            var resp = await client.SendRawAsync(new CadBridgeRequest(CadBridgeConstants.ProtocolVersion, "1", forbidden));
+            Check(!resp.Ok && resp.Error?.Code == CadBridgeErrorCodes.ReadOnlyViolation);
+        }
+
+        var unknown = await client.SendRawAsync(new CadBridgeRequest(CadBridgeConstants.ProtocolVersion, "2", "cad/magic"));
+        Check(!unknown.Ok && unknown.Error?.Code == CadBridgeErrorCodes.UnknownMethod);
+
+        var badVer = await client.SendRawAsync(new CadBridgeRequest(99, "3", CadBridgeConstants.MethodPing));
+        Check(!badVer.Ok && badVer.Error?.Code == CadBridgeErrorCodes.UnsupportedProtocol);
+    }
+
+    private static async Task TestTimeoutAndRecoveryAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        adapter.SimulatedDelayMs = 800;
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+
+        var fastClient = new CadBridgeClient(pipe, connectTimeoutMs: 500, requestTimeoutMs: 180);
+        await ExpectError(() => fastClient.GetDocumentAsync("doc-1"), CadBridgeErrorCodes.Timeout);
+
+        adapter.SimulatedDelayMs = 0;
+        await Task.Delay(900); // allow previous timed-out server thread to finish cleanly
+        var doc = await new CadBridgeClient(pipe).GetDocumentAsync("doc-1");
+        Check(doc.DocumentId == "doc-1");
+    }
+
+    private static async Task TestDisconnectHandlingAsync()
+    {
+        string pipe = UniquePipe();
+        var client = new CadBridgeClient(pipe, connectTimeoutMs: 150, requestTimeoutMs: 200);
+        await ExpectError(() => client.PingAsync(), CadBridgeErrorCodes.Timeout, CadBridgeErrorCodes.Disconnected);
+
+        var adapter = BuildSampleAdapter();
+        using (var server = new CadBridgeServer(adapter, pipe))
+        {
+            server.Start();
+            var ping = await new CadBridgeClient(pipe).PingAsync();
+            Check(ping.ProtocolVersion == 1);
+        }
+        await ExpectError(() => client.PingAsync(), CadBridgeErrorCodes.Timeout, CadBridgeErrorCodes.Disconnected);
+    }
+
+    private static async Task TestDispatcherHostBusyAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        string pipe = UniquePipe();
+        using var server = new CadBridgeServer(
+            adapter,
+            pipe,
+            dispatcher: (_, _) => Task.FromException<object?>(
+                new CadBridgeException(CadBridgeErrorCodes.HostBusy, "nanoCAD is busy.")));
+        server.Start();
+
+        await ExpectError(() => new CadBridgeClient(pipe).GetDocumentAsync("doc-1"), CadBridgeErrorCodes.HostBusy);
+    }
+
+    private static async Task ExpectError(Func<Task> action, params string[] expectedCodes)
+    {
+        try
+        {
+            await action();
+            throw new Exception($"Expected CadBridgeException ({string.Join("|", expectedCodes)}) but succeeded.");
+        }
+        catch (CadBridgeException ex) when (expectedCodes.Contains(ex.Code, StringComparer.Ordinal))
+        {
+            // Expected.
+        }
+    }
+
+    private static bool Near(double actual, double expected) => Math.Abs(actual - expected) < 1e-6;
+
+    private static void Check(bool ok, [CallerArgumentExpression("ok")] string? expr = null)
+    {
+        if (!ok) throw new Exception($"Assertion failed: {expr}");
+    }
+}

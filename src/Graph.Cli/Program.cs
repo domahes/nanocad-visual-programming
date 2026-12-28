@@ -1,7 +1,9 @@
 using System;
 using System.IO;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using Graph.CadBridge;
 using Graph.Core;
 
 namespace Graph.Cli;
@@ -11,9 +13,13 @@ internal static class Program
     private static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+        if (args.Length > 0 && string.Equals(args[0], "cad-inspect", StringComparison.OrdinalIgnoreCase))
+            return RunCadInspect(args);
+
         if (args.Length != 1 && (args.Length != 3 || args[1] != "--svg"))
         {
             Console.Error.WriteLine("Graph.Cli <graph.json> [--svg <preview.svg>]");
+            Console.Error.WriteLine("Graph.Cli cad-inspect [--pipe <name>] [--doc <documentId>] [--model] [--json]");
             return 2;
         }
         try
@@ -47,6 +53,78 @@ internal static class Program
                                   or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             Console.Error.WriteLine(e.Message);
+            return 1;
+        }
+    }
+
+    private static int RunCadInspect(string[] args)
+    {
+        string pipeName = CadBridgeConstants.DefaultPipeName;
+        string? expectedDoc = null;
+        bool includeModel = false;
+        bool asJson = false;
+
+        for (int i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--pipe" when i + 1 < args.Length:
+                    pipeName = args[++i];
+                    break;
+                case "--doc" when i + 1 < args.Length:
+                    expectedDoc = args[++i];
+                    break;
+                case "--model":
+                    includeModel = true;
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    Console.Error.WriteLine($"Неизвестный аргумент: {args[i]}");
+                    Console.Error.WriteLine("Graph.Cli cad-inspect [--pipe <name>] [--doc <documentId>] [--model] [--json]");
+                    return 2;
+            }
+        }
+
+        try
+        {
+            var client = new CadBridgeClient(pipeName);
+            var ping = client.PingAsync().GetAwaiter().GetResult();
+            var doc = client.GetDocumentAsync(expectedDoc).GetAwaiter().GetResult();
+            var layers = client.GetLayersAsync(doc.DocumentId).GetAwaiter().GetResult();
+            var selection = client.GetSelectionAsync(doc.DocumentId, includeModel).GetAwaiter().GetResult();
+
+            if (asJson)
+            {
+                var payload = new { ping, document = doc, layers, selection };
+                Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    WriteIndented = true,
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                }));
+                return 0;
+            }
+
+            Console.WriteLine($"Мост: {ping.Host} (протокол v{ping.ProtocolVersion}, readOnly={ping.ReadOnly})");
+            Console.WriteLine($"Документ: {doc.Name} (id={doc.DocumentId})");
+            Console.WriteLine($"Слоёв: {layers.Length}, объектов в модели: {doc.ModelEntityCount}, область чтения: {selection.Scope}");
+            foreach (var layer in layers)
+                Console.WriteLine($"  слой «{layer.Name}» (color={layer.ColorIndex}, off={layer.IsOff}, frozen={layer.IsFrozen}, locked={layer.IsLocked})");
+            Console.WriteLine($"Прочитано объектов: {selection.Entities.Count}, суммарная длина: {selection.TotalLength:0.####}");
+            foreach (var summary in selection.LayerSummaries)
+                Console.WriteLine($"  итог по слою «{summary.Layer}»: объектов {summary.EntityCount}, длина {summary.TotalLength:0.####}, площадь {summary.TotalArea:0.####}");
+            return 0;
+        }
+        catch (CadBridgeException ex)
+        {
+            Console.Error.WriteLine($"[{ex.Code}] {ex.Message}");
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[internal_error] {ex.Message}");
             return 1;
         }
     }

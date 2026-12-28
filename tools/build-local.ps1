@@ -38,6 +38,7 @@ function Build-GraphAssembly(
     $name = Split-Path -Leaf $project
     $folders = @($project)
     if ($LinkCore) { $folders += 'src/Graph.Core' }
+    if ($name -eq 'Graph.NanoCad') { $folders += 'src/Graph.CadBridge' }
     $trees = foreach ($folder in $folders) {
         foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $folder) -Filter '*.cs' -File) {
             [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file.FullName), $parse, $file.FullName)
@@ -72,9 +73,11 @@ function Build-GraphAssembly(
 }
 
 Add-RuntimeReferences 'Microsoft.NETCore.App'
+Build-GraphAssembly 'src/Graph.CadBridge' 'DynamicallyLinkedLibrary'
+Build-GraphAssembly 'tests/Graph.CadBridge.Tests' -ProjectReferences 'Graph.CadBridge'
 Build-GraphAssembly 'tests/Graph.Tests' -LinkCore
-Build-GraphAssembly 'src/Graph.Cli' -LinkCore
-Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Cli'
+Build-GraphAssembly 'src/Graph.Cli' -LinkCore -ProjectReferences 'Graph.CadBridge'
+Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Cli', 'Graph.CadBridge'
 
 if ($Editor -or $Mcp) {
     Build-GraphAssembly 'src/Graph.Core' 'DynamicallyLinkedLibrary'

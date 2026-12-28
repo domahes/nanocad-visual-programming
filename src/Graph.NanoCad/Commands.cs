@@ -15,6 +15,62 @@ public sealed class Commands
     [CommandMethod("NVPDRAW")]
     public void Draw() => Run(draw: true);
 
+    [CommandMethod("NVPBRIDGE", CommandFlags.Session | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
+    public void StartBridge()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        try
+        {
+            var (docId, name, pipe) = CadReadBridge.StartOrRebind(doc);
+            doc.Editor.WriteMessage(
+                $"\nNVP мост (только чтение) запущен: канал={pipe}, документ={name}, id={docId}");
+        }
+        catch (System.Exception e)
+        {
+            doc.Editor.WriteMessage($"\nОшибка запуска NVP моста — {e.Message}");
+        }
+    }
+
+    [CommandMethod("NVPBRIDGESTOP", CommandFlags.Session | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
+    public void StopBridge()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        bool stopped = CadReadBridge.Stop();
+        doc?.Editor.WriteMessage(stopped
+            ? "\nNVP мост остановлен."
+            : "\nNVP мост не был запущен.");
+    }
+
+    [CommandMethod("NVPSELECT", CommandFlags.UsePickSet | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
+    public void CaptureSelection()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        try
+        {
+            var res = doc.Editor.GetSelection(new PromptSelectionOptions
+            {
+                MessageForAdding = "\nВыберите объекты для чтения через NVP мост: "
+            });
+            if (res.Status != PromptStatus.OK || res.Value == null)
+            {
+                doc.Editor.WriteMessage("\nВыборка не изменена.");
+                return;
+            }
+            var snapshot = CadReadBridge.CaptureInteractiveSelection(doc, res.Value.GetObjectIds());
+            doc.Editor.WriteMessage(
+                $"\nЗафиксирована выборка: {snapshot.Entities.Count} объектов, суммарная длина {snapshot.TotalLength:0.####} (id={snapshot.DocumentId})");
+            foreach (var layer in snapshot.LayerSummaries)
+                doc.Editor.WriteMessage(
+                    $"\n  слой «{layer.Layer}»: объектов {layer.EntityCount}, длина {layer.TotalLength:0.####}");
+        }
+        catch (System.Exception e)
+        {
+            doc.Editor.WriteMessage($"\nОшибка выборки NVP — {e.Message}");
+        }
+    }
+
     private static void Run(bool draw)
     {
         Document doc = Application.DocumentManager.MdiActiveDocument;
