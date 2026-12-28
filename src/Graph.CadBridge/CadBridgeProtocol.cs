@@ -17,6 +17,8 @@ public static class CadBridgeConstants
     public const string MethodGetDocument = "cad/get_document";
     public const string MethodGetLayers = "cad/get_layers";
     public const string MethodGetSelection = "cad/get_selection";
+    public const string MethodPreviewShow = "cad/preview_show";
+    public const string MethodPreviewClear = "cad/preview_clear";
 }
 
 public static class CadBridgeErrorCodes
@@ -122,6 +124,31 @@ public sealed record CadSelectionRequestParams(
     string? ExpectedDocumentId = null,
     bool IncludeModelWhenEmpty = false);
 
+public sealed record CadPreviewEntity(
+    string Type,
+    CadPoint2? Start = null,
+    CadPoint2? End = null,
+    CadPoint2? Center = null,
+    double? Radius = null,
+    double? StartAngleDeg = null,
+    double? EndAngleDeg = null,
+    IReadOnlyList<CadPoint2>? Points = null,
+    bool Closed = false);
+
+public sealed record CadPreviewShowParams(
+    string? ExpectedDocumentId,
+    IReadOnlyList<CadPreviewEntity> Entities,
+    int ColorIndex = 4,
+    int LeaseMs = 0);
+
+public sealed record CadPreviewStatus(
+    string DocumentId,
+    bool Active,
+    int EntityCount,
+    int Generation,
+    int ModelEntityCount,
+    int DbMod);
+
 public static class CadBridgeMetrics
 {
     public static IReadOnlyList<CadLayerSummary> SummarizeByLayer(IEnumerable<CadEntitySnapshot> entities)
@@ -147,4 +174,11 @@ public interface ICadReadAdapter
     CadDocumentInfo GetDocument(string? expectedDocumentId);
     IReadOnlyList<CadLayerInfo> GetLayers(string? expectedDocumentId);
     CadSelectionSnapshot GetSelection(string? expectedDocumentId, bool includeModelWhenEmpty);
+}
+
+public interface ICadPreviewAdapter
+{
+    CadPreviewStatus ShowPreview(string? expectedDocumentId, IReadOnlyList<CadPreviewEntity> entities, int colorIndex, int leaseMs = 0);
+    CadPreviewStatus ClearPreview(string? expectedDocumentId);
+    void ClearAllOnDisconnect();
 }

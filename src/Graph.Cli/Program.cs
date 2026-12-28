@@ -15,11 +15,14 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         if (args.Length > 0 && string.Equals(args[0], "cad-inspect", StringComparison.OrdinalIgnoreCase))
             return RunCadInspect(args);
+        if (args.Length > 0 && string.Equals(args[0], "cad-preview", StringComparison.OrdinalIgnoreCase))
+            return RunCadPreview(args);
 
         if (args.Length != 1 && (args.Length != 3 || args[1] != "--svg"))
         {
             Console.Error.WriteLine("Graph.Cli <graph.json> [--svg <preview.svg>]");
             Console.Error.WriteLine("Graph.Cli cad-inspect [--pipe <name>] [--doc <documentId>] [--model] [--json]");
+            Console.Error.WriteLine("Graph.Cli cad-preview (<graph.json> | --clear) [--pipe <name>] [--doc <documentId>] [--color <aci>] [--lease-ms <ms>] [--json]");
             return 2;
         }
         try
@@ -115,6 +118,119 @@ internal static class Program
             Console.WriteLine($"Прочитано объектов: {selection.Entities.Count}, суммарная длина: {selection.TotalLength:0.####}");
             foreach (var summary in selection.LayerSummaries)
                 Console.WriteLine($"  итог по слою «{summary.Layer}»: объектов {summary.EntityCount}, длина {summary.TotalLength:0.####}, площадь {summary.TotalArea:0.####}");
+            return 0;
+        }
+        catch (CadBridgeException ex)
+        {
+            Console.Error.WriteLine($"[{ex.Code}] {ex.Message}");
+            return 1;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[internal_error] {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int RunCadPreview(string[] args)
+    {
+        string pipeName = CadBridgeConstants.DefaultPipeName;
+        string? expectedDoc = null;
+        string? graphPath = null;
+        bool clear = false;
+        int color = 4;
+        int leaseMs = 0;
+        bool asJson = false;
+
+        for (int i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--pipe" when i + 1 < args.Length:
+                    pipeName = args[++i];
+                    break;
+                case "--doc" when i + 1 < args.Length:
+                    expectedDoc = args[++i];
+                    break;
+                case "--color" when i + 1 < args.Length && int.TryParse(args[++i], out int c):
+                    color = c;
+                    break;
+                case "--lease-ms" when i + 1 < args.Length && int.TryParse(args[++i], out int ms) && ms >= 0:
+                    leaseMs = ms;
+                    break;
+                case "--clear":
+                    clear = true;
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    if (!args[i].StartsWith("--", StringComparison.Ordinal) && graphPath == null)
+                        graphPath = args[i];
+                    else
+                    {
+                        Console.Error.WriteLine($"Неизвестный аргумент: {args[i]}");
+                        return 2;
+                    }
+                    break;
+            }
+        }
+
+        if (!clear && string.IsNullOrWhiteSpace(graphPath))
+        {
+            Console.Error.WriteLine("Укажите путь к графу JSON или --clear.");
+            return 2;
+        }
+
+        try
+        {
+            var client = new CadBridgeClient(pipeName);
+            CadPreviewStatus status;
+            if (clear)
+            {
+                status = client.ClearPreviewAsync(expectedDoc).GetAwaiter().GetResult();
+            }
+            else
+            {
+                var graph = GraphEngine.Load(graphPath!);
+                var entities = new System.Collections.Generic.List<CadPreviewEntity>();
+                foreach (var l in graph.Lines)
+                    entities.Add(new CadPreviewEntity("Line",
+                        Start: new CadPoint2(l.Start.X, l.Start.Y),
+                        End: new CadPoint2(l.End.X, l.End.Y)));
+                foreach (var c in graph.Circles)
+                    entities.Add(new CadPreviewEntity("Circle",
+                        Center: new CadPoint2(c.Center.X, c.Center.Y),
+                        Radius: c.Radius));
+                foreach (var a in graph.Arcs)
+                    entities.Add(new CadPreviewEntity("Arc",
+                        Center: new CadPoint2(a.Center.X, a.Center.Y),
+                        Radius: a.Radius,
+                        StartAngleDeg: a.StartAngleDeg,
+                        EndAngleDeg: a.EndAngleDeg));
+                foreach (var p in graph.Polylines)
+                {
+                    var pts = new System.Collections.Generic.List<CadPoint2>(p.Points.Count);
+                    foreach (var pt in p.Points) pts.Add(new CadPoint2(pt.X, pt.Y));
+                    entities.Add(new CadPreviewEntity("Polyline", Points: pts, Closed: p.Closed));
+                }
+                status = client.ShowPreviewAsync(entities, expectedDoc, color, leaseMs).GetAwaiter().GetResult();
+            }
+
+            if (asJson)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(status, new JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    WriteIndented = true,
+                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+                }));
+            }
+            else
+            {
+                Console.WriteLine(
+                    $"Временная геометрия: active={status.Active}, objects={status.EntityCount}, gen={status.Generation}, modelCount={status.ModelEntityCount}, dbMod={status.DbMod} (id={status.DocumentId})");
+            }
             return 0;
         }
         catch (CadBridgeException ex)

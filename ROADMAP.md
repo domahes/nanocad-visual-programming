@@ -2,7 +2,7 @@
 
 Цель проекта — дать инженеру возможность собрать параметрический граф вручную или с помощью AI-агента, проверить результат и управляемо применить его к чертежу. Граф должен оставаться понятным и редактируемым без подключения к модели ИИ.
 
-**Реализовано v0.5B — общая сессия WPF и MCP, MCP Client и сменный AI-адаптер.** Завершены приёмка v0.4.2 (19/19 PASS), стабилизация v0.4.3 (`BUG-001`–`BUG-005`), мост чтения v0.5A (`nanoCAD 26` Named Pipes) и v0.5B (134/134 автотестов + живая проверка WPF ↔ MCP). В [редакторе WPF](README.md#редактор-wpf) доступны 43 типа узлов, проверка предложений и кнопка **MCP** для явного открытия общей сессии владельца графа. [MCP Server](src/Graph.Mcp.Server/Program.cs) предоставляет 10 инструментов без автономного принятия.
+**Реализовано v0.5C — временная геометрия в nanoCAD 26 (`TransientManager`).** Завершены приёмка v0.4.2, стабилизация v0.4.3, чтение nanoCAD v0.5A, общая сессия WPF ↔ MCP v0.5B и временная геометрия v0.5C (135/135 автотестов + живая проверка в nanoCAD 26 с `dbMod = 0` и `modelCount = 0`). Следующий шаг — **v0.6 (параметрическая связь с DWG без дублирования)**.
 
 ## Цели и инварианты
 
@@ -155,6 +155,15 @@ P0 нужен для первого редактора и доступа к яд
 - [x] Подключение `Graph.Mcp.Server` к открытому графу WPF через `--session-pipe <name>` (без автономного принятия).
 - [x] Типизированный `McpStdioClient` (`src/Graph.Editing/McpClient.cs`): явный `allowlist`, тайм-ауты и строгая проверка схемы ответа (`invalid_tool_response`).
 - [x] Сменный интерфейс модели `IGraphModelAdapter` в `GraphAssistant` (работа вне 4 шаблонов с проверкой ядром `GraphEngine.Evaluate`); офлайн-режим без модели полностью сохранён.
+
+### Временная геометрия в nanoCAD · v0.5C
+
+Выполнено: 135/135 автономных проверок (`Graph.CadBridge.Tests` 10/10) и живая проверка в отдельном сеансе nanoCAD `26.0.7714.4962` (`artifacts/v0.5C/Graph.NanoCad.dll`).
+
+- [x] Расширение протокола v1 Named Pipes (`cad/preview_show`, `cad/preview_clear`, `ICadPreviewAdapter`) с сохранением запрета записи в DWG (`read_only_violation`).
+- [x] Оверлей [CadTransientPreview.cs](src/Graph.NanoCad/CadTransientPreview.cs) на базе `TransientManager` (`TransientDrawingMode.Main`, цвет ACI 4): замена при пересчёте (`gen 1 → 2 → 3`), автоочистка при переключении/закрытии документа, истечении аренды (`leaseMs`) и остановке моста (`NVPBRIDGESTOP`).
+- [x] Команды `NVPPREVIEW` (обновляет временный просмотр + текст), `NVPCLEAR` и `Graph.Cli cad-preview (<graph.json> | --clear)`.
+- [x] Подтверждено вживую в nanoCAD 26: после серии просмотров (`column-grid` 12 → `parametric-truss` 13 → `mixed-geometry` 4 → `--clear` 0) `modelCount=0`, `dbMod=0`, заголовок без `*`, стек отмены пуст, закрытие без запроса сохранения. Причина исходного `dbMod=1` найдена и устранена (замена `doc.LockDocument(Read)` + `StartTransaction` на `StartOpenCloseTransaction`).
 
 ## Порядок работ после стабилизации
 

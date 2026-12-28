@@ -1,6 +1,6 @@
 # Узловой граф для nanoCAD 26
 
-**v0.5B · общая сессия WPF ↔ MCP, MCP Client и сменный AI-адаптер.** В автономном редакторе WPF для Windows можно собрать граф из 43 типов узлов, явно открыть общую сессию кнопкой **MCP** для получения предложений агента с человеческим подтверждением и передать JSON в CLI или плагин nanoCAD 26. Плагин предоставляет read-only мост по Named Pipes (`NVPBRIDGE`, `NVPSELECT`, `NVPBRIDGESTOP`) для чтения выборки, свойств и слоёв через `Graph.Cli cad-inspect`. Вычисления выполняет общее ядро C# 10. Для редактора, CLI и локального MCP-сервера nanoCAD и его SDK не нужны.
+**v0.5C · временная геометрия в nanoCAD 26 (`TransientManager`).** В автономном редакторе WPF для Windows можно собрать граф из 43 типов узлов, явно открыть общую сессию кнопкой **MCP** для получения предложений агента и передать JSON в CLI или плагин nanoCAD 26. Плагин поддерживает чтение по Named Pipes (`NVPBRIDGE`, `NVPSELECT`, `NVPBRIDGESTOP`) и временную визуализацию без записи в DWG (`NVPPREVIEW`, `NVPCLEAR`, `Graph.Cli cad-preview`). Вычисления выполняет общее ядро C# 10.
 
 ![Редактор WPF с графом фермы, библиотекой узлов, свойствами и проекцией](docs/editor.png)
 
@@ -170,6 +170,20 @@ dotnet .\artifacts\v0.5A\Graph.Cli.dll cad-inspect --pipe nvp-cad-bridge-v1 --do
 ```
 
 Запросы на запись (`cad/draw`, `cad/apply`, `cad/delete` и др.) отклоняются с кодом `read_only_violation`, а смена активного документа — с кодом `document_mismatch`.
+
+### Временная геометрия (v0.5C, `TransientManager`)
+
+Предпросмотр отображается поверх чертежа голубым цветом (`ACI 4`) без создания объектов в пространстве модели, без записей в Undo и с сохранением `DBMOD = 0`:
+
+- `NVPPREVIEW` — выводит текстовую сводку и отображает временный оверлей; повторный вызов заменяет предыдущий.
+- `NVPCLEAR` — очищает активную временную геометрию.
+
+```powershell
+dotnet .\artifacts\v0.5C\Graph.Cli.dll cad-preview .\examples\parametric-truss.json --doc <documentId>
+dotnet .\artifacts\v0.5C\Graph.Cli.dll cad-preview --clear --doc <documentId>
+```
+
+Оверлей автоматически очищается при смене или закрытии документа, остановке моста (`NVPBRIDGESTOP`) и истечении таймера аренды (`--lease-ms`).
 
 ## Формат графа
 

@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
 using System.Text;
@@ -107,6 +108,17 @@ public sealed class CadBridgeServer : IDisposable
     {
         if (_cts.IsCancellationRequested) return;
         _cts.Cancel();
+        if (_adapter is ICadPreviewAdapter preview)
+        {
+            try
+            {
+                if (_dispatcher != null)
+                    _ = _dispatcher(() => { preview.ClearAllOnDisconnect(); return null; }, CancellationToken.None).Wait(500);
+                else
+                    preview.ClearAllOnDisconnect();
+            }
+            catch { /* Best-effort transient cleanup during shutdown. */ }
+        }
         try
         {
             // Unblock WaitForConnectionAsync if listening.
@@ -226,6 +238,17 @@ public sealed class CadBridgeServer : IDisposable
                     var p = DeserializeParams<CadSelectionRequestParams>(request.Params);
                     return _adapter.GetSelection(p?.ExpectedDocumentId, p?.IncludeModelWhenEmpty ?? false);
                 },
+                CadBridgeConstants.MethodPreviewShow when _adapter is ICadPreviewAdapter preview => () =>
+                {
+                    var p = DeserializeParams<CadPreviewShowParams>(request.Params)
+                        ?? throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest, "Missing preview params.");
+                    return preview.ShowPreview(p.ExpectedDocumentId, p.Entities ?? Array.Empty<CadPreviewEntity>(), p.ColorIndex, p.LeaseMs);
+                },
+                CadBridgeConstants.MethodPreviewClear when _adapter is ICadPreviewAdapter preview => () =>
+                {
+                    var p = DeserializeParams<CadDocumentRequestParams>(request.Params);
+                    return preview.ClearPreview(p?.ExpectedDocumentId);
+                },
                 _ => throw new CadBridgeException(CadBridgeErrorCodes.UnknownMethod,
                     $"Unknown method '{request.Method}'.")
             };
@@ -320,6 +343,25 @@ public sealed class CadBridgeClient
         await InvokeAsync<CadSelectionSnapshot>(
             CadBridgeConstants.MethodGetSelection,
             new CadSelectionRequestParams(expectedDocumentId, includeModelWhenEmpty),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadPreviewStatus> ShowPreviewAsync(
+        IReadOnlyList<CadPreviewEntity> entities,
+        string? expectedDocumentId = null,
+        int colorIndex = 4,
+        int leaseMs = 0,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadPreviewStatus>(
+            CadBridgeConstants.MethodPreviewShow,
+            new CadPreviewShowParams(expectedDocumentId, entities, colorIndex, leaseMs),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadPreviewStatus> ClearPreviewAsync(
+        string? expectedDocumentId = null,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadPreviewStatus>(
+            CadBridgeConstants.MethodPreviewClear,
+            new CadDocumentRequestParams(expectedDocumentId),
             ct).ConfigureAwait(false);
 
     public async Task<CadBridgeResponse> SendRawAsync(CadBridgeRequest request, CancellationToken ct = default)

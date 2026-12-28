@@ -6,7 +6,7 @@ using System.Threading;
 namespace Graph.CadBridge;
 
 /// <summary>Headless read-only CAD adapter for testing Named Pipes contracts without nanoCAD.</summary>
-public sealed class FakeCadReadAdapter : ICadReadAdapter
+public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter
 {
     private sealed class FakeDoc
     {
@@ -23,6 +23,12 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter
     private string? _activeDocId;
     private string? _boundDocId;
     private int _delayMs;
+    private string? _previewDocId;
+    private List<CadPreviewEntity> _previewEntities = new();
+    private int _previewGeneration;
+    private Timer? _previewTimer;
+    public int DbMod { get; private set; }
+    public bool HasActivePreview { get { lock (_sync) return _previewEntities.Count > 0; } }
 
     public string HostName { get; set; } = "FakeCadHost/0.5A";
 
@@ -71,6 +77,8 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter
         {
             if (nextDocumentId != null && !_docs.ContainsKey(nextDocumentId))
                 throw new ArgumentException($"Unknown fake document '{nextDocumentId}'.", nameof(nextDocumentId));
+            if (!string.Equals(_activeDocId, nextDocumentId, StringComparison.Ordinal))
+                ClearPreviewInternal();
             _activeDocId = nextDocumentId;
         }
     }
@@ -143,6 +151,51 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter
                 CadBridgeMetrics.SummarizeByLayer(entities),
                 CadBridgeMetrics.SumLength(entities));
         }
+    }
+
+    public CadPreviewStatus ShowPreview(string? expectedDocumentId, IReadOnlyList<CadPreviewEntity> entities, int colorIndex, int leaseMs = 0)
+    {
+        ApplyDelay();
+        lock (_sync)
+        {
+            var doc = ResolveDocument(expectedDocumentId);
+            ClearPreviewInternal();
+            _previewDocId = doc.Id;
+            _previewEntities = entities.ToList();
+            _previewGeneration++;
+            if (leaseMs > 0)
+            {
+                _previewTimer = new Timer(_ =>
+                {
+                    lock (_sync) ClearPreviewInternal();
+                }, null, leaseMs, Timeout.Infinite);
+            }
+            return new CadPreviewStatus(doc.Id, _previewEntities.Count > 0, _previewEntities.Count, _previewGeneration, doc.ModelEntities.Count, DbMod);
+        }
+    }
+
+    public CadPreviewStatus ClearPreview(string? expectedDocumentId)
+    {
+        ApplyDelay();
+        lock (_sync)
+        {
+            var doc = ResolveDocument(expectedDocumentId);
+            ClearPreviewInternal();
+            return new CadPreviewStatus(doc.Id, false, 0, _previewGeneration, doc.ModelEntities.Count, DbMod);
+        }
+    }
+
+    public void ClearAllOnDisconnect()
+    {
+        lock (_sync) ClearPreviewInternal();
+    }
+
+    private void ClearPreviewInternal()
+    {
+        _previewTimer?.Dispose();
+        _previewTimer = null;
+        _previewDocId = null;
+        _previewEntities.Clear();
     }
 
     private FakeDoc ResolveDocument(string? expectedDocumentId)

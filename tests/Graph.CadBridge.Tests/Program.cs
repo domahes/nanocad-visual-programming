@@ -24,6 +24,7 @@ internal static class Program
             await Test("Обработка тайм-аута и восстановление сервера после задержки", TestTimeoutAndRecoveryAsync);
             await Test("Чистый отказ при отсутствии/остановке канала (disconnected/timeout)", TestDisconnectHandlingAsync);
             await Test("Передача ошибки host_busy из диспетчера хоста", TestDispatcherHostBusyAsync);
+            await Test("Временная геометрия: замена при пересчёте, очистка, смена документа и таймер аренды", TestTransientPreviewLifecycleAsync);
 
             Console.WriteLine($"Пройдено {_passed} из {_passed}");
             return 0;
@@ -242,6 +243,67 @@ internal static class Program
         server.Start();
 
         await ExpectError(() => new CadBridgeClient(pipe).GetDocumentAsync("doc-1"), CadBridgeErrorCodes.HostBusy);
+    }
+
+    private static async Task TestTransientPreviewLifecycleAsync()
+    {
+        var adapter = BuildSampleAdapter();
+        string pipe = UniquePipe();
+        using (var server = new CadBridgeServer(adapter, pipe))
+        {
+            server.Start();
+            var client = new CadBridgeClient(pipe);
+
+            // 1. Show 2 preview lines -> model count and DBMOD remain unchanged.
+            var s1 = await client.ShowPreviewAsync(new[]
+            {
+                new CadPreviewEntity("Line", Start: new CadPoint2(0, 0), End: new CadPoint2(100, 0)),
+                new CadPreviewEntity("Circle", Center: new CadPoint2(50, 50), Radius: 20)
+            }, "doc-1");
+            Check(s1.Active && s1.EntityCount == 2 && s1.Generation == 1 && s1.ModelEntityCount == 4 && s1.DbMod == 0);
+
+            // 2. Replace with 1 line -> previous entities replaced, generation incremented.
+            var s2 = await client.ShowPreviewAsync(new[]
+            {
+                new CadPreviewEntity("Line", Start: new CadPoint2(0, 0), End: new CadPoint2(120, 35))
+            }, "doc-1");
+            Check(s2.Active && s2.EntityCount == 1 && s2.Generation == 2 && s2.ModelEntityCount == 4 && s2.DbMod == 0);
+
+            // 3. Explicit clear -> inactive, model unchanged.
+            var cleared = await client.ClearPreviewAsync("doc-1");
+            Check(!cleared.Active && cleared.EntityCount == 0 && cleared.ModelEntityCount == 4 && cleared.DbMod == 0);
+
+            // 4. Auto-clear on lease expiration.
+            var leased = await client.ShowPreviewAsync(new[]
+            {
+                new CadPreviewEntity("Line", Start: new CadPoint2(0, 0), End: new CadPoint2(10, 0))
+            }, "doc-1", leaseMs: 120);
+            Check(leased.Active && adapter.HasActivePreview);
+            await Task.Delay(320);
+            Check(!adapter.HasActivePreview);
+
+            // 5. Auto-clear on document switch + document_mismatch rejection.
+            await client.ShowPreviewAsync(new[]
+            {
+                new CadPreviewEntity("Line", Start: new CadPoint2(0, 0), End: new CadPoint2(10, 0))
+            }, "doc-1");
+            Check(adapter.HasActivePreview);
+            adapter.SwitchDocument("doc-2");
+            Check(!adapter.HasActivePreview);
+            await ExpectError(() => client.ShowPreviewAsync(new[]
+            {
+                new CadPreviewEntity("Line", Start: new CadPoint2(0, 0), End: new CadPoint2(10, 0))
+            }, "doc-1"), CadBridgeErrorCodes.DocumentMismatch);
+
+            // 6. Auto-clear on server Stop/Dispose.
+            adapter.SwitchDocument("doc-1");
+            await client.ShowPreviewAsync(new[]
+            {
+                new CadPreviewEntity("Line", Start: new CadPoint2(0, 0), End: new CadPoint2(10, 0))
+            }, "doc-1");
+            Check(adapter.HasActivePreview);
+        }
+        Check(!adapter.HasActivePreview);
     }
 
     private static async Task ExpectError(Func<Task> action, params string[] expectedCodes)

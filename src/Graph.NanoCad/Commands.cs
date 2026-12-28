@@ -15,6 +15,17 @@ public sealed class Commands
     [CommandMethod("NVPDRAW")]
     public void Draw() => Run(draw: true);
 
+    [CommandMethod("NVPCLEAR", CommandFlags.Session | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
+    public void ClearPreview()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        var (cleared, _, _, _) = CadTransientPreview.Clear(doc);
+        doc.Editor.WriteMessage(cleared
+            ? "\nВременная геометрия очищена."
+            : "\nАктивной временной геометрии нет.");
+    }
+
     [CommandMethod("NVPBRIDGE", CommandFlags.Session | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
     public void StartBridge()
     {
@@ -93,6 +104,7 @@ public sealed class Commands
             {
                 foreach (var message in plan.Preview())
                     editor.WriteMessage("\n" + message);
+                CadTransientPreview.ShowFromPlan(doc, CadReadBridge.GetStableDocumentId(doc), plan);
                 return;
             }
 

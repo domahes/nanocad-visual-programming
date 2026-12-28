@@ -15,7 +15,7 @@ using Teigha.DatabaseServices;
 namespace Graph.NanoCad;
 
 /// <summary>Singleton read-only Named Pipes bridge hosted inside nanoCAD 26.</summary>
-internal sealed class CadReadBridge : ICadReadAdapter
+internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter
 {
     private sealed class WorkItem
     {
@@ -249,6 +249,27 @@ internal sealed class CadReadBridge : ICadReadAdapter
             CadBridgeMetrics.SummarizeByLayer(entities),
             CadBridgeMetrics.SumLength(entities));
     }
+
+    public CadPreviewStatus ShowPreview(
+        string? expectedDocumentId,
+        IReadOnlyList<CadPreviewEntity> entities,
+        int colorIndex,
+        int leaseMs = 0)
+    {
+        Document doc = ResolveActiveDocument(expectedDocumentId);
+        return CadTransientPreview.Show(doc, GetDocumentId(doc.Database), entities, colorIndex, leaseMs);
+    }
+
+    public CadPreviewStatus ClearPreview(string? expectedDocumentId)
+    {
+        Document doc = ResolveActiveDocument(expectedDocumentId);
+        var (_, gen, modelCount, dbMod) = CadTransientPreview.Clear(doc);
+        return new CadPreviewStatus(GetDocumentId(doc.Database), false, 0, gen, modelCount, dbMod);
+    }
+
+    public void ClearAllOnDisconnect() => CadTransientPreview.Clear();
+
+    public static string GetStableDocumentId(Document doc) => GetDocumentId(doc.Database);
 
     private static Document ResolveActiveDocument(string? expectedDocumentId)
     {
