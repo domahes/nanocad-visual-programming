@@ -19,7 +19,13 @@ public sealed class GraphException : Exception
         string? port = null) : base(message) => (Code, NodeId, Port) = (code, nodeId, port);
 }
 
-internal sealed record Node(string Id, string Type, double Value, IReadOnlyDictionary<string, string> Inputs);
+internal sealed record Node(
+    string Id,
+    string Type,
+    double Value,
+    IReadOnlyDictionary<string, string> Inputs,
+    bool BoolValue = false,
+    string StringValue = "");
 
 internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<string> Outputs)
 {
@@ -53,8 +59,8 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
         foreach (var target in targets.EnumerateArray())
         {
             string id = ReadId(target, "outputs");
-            if (!nodes.TryGetValue(id, out var node) || node.Type != "Line")
-                throw new GraphException($"Выход «{id}» должен ссылаться на узел Line.");
+            if (!nodes.TryGetValue(id, out var node) || !NodeCatalog.IsOutputType(node.Type))
+                throw new GraphException($"Выход «{id}» должен ссылаться на геометрический узел (Line, Circle, Arc, Polyline или GeometryList).");
             if (outputs.Contains(id))
                 throw new GraphException($"Повторный выход «{id}».");
             outputs.Add(id);
@@ -78,6 +84,22 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out double d) || !double.IsFinite(d))
                 throw new GraphException($"Узел «{id}» требует конечное число в value.");
             return new Node(id, type, d, inputs);
+        }
+        if (type == "Boolean")
+        {
+            CheckFields(item, id, "id", "type", "value");
+            var value = item.GetProperty("value");
+            if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new GraphException($"Узел «{id}» требует логическое значение в value.");
+            return new Node(id, type, 0, inputs, BoolValue: value.GetBoolean());
+        }
+        if (type == "String")
+        {
+            CheckFields(item, id, "id", "type", "value");
+            var value = item.GetProperty("value");
+            if (value.ValueKind != JsonValueKind.String)
+                throw new GraphException($"Узел «{id}» требует строковое значение в value.");
+            return new Node(id, type, 0, inputs, StringValue: value.GetString()!);
         }
 
         if (!NodeCatalog.Types.Contains(type))

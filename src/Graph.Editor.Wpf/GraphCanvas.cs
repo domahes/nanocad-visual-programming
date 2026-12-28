@@ -86,12 +86,24 @@ internal sealed class GraphCanvas : Surface
     private Point World(Point p) => new((p.X - offset.X) / Zoom, (p.Y - offset.Y) / Zoom);
     private Point At(string id) => dragged == id ? moving : state.Positions[id];
 
+    private double CardHeight(EditorNode node)
+    {
+        int count = NodeCatalog.Ports(node.Type).Count;
+        return Math.Max(H, FirstY + Math.Max(0, count - 1) * Gap + 28);
+    }
+
+    private double CardHeight(string id)
+    {
+        var n = nodes.FirstOrDefault(x => x.Id == id);
+        return n != null ? CardHeight(n) : H;
+    }
+
     public void Fit()
     {
         refit = true;
         if (ActualWidth <= 0 || ActualHeight <= 0) return;
         var bounds = Rect.Empty;
-        foreach (var p in state.Positions.Values) bounds.Union(new Rect(p, new Size(W, H)));
+        foreach (var p in state.Positions) bounds.Union(new Rect(p.Value, new Size(W, CardHeight(p.Key))));
         if (bounds.IsEmpty) bounds = new Rect(0, 0, W, H);
         Zoom = Math.Clamp(Math.Min((ActualWidth - 62) / bounds.Width, (ActualHeight - 116) / bounds.Height), .08, 1.24);
         offset = new Point(ScreenCenter.X - (bounds.X + bounds.Width / 2) * Zoom,
@@ -138,7 +150,7 @@ internal sealed class GraphCanvas : Surface
         ViewChanged?.Invoke();
     }
 
-    private Port Output(string id) => new(id, null, At(id) + new Vector(W, SocketY));
+    private Port Output(string id) => new(id, null, At(id) + new Vector(W, CardHeight(id) / 2 + 18));
     private Port Input(string id, string name, int index) =>
         new(id, name, At(id) + new Vector(0, FirstY + index * Gap));
 
@@ -148,7 +160,7 @@ internal sealed class GraphCanvas : Surface
         foreach (var node in nodes.Reverse())
         {
             var port = Output(node.Id);
-            if (node.Type != "Line" && (port.Position - world).Length < radius) return port;
+            if (!NodeCatalog.IsOutputType(node.Type) && (port.Position - world).Length < radius) return port;
             int i = 0;
             foreach (string name in NodeCatalog.Ports(node.Type))
             {
@@ -160,7 +172,7 @@ internal sealed class GraphCanvas : Surface
     }
 
     private EditorNode? HitCard(Point world) =>
-        nodes.LastOrDefault(n => new Rect(At(n.Id), new Size(W, H)).Contains(world));
+        nodes.LastOrDefault(n => new Rect(At(n.Id), new Size(W, CardHeight(n))).Contains(world));
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
@@ -321,12 +333,13 @@ internal sealed class GraphCanvas : Surface
     private void DrawCard(DrawingContext dc, EditorNode node)
     {
         var p = At(node.Id);
+        double cardH = CardHeight(node);
         dc.PushTransform(new TranslateTransform(p.X, p.Y));
         bool chosen = selected == node.Id;
         var color = Accent(node.Type);
         var edge = diagnostics.Any(d => d.NodeId == node.Id) ? Red : chosen ? Gold : Frame;
-        var rect = new Rect(0, 0, W, H);
-        dc.DrawRoundedRectangle(Shadow, null, new Rect(0, 4, W, H), 9, 9);
+        var rect = new Rect(0, 0, W, cardH);
+        dc.DrawRoundedRectangle(Shadow, null, new Rect(0, 4, W, cardH), 9, 9);
         dc.DrawRoundedRectangle(Body, new Pen(edge, chosen ? 2 : 1.1), rect, 9, 9);
         dc.PushTransform(new TranslateTransform(11, 11));
         dc.DrawGeometry(null, new Pen(color, 1.9), Symbols[node.Type]);
@@ -340,6 +353,16 @@ internal sealed class GraphCanvas : Surface
             dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
             Caption(dc, Number(node.Value), 23, SocketY, 19, Gold, W - 46, mono: true);
         }
+        else if (node.Type == "Boolean")
+        {
+            dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
+            Caption(dc, node.BoolValue ? "true" : "false", 23, SocketY, 17, node.BoolValue ? Green : Red, W - 46, mono: true);
+        }
+        else if (node.Type == "String")
+        {
+            dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
+            Caption(dc, node.StringValue, 23, SocketY, 14, Text, W - 46, mono: true);
+        }
         int i = 0;
         foreach (var port in NodeCatalog.Ports(node.Type))
         {
@@ -348,18 +371,18 @@ internal sealed class GraphCanvas : Surface
             bool filled = node.Inputs.TryGetValue(port, out string? input);
             Brush outline = diagnostics.Any(d => d.NodeId == node.Id && d.Port == port) ? Red : typed;
             dc.DrawEllipse(filled ? outline : Body, new Pen(outline, 2), new Point(0, y), 4.5, 4.5);
-            Caption(dc, port, 14, y, 13, Muted, 38, mono: true);
+            Caption(dc, port, 14, y, 13, Muted, 46, mono: true);
             string value = input == null ? "—" : values.GetValueOrDefault(input, input);
-            Caption(dc, value, 51, y, 13, Text, node.Type == "Add" ? 38 : 99, mono: true,
+            Caption(dc, value, 60, y, 12.5, Text, node.Type == "Add" ? 34 : 92, mono: true,
                 align: node.Type == "Add" ? TextAlignment.Left : TextAlignment.Right);
         }
         if (node.Type == "Add")
             Caption(dc, values.GetValueOrDefault(node.Id, "—"), 85, SocketY, 15, Purple, 65,
                 true, true, TextAlignment.Right);
-        if (node.Type != "Line")
-            dc.DrawEllipse(color, new Pen(Board, 1.7), new Point(W, SocketY), 6.3, 6.3);
-        else if (state.Graph.Outputs.Contains(node.Id))
-            dc.DrawRoundedRectangle(Green, null, new Rect(W - 2, 61, 4, 36), 2, 2);
+        if (NodeCatalog.IsOutputType(node.Type) && state.Graph.Outputs.Contains(node.Id))
+            dc.DrawRoundedRectangle(Green, null, new Rect(W - 2, 61, 4, cardH - 86), 2, 2);
+        else
+            dc.DrawEllipse(color, new Pen(Board, 1.7), new Point(W, cardH / 2 + 18), 6.3, 6.3);
         dc.Pop();
     }
 }

@@ -17,7 +17,9 @@ public sealed record NodeDescriptor(
     IReadOnlyList<PortDescriptor> Inputs,
     bool HasNumericValue = false,
     bool IsOutputCandidate = false,
-    IReadOnlyList<string>? Constraints = null)
+    IReadOnlyList<string>? Constraints = null,
+    bool HasBooleanValue = false,
+    bool HasStringValue = false)
 {
     public IReadOnlyList<string> Constraints { get; init; } = Constraints ?? Array.Empty<string>();
 }
@@ -25,60 +27,197 @@ public sealed record NodeDescriptor(
 /// <summary>Machine-readable catalog of node types, per-port data types, and metadata used by the parser, editor, and MCP.</summary>
 public static class NodeCatalog
 {
+    private static PortDescriptor P(string name, string type, string description) =>
+        new(name, type, name, description);
+
+    private static IReadOnlyList<PortDescriptor> PortsOf(params PortDescriptor[] ports) =>
+        ports.Length == 0 ? Array.Empty<PortDescriptor>() : Array.AsReadOnly(ports);
+
+    private static IReadOnlyList<string> Rules(params string[] rules) =>
+        rules.Length == 0 ? Array.Empty<string>() : Array.AsReadOnly(rules);
+
     private static readonly NodeDescriptor[] Descriptors =
     {
-        new(
-            Type: "Number",
-            DisplayName: "Число",
-            Category: "Ввод",
-            Description: "Конечное вещественное число.",
-            OutputType: "Number",
-            Inputs: Array.Empty<PortDescriptor>(),
-            HasNumericValue: true,
-            Constraints: Array.AsReadOnly(new[] { "Конечное число (не NaN и не Infinity)" })),
-        new(
-            Type: "Add",
-            DisplayName: "Сложение",
-            Category: "Математика",
-            Description: "Сумма двух чисел.",
-            OutputType: "Number",
-            Inputs: Array.AsReadOnly(new[]
-            {
-                new PortDescriptor("a", "Number", "a", "Первое слагаемое"),
-                new PortDescriptor("b", "Number", "b", "Второе слагаемое")
-            }),
-            Constraints: Array.AsReadOnly(new[] { "Результат должен быть конечным числом" })),
-        new(
-            Type: "Point",
-            DisplayName: "Точка",
-            Category: "Геометрия",
-            Description: "Точка на плоскости XY.",
-            OutputType: "Point",
-            Inputs: Array.AsReadOnly(new[]
-            {
-                new PortDescriptor("x", "Number", "x", "Координата X"),
-                new PortDescriptor("y", "Number", "y", "Координата Y")
-            })),
-        new(
-            Type: "Line",
-            DisplayName: "Отрезок",
-            Category: "Геометрия",
-            Description: "Отрезок между двумя различными точками.",
-            OutputType: "Line",
-            Inputs: Array.AsReadOnly(new[]
-            {
-                new PortDescriptor("start", "Point", "start", "Начальная точка"),
-                new PortDescriptor("end", "Point", "end", "Конечная точка")
-            }),
+        // Ввод (3)
+        new("Number", "Число", "Ввод", "Конечное вещественное число.", "Number",
+            PortsOf(), HasNumericValue: true, Constraints: Rules("Конечное число (не NaN и не Infinity)")),
+        new("Boolean", "Логическое", "Ввод", "Логическое значение (истина или ложь).", "Boolean",
+            PortsOf(), HasBooleanValue: true),
+        new("String", "Текст", "Ввод", "Строковое значение.", "String",
+            PortsOf(), HasStringValue: true),
+
+        // Математика (11)
+        new("Add", "Сложение", "Математика", "Сумма двух чисел.", "Number",
+            PortsOf(P("a", "Number", "Первое слагаемое"), P("b", "Number", "Второе слагаемое")),
+            Constraints: Rules("Результат должен быть конечным числом")),
+        new("Subtract", "Вычитание", "Математика", "Разность двух чисел (a - b).", "Number",
+            PortsOf(P("a", "Number", "Уменьшаемое"), P("b", "Number", "Вычитаемое"))),
+        new("Multiply", "Умножение", "Математика", "Произведение двух чисел.", "Number",
+            PortsOf(P("a", "Number", "Первый множитель"), P("b", "Number", "Второй множитель"))),
+        new("Divide", "Деление", "Математика", "Частное двух чисел (a / b).", "Number",
+            PortsOf(P("a", "Number", "Делимое"), P("b", "Number", "Делитель")),
+            Constraints: Rules("Делитель b не должен быть равен 0")),
+        new("Power", "Степень", "Математика", "Возведение числа в степень (base ^ exp).", "Number",
+            PortsOf(P("base", "Number", "Основание"), P("exp", "Number", "Показатель степени"))),
+        new("Abs", "Модуль", "Математика", "Абсолютное значение числа.", "Number",
+            PortsOf(P("x", "Number", "Число"))),
+        new("Round", "Округление", "Математика", "Округление числа до ближайшего целого.", "Number",
+            PortsOf(P("x", "Number", "Число"))),
+        new("Min", "Минимум", "Математика", "Меньшее из двух чисел.", "Number",
+            PortsOf(P("a", "Number", "Первое число"), P("b", "Number", "Второе число"))),
+        new("Max", "Максимум", "Математика", "Большее из двух чисел.", "Number",
+            PortsOf(P("a", "Number", "Первое число"), P("b", "Number", "Второе число"))),
+        new("Sin", "Синус", "Математика", "Синус угла в градусах.", "Number",
+            PortsOf(P("deg", "Number", "Угол в градусах"))),
+        new("Cos", "Косинус", "Математика", "Косинус угла в градусах.", "Number",
+            PortsOf(P("deg", "Number", "Угол в градусах"))),
+
+        // Логика (7)
+        new("Equal", "Равно", "Логика", "Проверка равенства двух чисел (a == b).", "Boolean",
+            PortsOf(P("a", "Number", "Первое число"), P("b", "Number", "Второе число"))),
+        new("Less", "Меньше", "Логика", "Проверка неравенства (a < b).", "Boolean",
+            PortsOf(P("a", "Number", "Первое число"), P("b", "Number", "Второе число"))),
+        new("Greater", "Больше", "Логика", "Проверка неравенства (a > b).", "Boolean",
+            PortsOf(P("a", "Number", "Первое число"), P("b", "Number", "Второе число"))),
+        new("And", "И", "Логика", "Логическое И (a && b).", "Boolean",
+            PortsOf(P("a", "Boolean", "Первое условие"), P("b", "Boolean", "Второе условие"))),
+        new("Or", "ИЛИ", "Логика", "Логическое ИЛИ (a || b).", "Boolean",
+            PortsOf(P("a", "Boolean", "Первое условие"), P("b", "Boolean", "Второе условие"))),
+        new("Not", "НЕ", "Логика", "Логическое отрицание (!a).", "Boolean",
+            PortsOf(P("a", "Boolean", "Условие"))),
+        new("If", "Условие", "Логика", "Выбор значения по условию.", "Any",
+            PortsOf(
+                P("cond", "Boolean", "Условие"),
+                P("then", "Any", "Если истина"),
+                P("else", "Any", "Если ложь"))),
+
+        // Списки (7)
+        new("Range", "Диапазон", "Списки", "Список чисел с заданным началом, шагом и количеством.", "NumberList",
+            PortsOf(
+                P("start", "Number", "Начальное значение"),
+                P("step", "Number", "Шаг"),
+                P("count", "Number", "Количество элементов")),
+            Constraints: Rules("count — целое число от 1 до 4096")),
+        new("LinSpace", "Интервал", "Списки", "Равномерно распределённые числа от start до end.", "NumberList",
+            PortsOf(
+                P("start", "Number", "Начало интервала"),
+                P("end", "Number", "Конец интервала"),
+                P("count", "Number", "Количество точек")),
+            Constraints: Rules("count — целое число от 1 до 4096")),
+        new("ListCount", "Длина списка", "Списки", "Количество элементов в списке.", "Number",
+            PortsOf(P("list", "List", "Список"))),
+        new("ListGet", "Элемент списка", "Списки", "Получить элемент списка по индексу (с 0).", "Any",
+            PortsOf(P("list", "List", "Список"), P("index", "Number", "Индекс элемента"))),
+        new("ListJoin", "Объединить", "Списки", "Объединяет два геометрических узла или списка в один.", "GeometryList",
+            PortsOf(P("a", "Geometry", "Первая геометрия"), P("b", "Geometry", "Вторая геометрия")),
+            IsOutputCandidate: true),
+        new("GridPoints", "Сетка точек", "Списки", "Прямоугольная сетка точек на плоскости XY.", "PointList",
+            PortsOf(
+                P("originX", "Number", "Начало X"),
+                P("originY", "Number", "Начало Y"),
+                P("stepX", "Number", "Шаг по X"),
+                P("stepY", "Number", "Шаг по Y"),
+                P("countX", "Number", "Колонок по X"),
+                P("countY", "Number", "Рядов по Y")),
+            Constraints: Rules("countX * countY <= 4096")),
+        new("PointsZip", "Точки из списков", "Списки", "Собирает список точек из списков координат X и Y.", "PointList",
+            PortsOf(P("xs", "NumberList", "Координаты X"), P("ys", "NumberList", "Координаты Y")),
+            Constraints: Rules("Списки xs и ys должны быть одной длины")),
+
+        // Геометрия (9)
+        new("Point", "Точка", "Геометрия", "Точка на плоскости XY.", "Point",
+            PortsOf(P("x", "Number", "Координата X"), P("y", "Number", "Координата Y"))),
+        new("Line", "Отрезок", "Геометрия", "Отрезок между двумя различными точками.", "Line",
+            PortsOf(P("start", "Point", "Начальная точка"), P("end", "Point", "Конечная точка")),
             IsOutputCandidate: true,
-            Constraints: Array.AsReadOnly(new[] { "Точки start и end не должны совпадать" }))
+            Constraints: Rules("Точки start и end не должны совпадать")),
+        new("Circle", "Окружность", "Геометрия", "Окружность по центру и радиусу.", "Circle",
+            PortsOf(P("center", "Point", "Центр"), P("radius", "Number", "Радиус")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Радиус должен быть больше 0")),
+        new("Arc", "Дуга", "Геометрия", "Дуга по центру, радиусу и углам в градусах.", "Arc",
+            PortsOf(
+                P("center", "Point", "Центр"),
+                P("radius", "Number", "Радиус"),
+                P("startAngle", "Number", "Начальный угол, град"),
+                P("endAngle", "Number", "Конечный угол, град")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Радиус должен быть больше 0")),
+        new("Polyline", "Полилиния", "Геометрия", "Незамкнутая полилиния по списку точек.", "Polyline",
+            PortsOf(P("points", "PointList", "Список точек")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Минимум 2 точки")),
+        new("LineChain", "Цепочка отрезков", "Геометрия", "Последовательные отрезки, соединяющие список точек.", "GeometryList",
+            PortsOf(P("points", "PointList", "Список точек")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Минимум 2 точки")),
+        new("LineZip", "Отрезки по парам", "Геометрия", "Отрезки между соответствующими точками двух списков.", "GeometryList",
+            PortsOf(P("starts", "PointList", "Начальные точки"), P("ends", "PointList", "Конечные точки")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Списки starts и ends должны быть одной длины")),
+        new("CircleAtPoints", "Окружности в точках", "Геометрия", "Окружности заданного радиуса в каждой точке списка.", "GeometryList",
+            PortsOf(P("centers", "PointList", "Список центров"), P("radius", "Number", "Радиус")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Радиус должен быть больше 0")),
+        new("TotalLength", "Суммарная длина", "Геометрия", "Общая длина геометрического объекта или списка.", "Number",
+            PortsOf(P("geometry", "Geometry", "Геометрия или список"))),
+
+        // Преобразования (6)
+        new("Move", "Перенос", "Преобразования", "Сдвигает геометрию на вектор (dx, dy).", "GeometryList",
+            PortsOf(
+                P("geometry", "Geometry", "Исходная геометрия"),
+                P("dx", "Number", "Сдвиг по X"),
+                P("dy", "Number", "Сдвиг по Y")),
+            IsOutputCandidate: true),
+        new("Rotate", "Поворот", "Преобразования", "Поворачивает геометрию вокруг (cx, cy) на angleDeg градусов.", "GeometryList",
+            PortsOf(
+                P("geometry", "Geometry", "Исходная геометрия"),
+                P("cx", "Number", "Центр поворота X"),
+                P("cy", "Number", "Центр поворота Y"),
+                P("angleDeg", "Number", "Угол поворота, град")),
+            IsOutputCandidate: true),
+        new("Scale", "Масштаб", "Преобразования", "Масштабирует геометрию относительно (cx, cy).", "GeometryList",
+            PortsOf(
+                P("geometry", "Geometry", "Исходная геометрия"),
+                P("cx", "Number", "Центр масштабирования X"),
+                P("cy", "Number", "Центр масштабирования Y"),
+                P("factor", "Number", "Коэффициент масштаба")),
+            IsOutputCandidate: true,
+            Constraints: Rules("factor != 0")),
+        new("Mirror", "Отражение", "Преобразования", "Отражает геометрию относительно прямой p1→p2.", "GeometryList",
+            PortsOf(
+                P("geometry", "Geometry", "Исходная геометрия"),
+                P("p1", "Point", "Первая точка оси"),
+                P("p2", "Point", "Вторая точка оси")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Точки оси не должны совпадать")),
+        new("ArrayLinear", "Линейный массив", "Преобразования", "Повторяет геометрию count раз с шагом (dx, dy).", "GeometryList",
+            PortsOf(
+                P("geometry", "Geometry", "Исходная геометрия"),
+                P("dx", "Number", "Шаг по X"),
+                P("dy", "Number", "Шаг по Y"),
+                P("count", "Number", "Количество копий")),
+            IsOutputCandidate: true,
+            Constraints: Rules("count — целое число от 1 до 4096")),
+        new("ArrayRadial", "Радиальный массив", "Преобразования", "Повторяет геометрию count раз по кругу вокруг (cx, cy).", "GeometryList",
+            PortsOf(
+                P("geometry", "Geometry", "Исходная геометрия"),
+                P("cx", "Number", "Центр массива X"),
+                P("cy", "Number", "Центр массива Y"),
+                P("count", "Number", "Количество копий"),
+                P("totalAngleDeg", "Number", "Полный угол, град")),
+            IsOutputCandidate: true,
+            Constraints: Rules("count — целое число от 1 до 4096"))
     };
 
     private static readonly Dictionary<string, NodeDescriptor> Entries =
         Descriptors.ToDictionary(d => d.Type, StringComparer.Ordinal);
 
     private static readonly Dictionary<string, IReadOnlyList<string>> PortNames =
-        Descriptors.ToDictionary(d => d.Type, d => (IReadOnlyList<string>)Array.AsReadOnly(d.Inputs.Select(p => p.Name).ToArray()), StringComparer.Ordinal);
+        Descriptors.ToDictionary(
+            d => d.Type,
+            d => (IReadOnlyList<string>)Array.AsReadOnly(d.Inputs.Select(p => p.Name).ToArray()),
+            StringComparer.Ordinal);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -102,6 +241,20 @@ public static class NodeCatalog
             return true;
         }
         descriptor = null;
+        return false;
+    }
+
+    public static bool IsOutputType(string nodeType) =>
+        TryDescribe(nodeType, out var d) && d!.IsOutputCandidate;
+
+    public static bool IsCompatible(string sourceType, string targetType)
+    {
+        if (string.Equals(sourceType, targetType, StringComparison.Ordinal)) return true;
+        if (targetType == "Any" || sourceType == "Any") return true;
+        if (targetType is "Geometry" or "GeometryList")
+            return sourceType is "Line" or "Circle" or "Arc" or "Polyline" or "Geometry" or "GeometryList";
+        if (targetType == "List")
+            return sourceType is "NumberList" or "PointList" or "GeometryList" or "List";
         return false;
     }
 

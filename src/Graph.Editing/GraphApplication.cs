@@ -28,6 +28,9 @@ public sealed record ValidationReport(
 
 public sealed record PointDto(double X, double Y);
 public sealed record SegmentDto(string Id, PointDto Start, PointDto End);
+public sealed record CircleDto(string Id, PointDto Center, double Radius);
+public sealed record ArcDto(string Id, PointDto Center, double Radius, double StartAngleDeg, double EndAngleDeg);
+public sealed record PolylineDto(string Id, IReadOnlyList<PointDto> Points, bool Closed);
 public sealed record NodeEvaluationDto(
     string Id,
     string Type,
@@ -42,7 +45,15 @@ public sealed record EvaluationReport(
     IReadOnlyList<NodeEvaluationDto> Nodes,
     IReadOnlyList<SegmentDto> Lines,
     double TotalDurationMs,
-    IReadOnlyList<Diagnostic> Diagnostics);
+    IReadOnlyList<Diagnostic> Diagnostics,
+    IReadOnlyList<CircleDto>? Circles = null,
+    IReadOnlyList<ArcDto>? Arcs = null,
+    IReadOnlyList<PolylineDto>? Polylines = null)
+{
+    public IReadOnlyList<CircleDto> Circles { get; init; } = Circles ?? Array.Empty<CircleDto>();
+    public IReadOnlyList<ArcDto> Arcs { get; init; } = Arcs ?? Array.Empty<ArcDto>();
+    public IReadOnlyList<PolylineDto> Polylines { get; init; } = Polylines ?? Array.Empty<PolylineDto>();
+}
 
 public sealed record BoundsDto(double MinX, double MinY, double MaxX, double MaxY, double Width, double Height);
 
@@ -53,6 +64,32 @@ public sealed record PreviewReport(
     BoundsDto? Bounds,
     string Summary,
     string? Svg,
+    IReadOnlyList<Diagnostic> Diagnostics,
+    IReadOnlyList<CircleDto>? Circles = null,
+    IReadOnlyList<ArcDto>? Arcs = null,
+    IReadOnlyList<PolylineDto>? Polylines = null)
+{
+    public IReadOnlyList<CircleDto> Circles { get; init; } = Circles ?? Array.Empty<CircleDto>();
+    public IReadOnlyList<ArcDto> Arcs { get; init; } = Arcs ?? Array.Empty<ArcDto>();
+    public IReadOnlyList<PolylineDto> Polylines { get; init; } = Polylines ?? Array.Empty<PolylineDto>();
+}
+
+public sealed record GraphDiff(
+    IReadOnlyList<string> AddedNodes,
+    IReadOnlyList<string> RemovedNodes,
+    IReadOnlyList<string> ModifiedNodes,
+    IReadOnlyList<string> AddedLinks,
+    IReadOnlyList<string> RemovedLinks,
+    IReadOnlyList<string> AddedOutputs,
+    IReadOnlyList<string> RemovedOutputs);
+
+public sealed record ProposalReport(
+    Guid ProposalId,
+    Guid DocumentId,
+    long BaseRevision,
+    bool Valid,
+    GraphDiff Diff,
+    BoundsDto? Bounds,
     IReadOnlyList<Diagnostic> Diagnostics);
 
 public sealed record ResourceDescriptor(string Uri, string Name, string Description, string MimeType);
@@ -172,6 +209,7 @@ public sealed class GraphApplication
 
     private readonly string[] _allowedRoots;
     private readonly ConcurrentDictionary<Guid, (string? Path, GraphDocument Doc)> _documents = new();
+    private readonly ConcurrentDictionary<Guid, GraphChangeSet> _proposals = new();
 
     public GraphApplication(IEnumerable<string>? allowedRoots = null)
     {
@@ -267,7 +305,10 @@ public sealed class GraphApplication
             var nodes = result.Nodes.Select(n => new NodeEvaluationDto(
                 n.Id, n.Type, n.ValueType, n.Label, n.DurationMs, n.FromCache, n.Inputs)).ToArray();
             var lines = result.Lines.Select(ToDto).ToArray();
-            return new EvaluationReport(true, nodes, lines, result.TotalDurationMs, Array.Empty<Diagnostic>());
+            var circles = result.Circles.Select(c => new CircleDto(c.Id, new PointDto(c.Center.X, c.Center.Y), c.Radius)).ToArray();
+            var arcs = result.Arcs.Select(a => new ArcDto(a.Id, new PointDto(a.Center.X, a.Center.Y), a.Radius, a.StartAngleDeg, a.EndAngleDeg)).ToArray();
+            var polylines = result.Polylines.Select(p => new PolylineDto(p.Id, p.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToArray(), p.Closed)).ToArray();
+            return new EvaluationReport(true, nodes, lines, result.TotalDurationMs, Array.Empty<Diagnostic>(), circles, arcs, polylines);
         }
         catch (OperationCanceledException)
         {
@@ -301,18 +342,112 @@ public sealed class GraphApplication
             return new PreviewReport(false, 0, Array.Empty<SegmentDto>(), null,
                 eval.Diagnostics.FirstOrDefault()?.Message ?? "Ошибка графа.", null, eval.Diagnostics);
 
-        if (eval.Lines.Count == 0)
+        var bounds = ComputeBounds(eval.Lines, eval.Circles, eval.Arcs, eval.Polylines);
+        int totalObjects = eval.Lines.Count + eval.Circles.Count + eval.Arcs.Count + eval.Polylines.Count;
+        if (bounds == null)
             return new PreviewReport(true, eval.Nodes.Count, eval.Lines, null,
-                $"Узлов {eval.Nodes.Count}, отрезков 0", null, Array.Empty<Diagnostic>());
+                $"Узлов {eval.Nodes.Count}, объектов 0", null, Array.Empty<Diagnostic>(),
+                eval.Circles, eval.Arcs, eval.Polylines);
 
-        double minX = eval.Lines.Min(l => Math.Min(l.Start.X, l.End.X));
-        double maxX = eval.Lines.Max(l => Math.Max(l.Start.X, l.End.X));
-        double minY = eval.Lines.Min(l => Math.Min(l.Start.Y, l.End.Y));
-        double maxY = eval.Lines.Max(l => Math.Max(l.Start.Y, l.End.Y));
-        var bounds = new BoundsDto(minX, minY, maxX, maxY, maxX - minX, maxY - minY);
-        var summary = $"Узлов {eval.Nodes.Count}, отрезков {eval.Lines.Count} ({Fmt(bounds.Width)} × {Fmt(bounds.Height)})";
-        string? svg = includeSvg ? RenderSvg(eval.Lines, bounds) : null;
-        return new PreviewReport(true, eval.Nodes.Count, eval.Lines, bounds, summary, svg, Array.Empty<Diagnostic>());
+        var parts = new List<string>();
+        if (eval.Lines.Count > 0) parts.Add($"отрезков {eval.Lines.Count}");
+        if (eval.Circles.Count > 0) parts.Add($"окружностей {eval.Circles.Count}");
+        if (eval.Arcs.Count > 0) parts.Add($"дуг {eval.Arcs.Count}");
+        if (eval.Polylines.Count > 0) parts.Add($"полилиний {eval.Polylines.Count}");
+        var summary = $"Узлов {eval.Nodes.Count}, {(parts.Count > 0 ? string.Join(", ", parts) : $"объектов {totalObjects}")} ({Fmt(bounds.Width)} × {Fmt(bounds.Height)})";
+        string? svg = includeSvg ? RenderSvg(eval.Lines, eval.Circles, eval.Arcs, eval.Polylines, bounds) : null;
+        return new PreviewReport(true, eval.Nodes.Count, eval.Lines, bounds, summary, svg, Array.Empty<Diagnostic>(),
+            eval.Circles, eval.Arcs, eval.Polylines);
+    }
+
+    public ProposalReport ProposeChanges(
+        Guid documentId,
+        long baseRevision,
+        IReadOnlyList<GraphCommand> commands,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_documents.TryGetValue(documentId, out var entry))
+            throw new GraphException($"Документ «{documentId}» не найден.", "missing_document");
+        var doc = entry.Doc;
+        var changeSet = new GraphChangeSet(documentId, baseRevision, commands);
+        var preview = doc.Preview(changeSet, cancellationToken);
+        var diff = ComputeDiff(doc.Nodes, doc.Outputs, preview.Nodes, preview.Outputs);
+        BoundsDto? bounds = null;
+        if (preview.Result != null)
+        {
+            bounds = ComputeBounds(
+                preview.Result.Lines.Select(ToDto).ToArray(),
+                preview.Result.Circles.Select(c => new CircleDto(c.Id, new PointDto(c.Center.X, c.Center.Y), c.Radius)).ToArray(),
+                preview.Result.Arcs.Select(a => new ArcDto(a.Id, new PointDto(a.Center.X, a.Center.Y), a.Radius, a.StartAngleDeg, a.EndAngleDeg)).ToArray(),
+                preview.Result.Polylines.Select(p => new PolylineDto(p.Id, p.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToArray(), p.Closed)).ToArray());
+        }
+        Guid proposalId = Guid.NewGuid();
+        _proposals[proposalId] = changeSet;
+        return new ProposalReport(proposalId, documentId, baseRevision,
+            preview.Diagnostics.Count == 0, diff, bounds, preview.Diagnostics);
+    }
+
+    public GeneratedGraphProposal GenerateProposal(string description) =>
+        GraphAssistant.GenerateFromDescription(description);
+
+    private static GraphDiff ComputeDiff(
+        IReadOnlyList<EditorNode> beforeNodes,
+        IReadOnlyList<string> beforeOutputs,
+        IReadOnlyList<EditorNode> afterNodes,
+        IReadOnlyList<string> afterOutputs)
+    {
+        var beforeMap = beforeNodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var afterMap = afterNodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+
+        var addedNodes = afterMap.Keys.Where(id => !beforeMap.ContainsKey(id)).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var removedNodes = beforeMap.Keys.Where(id => !afterMap.ContainsKey(id)).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var modifiedNodes = afterMap.Keys.Where(id =>
+            beforeMap.TryGetValue(id, out var b) &&
+            (b.Type != afterMap[id].Type ||
+             b.Value != afterMap[id].Value ||
+             b.BoolValue != afterMap[id].BoolValue ||
+             b.StringValue != afterMap[id].StringValue))
+            .OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+        static HashSet<string> LinksOf(IReadOnlyList<EditorNode> list) =>
+            list.SelectMany(n => n.Inputs.Select(kv => $"{kv.Value}->{n.Id}.{kv.Key}"))
+                .ToHashSet(StringComparer.Ordinal);
+
+        var beforeLinks = LinksOf(beforeNodes);
+        var afterLinks = LinksOf(afterNodes);
+        var addedLinks = afterLinks.Except(beforeLinks).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+        var removedLinks = beforeLinks.Except(afterLinks).OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+        var beforeOut = beforeOutputs.ToHashSet(StringComparer.Ordinal);
+        var afterOut = afterOutputs.ToHashSet(StringComparer.Ordinal);
+        return new GraphDiff(
+            addedNodes, removedNodes, modifiedNodes,
+            addedLinks, removedLinks,
+            afterOut.Except(beforeOut).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+            beforeOut.Except(afterOut).OrderBy(x => x, StringComparer.Ordinal).ToArray());
+    }
+
+    internal static BoundsDto? ComputeBounds(
+        IReadOnlyList<SegmentDto> lines,
+        IReadOnlyList<CircleDto> circles,
+        IReadOnlyList<ArcDto> arcs,
+        IReadOnlyList<PolylineDto> polylines)
+    {
+        double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+        double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
+        void Include(double x, double y)
+        {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+        foreach (var l in lines) { Include(l.Start.X, l.Start.Y); Include(l.End.X, l.End.Y); }
+        foreach (var c in circles) { Include(c.Center.X - c.Radius, c.Center.Y - c.Radius); Include(c.Center.X + c.Radius, c.Center.Y + c.Radius); }
+        foreach (var a in arcs) { Include(a.Center.X - a.Radius, a.Center.Y - a.Radius); Include(a.Center.X + a.Radius, a.Center.Y + a.Radius); }
+        foreach (var p in polylines) foreach (var pt in p.Points) Include(pt.X, pt.Y);
+        if (!double.IsFinite(minX)) return null;
+        return new BoundsDto(minX, minY, maxX, maxY, maxX - minX, maxY - minY);
     }
 
     public IReadOnlyList<ResourceDescriptor> ListResources()
@@ -548,7 +683,12 @@ public sealed class GraphApplication
 
     private static string Fmt(double value) => value.ToString("G7", CultureInfo.InvariantCulture);
 
-    private static string RenderSvg(IReadOnlyList<SegmentDto> lines, BoundsDto bounds)
+    private static string RenderSvg(
+        IReadOnlyList<SegmentDto> lines,
+        IReadOnlyList<CircleDto> circles,
+        IReadOnlyList<ArcDto> arcs,
+        IReadOnlyList<PolylineDto> polylines,
+        BoundsDto bounds)
     {
         double pad = Math.Max(1, Math.Max(bounds.Width, bounds.Height) * 0.1);
         double vx = bounds.MinX - pad;
@@ -564,6 +704,30 @@ public sealed class GraphApplication
         {
             sb.Append(FormattableString.Invariant(
                 $"<line data-id=\"{line.Id}\" x1=\"{line.Start.X:G7}\" y1=\"{-line.Start.Y:G7}\" x2=\"{line.End.X:G7}\" y2=\"{-line.End.Y:G7}\" stroke=\"#59D5AC\" stroke-width=\"{stroke:G5}\" stroke-linecap=\"round\"/>"));
+        }
+        foreach (var c in circles)
+        {
+            sb.Append(FormattableString.Invariant(
+                $"<circle data-id=\"{c.Id}\" cx=\"{c.Center.X:G7}\" cy=\"{-c.Center.Y:G7}\" r=\"{c.Radius:G7}\" fill=\"none\" stroke=\"#65B8FF\" stroke-width=\"{stroke:G5}\"/>"));
+        }
+        foreach (var pl in polylines)
+        {
+            string pts = string.Join(" ", pl.Points.Select(p => FormattableString.Invariant($"{p.X:G7},{-p.Y:G7}")));
+            sb.Append(FormattableString.Invariant(
+                $"<polyline data-id=\"{pl.Id}\" points=\"{pts}\" fill=\"none\" stroke=\"#FFC369\" stroke-width=\"{stroke:G5}\"/>"));
+        }
+        foreach (var a in arcs)
+        {
+            double sRad = a.StartAngleDeg * Math.PI / 180.0;
+            double eRad = a.EndAngleDeg * Math.PI / 180.0;
+            double x1 = a.Center.X + a.Radius * Math.Cos(sRad);
+            double y1 = -(a.Center.Y + a.Radius * Math.Sin(sRad));
+            double x2 = a.Center.X + a.Radius * Math.Cos(eRad);
+            double y2 = -(a.Center.Y + a.Radius * Math.Sin(eRad));
+            int large = Math.Abs(a.EndAngleDeg - a.StartAngleDeg) > 180.0 ? 1 : 0;
+            int sweep = a.EndAngleDeg > a.StartAngleDeg ? 0 : 1;
+            sb.Append(FormattableString.Invariant(
+                $"<path data-id=\"{a.Id}\" d=\"M{x1:G7},{y1:G7} A{a.Radius:G7},{a.Radius:G7} 0 {large} {sweep} {x2:G7},{y2:G7}\" fill=\"none\" stroke=\"#C19DFF\" stroke-width=\"{stroke:G5}\"/>"));
         }
         sb.Append("</svg>");
         return sb.ToString();

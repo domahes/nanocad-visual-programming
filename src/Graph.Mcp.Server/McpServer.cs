@@ -158,7 +158,7 @@ public sealed class McpServer
                 resources = new { subscribe = false, listChanged = false },
                 prompts = new { listChanged = false }
             },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "0.3.1" }
+            serverInfo = new { name = "nanocad-graph-mcp", version = "0.4.0" }
         };
     }
 
@@ -335,6 +335,12 @@ public sealed class McpServer
                     TryGetBool(args, "includeSvg"),
                     cancellationToken,
                     onProgress),
+                "graph_propose_changes" => _app.ProposeChanges(
+                    RequireGuid(args, "documentId"),
+                    RequireLong(args, "baseRevision"),
+                    ParseCommands(args),
+                    cancellationToken),
+                "graph_generate_proposal" => _app.GenerateProposal(RequireString(args, "description")),
                 _ => throw new ArgumentException($"Unknown tool: {name}")
             };
 
@@ -420,7 +426,38 @@ public sealed class McpServer
                 GraphInputSchema(includeSvg: false)),
             Tool("graph_preview",
                 "Получить сводку, габариты, отрезки и опциональную SVG-схему графа (передайте path или json).",
-                GraphInputSchema(includeSvg: true))
+                GraphInputSchema(includeSvg: true)),
+            Tool("graph_propose_changes",
+                "Предложить пакет изменений к загруженному документу без его изменения и получить структурный diff и диагностику.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        documentId = new { type = "string", description = "GUID документа из graph_get" },
+                        baseRevision = new { type = "integer", description = "Ожидаемая ревизия документа" },
+                        commands = new
+                        {
+                            type = "array",
+                            description = "Список команд редактирования",
+                            items = new { type = "object" }
+                        }
+                    },
+                    required = new[] { "documentId", "baseRevision", "commands" },
+                    additionalProperties = false
+                }),
+            Tool("graph_generate_proposal",
+                "Сгенерировать вычислимый параметрический граф JSON v1 по текстовому описанию (ферма, сетка колонн, радиальный массив).",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        description = new { type = "string", description = "Описание требуемой инженерной модели" }
+                    },
+                    required = new[] { "description" },
+                    additionalProperties = false
+                })
         }
     };
 
@@ -469,6 +506,60 @@ public sealed class McpServer
 
     private static JsonNode? CloneNode(JsonNode? node) =>
         node == null ? null : JsonNode.Parse(node.ToJsonString());
+
+    private static Guid RequireGuid(JsonObject? obj, string key)
+    {
+        string raw = RequireString(obj, key);
+        if (!Guid.TryParse(raw, out var id))
+            throw new GraphException($"Аргумент «{key}» должен быть GUID.", "invalid_arguments");
+        return id;
+    }
+
+    private static long RequireLong(JsonObject? obj, string key)
+    {
+        if (obj == null || !obj.TryGetPropertyValue(key, out var val) || val is not JsonValue jv || !jv.TryGetValue<long>(out var num))
+            throw new GraphException($"Требуется целочисленный аргумент «{key}».", "invalid_arguments");
+        return num;
+    }
+
+    private static double TryGetDouble(JsonObject? obj, string key, double fallback = 0)
+    {
+        if (obj == null || !obj.TryGetPropertyValue(key, out var val) || val is not JsonValue jv) return fallback;
+        return jv.TryGetValue<double>(out var d) ? d : fallback;
+    }
+
+    private static IReadOnlyList<GraphCommand> ParseCommands(JsonObject? args)
+    {
+        if (args == null || !args.TryGetPropertyValue("commands", out var raw) || raw is not JsonArray arr || arr.Count == 0)
+            throw new GraphException("Требуется непустой массив «commands».", "invalid_arguments");
+
+        var list = new List<GraphCommand>(arr.Count);
+        foreach (var item in arr)
+        {
+            if (item is not JsonObject cmd)
+                throw new GraphException("Каждая команда должна быть JSON-объектом.", "invalid_arguments");
+            string op = RequireString(cmd, "op");
+            list.Add(op switch
+            {
+                "addNode" => new AddNode(
+                    RequireString(cmd, "id"),
+                    RequireString(cmd, "type"),
+                    TryGetDouble(cmd, "value"),
+                    TryGetBool(cmd, "boolValue"),
+                    TryGetString(cmd, "stringValue") ?? ""),
+                "removeNode" => new RemoveNode(RequireString(cmd, "id")),
+                "renameNode" => new RenameNode(RequireString(cmd, "id"), RequireString(cmd, "newId")),
+                "setNumber" => new SetNumber(RequireString(cmd, "id"), TryGetDouble(cmd, "value")),
+                "setBoolean" => new SetBoolean(RequireString(cmd, "id"), TryGetBool(cmd, "value")),
+                "setString" => new SetString(RequireString(cmd, "id"), TryGetString(cmd, "value") ?? ""),
+                "connect" => new Connect(RequireString(cmd, "source"), RequireString(cmd, "target"), RequireString(cmd, "port")),
+                "disconnect" => new Disconnect(RequireString(cmd, "target"), RequireString(cmd, "port")),
+                "setOutput" => new SetOutput(RequireString(cmd, "id"), TryGetBool(cmd, "enabled")),
+                _ => throw new GraphException($"Неизвестная команда «{op}».", "invalid_arguments")
+            });
+        }
+        return list.AsReadOnly();
+    }
 
     private static string RequireString(JsonObject? obj, string key)
     {

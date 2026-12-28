@@ -20,6 +20,9 @@ internal static class Program
         {
             var graph = GraphEngine.Load(args[0]);
             Console.WriteLine($"Узлов {graph.Nodes.Count}, отрезков {graph.Lines.Count}");
+            if (graph.Circles.Count > 0) Console.WriteLine($"Окружностей {graph.Circles.Count}");
+            if (graph.Arcs.Count > 0) Console.WriteLine($"Дуг {graph.Arcs.Count}");
+            if (graph.Polylines.Count > 0) Console.WriteLine($"Полилиний {graph.Polylines.Count}");
             foreach (var line in graph.Lines)
                 Console.WriteLine($"{line.Id}  {line}");
 

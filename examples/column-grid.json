@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "ox", "type": "Number", "value": 0 },
+    { "id": "oy", "type": "Number", "value": 0 },
+    { "id": "stepX", "type": "Number", "value": 6000 },
+    { "id": "stepY", "type": "Number", "value": 6000 },
+    { "id": "countX", "type": "Number", "value": 4 },
+    { "id": "countY", "type": "Number", "value": 3 },
+    { "id": "radius", "type": "Number", "value": 250 },
+    { "id": "grid", "type": "GridPoints", "inputs": { "originX": "ox", "originY": "oy", "stepX": "stepX", "stepY": "stepY", "countX": "countX", "countY": "countY" } },
+    { "id": "columns", "type": "CircleAtPoints", "inputs": { "centers": "grid", "radius": "radius" } }
+  ],
+  "outputs": ["columns"]
+}

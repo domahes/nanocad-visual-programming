@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -8,16 +9,6 @@ using System.Text;
 using System.Threading;
 
 namespace Graph.Core;
-
-public readonly record struct Point2(double X, double Y)
-{
-    public override string ToString() => FormattableString.Invariant($"({X}, {Y})");
-}
-
-public sealed record Segment(string Id, Point2 Start, Point2 End)
-{
-    public override string ToString() => $"{Start} → {End}";
-}
 
 public sealed record EvaluatedNode(
     string Id,
@@ -32,7 +23,15 @@ public sealed record EvaluatedNode(
 public sealed record GraphResult(
     IReadOnlyList<EvaluatedNode> Nodes,
     IReadOnlyList<Segment> Lines,
-    double TotalDurationMs = 0);
+    double TotalDurationMs = 0,
+    IReadOnlyList<Circle2>? Circles = null,
+    IReadOnlyList<Arc2>? Arcs = null,
+    IReadOnlyList<Polyline2>? Polylines = null)
+{
+    public IReadOnlyList<Circle2> Circles { get; init; } = Circles ?? Array.Empty<Circle2>();
+    public IReadOnlyList<Arc2> Arcs { get; init; } = Arcs ?? Array.Empty<Arc2>();
+    public IReadOnlyList<Polyline2> Polylines { get; init; } = Polylines ?? Array.Empty<Polyline2>();
+}
 
 /// <summary>Content-addressed cache for unchanged graph subtrees across evaluations.</summary>
 public sealed class GraphEvaluationCache
@@ -48,6 +47,8 @@ public sealed class GraphEvaluationCache
 
 public static class GraphEngine
 {
+    public const int MaxCollectionItems = 4096;
+
     public static GraphResult Load(string path)
     {
         using var file = File.OpenRead(path);
@@ -87,9 +88,33 @@ public static class GraphEngine
         foreach (var node in graph.Nodes.Values)
             Visit(node);
 
+        var lines = new List<Segment>();
+        var circles = new List<Circle2>();
+        var arcs = new List<Arc2>();
+        var polylines = new List<Polyline2>();
+
+        foreach (string outId in graph.Outputs)
+        {
+            foreach (var item in GeometryOps.FlattenGeometry(values[outId], outId))
+            {
+                switch (item)
+                {
+                    case Segment s: lines.Add(s); break;
+                    case Circle2 c: circles.Add(c); break;
+                    case Arc2 a: arcs.Add(a); break;
+                    case Polyline2 p: polylines.Add(p); break;
+                }
+            }
+        }
+
         totalSw.Stop();
-        var lines = graph.Outputs.Select(id => (Segment)values[id]).ToList().AsReadOnly();
-        return new GraphResult(order.AsReadOnly(), lines, totalSw.Elapsed.TotalMilliseconds);
+        return new GraphResult(
+            order.AsReadOnly(),
+            lines.AsReadOnly(),
+            totalSw.Elapsed.TotalMilliseconds,
+            circles.AsReadOnly(),
+            arcs.AsReadOnly(),
+            polylines.AsReadOnly());
 
         void Visit(Node node)
         {
@@ -108,19 +133,27 @@ public static class GraphEngine
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            T Input<T>(string port)
+            T Input<T>(string port, string expectedRu)
             {
                 string id = node.Inputs[port];
                 if (values[id] is T value) return value;
-                string expected = typeof(T) == typeof(double) ? "число" : "точку";
-                throw new GraphException($"Вход «{node.Id}.{port}» ожидает {expected}. Проверьте узел «{id}».",
+                throw new GraphException($"Вход «{node.Id}.{port}» ожидает {expectedRu}. Проверьте узел «{id}».",
                     "type_mismatch", node.Id, port);
             }
 
+            double Num(string port) => Input<double>(port, "число");
+            bool Bool(string port) => Input<bool>(port, "логическое значение");
+            Point2 Pt(string port) => Input<Point2>(port, "точку");
+            IReadOnlyList<double> NumList(string port) => Input<IReadOnlyList<double>>(port, "список чисел");
+            IReadOnlyList<Point2> PtList(string port) => Input<IReadOnlyList<Point2>>(port, "список точек");
+            object Any(string port) => values[node.Inputs[port]];
+
             var fpBuilder = new StringBuilder();
             fpBuilder.Append(node.Type).Append('|');
-            if (node.Type == "Line") fpBuilder.Append(node.Id).Append('|');
+            if (NodeCatalog.IsOutputType(node.Type)) fpBuilder.Append(node.Id).Append('|');
             fpBuilder.Append(BitConverter.DoubleToInt64Bits(node.Value)).Append('|');
+            fpBuilder.Append(node.BoolValue ? '1' : '0').Append('|');
+            fpBuilder.Append(node.StringValue.Length).Append(':').Append(node.StringValue).Append('|');
             foreach (var (port, sourceId) in node.Inputs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
                 fpBuilder.Append(port).Append('=').Append(fingerprints[sourceId]).Append(';');
             string fingerprint = fpBuilder.ToString();
@@ -137,14 +170,7 @@ public static class GraphEngine
             else
             {
                 var sw = Stopwatch.StartNew();
-                result = node.Type switch
-                {
-                    "Number" => node.Value,
-                    "Add" => Input<double>("a") + Input<double>("b"),
-                    "Point" => new Point2(Input<double>("x"), Input<double>("y")),
-                    "Line" => new Segment(node.Id, Input<Point2>("start"), Input<Point2>("end")),
-                    _ => throw new InvalidOperationException(node.Type)
-                };
+                result = ComputeNode(node, Num, Bool, Pt, NumList, PtList, Any);
                 sw.Stop();
                 durationMs = sw.Elapsed.TotalMilliseconds;
 
@@ -160,12 +186,331 @@ public static class GraphEngine
             values.Add(node.Id, result);
             fingerprints.Add(node.Id, fingerprint);
 
-            string label = Convert.ToString(result, CultureInfo.InvariantCulture)!;
-            string valueType = NodeCatalog.OutputType(node.Type);
+            string label = FormatValue(result);
+            string valueType = InferRuntimeType(result, node.Type);
             var evaluated = new EvaluatedNode(node.Id, node.Type, node.Inputs, label, valueType, result, durationMs, fromCache);
             order.Add(evaluated);
             if (trace != null) trace[node.Id] = evaluated;
             onProgress?.Invoke(order.Count, graph.Nodes.Count, $"Вычислен узел «{node.Id}»");
         }
     }
+
+    private static object ComputeNode(
+        Node node,
+        Func<string, double> Num,
+        Func<string, bool> Bool,
+        Func<string, Point2> Pt,
+        Func<string, IReadOnlyList<double>> NumList,
+        Func<string, IReadOnlyList<Point2>> PtList,
+        Func<string, object> Any)
+    {
+        return node.Type switch
+        {
+            // Ввод
+            "Number" => node.Value,
+            "Boolean" => node.BoolValue,
+            "String" => node.StringValue,
+
+            // Математика
+            "Add" => Num("a") + Num("b"),
+            "Subtract" => Num("a") - Num("b"),
+            "Multiply" => Num("a") * Num("b"),
+            "Divide" => DivideChecked(node.Id, Num("a"), Num("b")),
+            "Power" => Math.Pow(Num("base"), Num("exp")),
+            "Abs" => Math.Abs(Num("x")),
+            "Round" => Math.Round(Num("x"), MidpointRounding.AwayFromZero),
+            "Min" => Math.Min(Num("a"), Num("b")),
+            "Max" => Math.Max(Num("a"), Num("b")),
+            "Sin" => Math.Sin(Num("deg") * Math.PI / 180.0),
+            "Cos" => Math.Cos(Num("deg") * Math.PI / 180.0),
+
+            // Логика
+            "Equal" => Num("a") == Num("b"),
+            "Less" => Num("a") < Num("b"),
+            "Greater" => Num("a") > Num("b"),
+            "And" => Bool("a") && Bool("b"),
+            "Or" => Bool("a") || Bool("b"),
+            "Not" => !Bool("a"),
+            "If" => Bool("cond") ? Any("then") : Any("else"),
+
+            // Списки
+            "Range" => MakeRange(node.Id, Num("start"), Num("step"), Num("count")),
+            "LinSpace" => MakeLinSpace(node.Id, Num("start"), Num("end"), Num("count")),
+            "ListCount" => (double)GetListCount(node.Id, Any("list")),
+            "ListGet" => GetListItem(node.Id, Any("list"), Num("index")),
+            "ListJoin" => JoinGeometry(node.Id, Any("a"), Any("b")),
+            "GridPoints" => MakeGridPoints(node.Id,
+                Num("originX"), Num("originY"), Num("stepX"), Num("stepY"), Num("countX"), Num("countY")),
+            "PointsZip" => ZipPoints(node.Id, NumList("xs"), NumList("ys")),
+
+            // Геометрия
+            "Point" => new Point2(Num("x"), Num("y")),
+            "Line" => new Segment(node.Id, Pt("start"), Pt("end")),
+            "Circle" => MakeCircle(node.Id, Pt("center"), Num("radius")),
+            "Arc" => MakeArc(node.Id, Pt("center"), Num("radius"), Num("startAngle"), Num("endAngle")),
+            "Polyline" => MakePolyline(node.Id, PtList("points")),
+            "LineChain" => MakeLineChain(node.Id, PtList("points")),
+            "LineZip" => ZipLines(node.Id, PtList("starts"), PtList("ends")),
+            "CircleAtPoints" => MakeCirclesAtPoints(node.Id, PtList("centers"), Num("radius")),
+            "TotalLength" => GeometryOps.Length(Any("geometry")),
+
+            // Преобразования
+            "Move" => MakeMove(node.Id, Any("geometry"), Num("dx"), Num("dy")),
+            "Rotate" => MakeRotate(node.Id, Any("geometry"), Num("cx"), Num("cy"), Num("angleDeg")),
+            "Scale" => MakeScale(node.Id, Any("geometry"), Num("cx"), Num("cy"), Num("factor")),
+            "Mirror" => MakeMirror(node.Id, Any("geometry"), Pt("p1"), Pt("p2")),
+            "ArrayLinear" => MakeArrayLinear(node.Id, Any("geometry"), Num("dx"), Num("dy"), Num("count")),
+            "ArrayRadial" => MakeArrayRadial(node.Id, Any("geometry"), Num("cx"), Num("cy"), Num("count"), Num("totalAngleDeg")),
+
+            _ => throw new InvalidOperationException(node.Type)
+        };
+    }
+
+    private static double DivideChecked(string id, double a, double b)
+    {
+        if (b == 0)
+            throw new GraphException($"Деление на ноль в узле «{id}».", "divide_by_zero", id, "b");
+        return a / b;
+    }
+
+    private static int ReadCount(string id, double raw, string port = "count", int min = 1, int max = MaxCollectionItems)
+    {
+        if (!double.IsFinite(raw) || raw != Math.Truncate(raw) || raw < min || raw > max)
+            throw new GraphException(
+                $"Вход «{id}.{port}» ожидает целое число от {min} до {max}.",
+                raw > max ? "range_limit" : "invalid_count", id, port);
+        return (int)raw;
+    }
+
+    private static IReadOnlyList<double> MakeRange(string id, double start, double step, double rawCount)
+    {
+        int count = ReadCount(id, rawCount);
+        var list = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            double val = start + step * i;
+            if (!double.IsFinite(val))
+                throw new GraphException($"Переполнение в узле «{id}».", "overflow", id);
+            list[i] = val;
+        }
+        return Array.AsReadOnly(list);
+    }
+
+    private static IReadOnlyList<double> MakeLinSpace(string id, double start, double end, double rawCount)
+    {
+        int count = ReadCount(id, rawCount);
+        var list = new double[count];
+        if (count == 1)
+        {
+            list[0] = start;
+            return Array.AsReadOnly(list);
+        }
+        double step = (end - start) / (count - 1);
+        for (int i = 0; i < count; i++)
+        {
+            double val = i == count - 1 ? end : start + step * i;
+            if (!double.IsFinite(val))
+                throw new GraphException($"Переполнение в узле «{id}».", "overflow", id);
+            list[i] = val;
+        }
+        return Array.AsReadOnly(list);
+    }
+
+    private static int GetListCount(string id, object value) => value switch
+    {
+        IReadOnlyCollection<double> dl => dl.Count,
+        IReadOnlyCollection<Point2> pl => pl.Count,
+        IReadOnlyCollection<object> ol => ol.Count,
+        ICollection c => c.Count,
+        _ => throw new GraphException($"Вход «{id}.list» ожидает список.", "type_mismatch", id, "list")
+    };
+
+    private static object GetListItem(string id, object value, double rawIndex)
+    {
+        int count = GetListCount(id, value);
+        int idx = ReadCount(id, rawIndex, "index", min: 0, max: Math.Max(0, count - 1));
+        return value switch
+        {
+            IReadOnlyList<double> dl => dl[idx],
+            IReadOnlyList<Point2> pl => pl[idx],
+            IReadOnlyList<object> ol => ol[idx],
+            _ => throw new GraphException($"Индекс вне диапазона в узле «{id}».", "index_out_of_range", id, "index")
+        };
+    }
+
+    private static IReadOnlyList<object> JoinGeometry(string id, object a, object b)
+    {
+        var list = new List<object>();
+        list.AddRange(GeometryOps.FlattenGeometry(a, id));
+        list.AddRange(GeometryOps.FlattenGeometry(b, id));
+        if (list.Count > MaxCollectionItems)
+            throw new GraphException($"Превышен предел в {MaxCollectionItems} объектов в узле «{id}».", "range_limit", id);
+        return list.AsReadOnly();
+    }
+
+    private static IReadOnlyList<Point2> MakeGridPoints(
+        string id, double ox, double oy, double sx, double sy, double rawCx, double rawCy)
+    {
+        int cx = ReadCount(id, rawCx, "countX");
+        int cy = ReadCount(id, rawCy, "countY");
+        if ((long)cx * cy > MaxCollectionItems)
+            throw new GraphException($"Превышен предел в {MaxCollectionItems} точек в узле «{id}».", "range_limit", id);
+        var pts = new Point2[cx * cy];
+        int k = 0;
+        for (int j = 0; j < cy; j++)
+            for (int i = 0; i < cx; i++)
+                pts[k++] = new Point2(ox + sx * i, oy + sy * j);
+        return Array.AsReadOnly(pts);
+    }
+
+    private static IReadOnlyList<Point2> ZipPoints(string id, IReadOnlyList<double> xs, IReadOnlyList<double> ys)
+    {
+        if (xs.Count != ys.Count)
+            throw new GraphException($"Списки xs ({xs.Count}) и ys ({ys.Count}) в узле «{id}» имеют разную длину.",
+                "length_mismatch", id);
+        var pts = new Point2[xs.Count];
+        for (int i = 0; i < xs.Count; i++)
+            pts[i] = new Point2(xs[i], ys[i]);
+        return Array.AsReadOnly(pts);
+    }
+
+    private static Circle2 MakeCircle(string id, Point2 center, double radius)
+    {
+        if (!double.IsFinite(radius) || radius <= 0)
+            throw new GraphException($"Радиус окружности «{id}» должен быть больше 0.", "invalid_radius", id, "radius");
+        return new Circle2(id, center, radius);
+    }
+
+    private static Arc2 MakeArc(string id, Point2 center, double radius, double startDeg, double endDeg)
+    {
+        if (!double.IsFinite(radius) || radius <= 0)
+            throw new GraphException($"Радиус дуги «{id}» должен быть больше 0.", "invalid_radius", id, "radius");
+        if (!double.IsFinite(startDeg) || !double.IsFinite(endDeg) || startDeg == endDeg)
+            throw new GraphException($"Углы дуги «{id}» должны быть конечными и различными.", "invalid_angle", id);
+        return new Arc2(id, center, radius, startDeg, endDeg);
+    }
+
+    private static Polyline2 MakePolyline(string id, IReadOnlyList<Point2> pts)
+    {
+        if (pts.Count < 2)
+            throw new GraphException($"Полилиния «{id}» требует минимум 2 точки.", "invalid_geometry", id, "points");
+        return new Polyline2(id, pts, Closed: false);
+    }
+
+    private static IReadOnlyList<object> MakeLineChain(string id, IReadOnlyList<Point2> pts)
+    {
+        if (pts.Count < 2)
+            throw new GraphException($"Цепочка «{id}» требует минимум 2 точки.", "invalid_geometry", id, "points");
+        var segs = new List<object>(pts.Count - 1);
+        for (int i = 1; i < pts.Count; i++)
+        {
+            if (pts[i - 1] == pts[i])
+                throw new GraphException($"Отрезок «{id}_{i - 1}» имеет нулевую длину.", "zero_length", id);
+            segs.Add(new Segment($"{id}_{i - 1}", pts[i - 1], pts[i]));
+        }
+        return segs.AsReadOnly();
+    }
+
+    private static IReadOnlyList<object> ZipLines(string id, IReadOnlyList<Point2> starts, IReadOnlyList<Point2> ends)
+    {
+        if (starts.Count != ends.Count)
+            throw new GraphException($"Списки starts ({starts.Count}) и ends ({ends.Count}) в узле «{id}» имеют разную длину.",
+                "length_mismatch", id);
+        var segs = new List<object>(starts.Count);
+        for (int i = 0; i < starts.Count; i++)
+        {
+            if (starts[i] == ends[i])
+                throw new GraphException($"Отрезок «{id}_{i}» имеет нулевую длину.", "zero_length", id);
+            segs.Add(new Segment($"{id}_{i}", starts[i], ends[i]));
+        }
+        return segs.AsReadOnly();
+    }
+
+    private static IReadOnlyList<object> MakeCirclesAtPoints(string id, IReadOnlyList<Point2> centers, double radius)
+    {
+        if (!double.IsFinite(radius) || radius <= 0)
+            throw new GraphException($"Радиус окружностей «{id}» должен быть больше 0.", "invalid_radius", id, "radius");
+        var list = new List<object>(centers.Count);
+        for (int i = 0; i < centers.Count; i++)
+            list.Add(new Circle2($"{id}_{i}", centers[i], radius));
+        return list.AsReadOnly();
+    }
+
+    private static IReadOnlyList<object> MakeMove(string id, object geom, double dx, double dy) =>
+        GeometryOps.TransformGeometry(geom, id, p => GeometryOps.Translate(p, dx, dy));
+
+    private static IReadOnlyList<object> MakeRotate(string id, object geom, double cx, double cy, double angleDeg)
+    {
+        var center = new Point2(cx, cy);
+        return GeometryOps.TransformGeometry(geom, id, p => GeometryOps.Rotate(p, center, angleDeg), angleDeltaDeg: angleDeg);
+    }
+
+    private static IReadOnlyList<object> MakeScale(string id, object geom, double cx, double cy, double factor)
+    {
+        if (!double.IsFinite(factor) || factor == 0)
+            throw new GraphException($"Коэффициент масштаба узла «{id}» не должен быть 0.", "invalid_scale", id, "factor");
+        var center = new Point2(cx, cy);
+        return GeometryOps.TransformGeometry(geom, id, p => GeometryOps.Scale(p, center, factor), uniformScale: factor);
+    }
+
+    private static IReadOnlyList<object> MakeMirror(string id, object geom, Point2 p1, Point2 p2) =>
+        GeometryOps.TransformGeometry(geom, id, p => GeometryOps.Mirror(p, p1, p2, id), mirrored: true);
+
+    private static IReadOnlyList<object> MakeArrayLinear(string id, object geom, double dx, double dy, double rawCount)
+    {
+        int count = ReadCount(id, rawCount);
+        var items = GeometryOps.FlattenGeometry(geom, id);
+        if ((long)items.Count * count > MaxCollectionItems)
+            throw new GraphException($"Превышен предел в {MaxCollectionItems} объектов в узле «{id}».", "range_limit", id);
+        var all = new List<object>(items.Count * count);
+        for (int i = 0; i < count; i++)
+            all.AddRange(GeometryOps.TransformGeometry(items, $"{id}_{i}", p => GeometryOps.Translate(p, dx * i, dy * i)));
+        return all.AsReadOnly();
+    }
+
+    private static IReadOnlyList<object> MakeArrayRadial(
+        string id, object geom, double cx, double cy, double rawCount, double totalAngleDeg)
+    {
+        int count = ReadCount(id, rawCount);
+        var items = GeometryOps.FlattenGeometry(geom, id);
+        if ((long)items.Count * count > MaxCollectionItems)
+            throw new GraphException($"Превышен предел в {MaxCollectionItems} объектов в узле «{id}».", "range_limit", id);
+        var center = new Point2(cx, cy);
+        double step = totalAngleDeg / count;
+        var all = new List<object>(items.Count * count);
+        for (int i = 0; i < count; i++)
+        {
+            double angle = step * i;
+            all.AddRange(GeometryOps.TransformGeometry(items, $"{id}_{i}",
+                p => GeometryOps.Rotate(p, center, angle), angleDeltaDeg: angle));
+        }
+        return all.AsReadOnly();
+    }
+
+    private static string InferRuntimeType(object result, string nodeType) => result switch
+    {
+        double => "Number",
+        bool => "Boolean",
+        string => "String",
+        Point2 => "Point",
+        Segment => "Line",
+        Circle2 => "Circle",
+        Arc2 => "Arc",
+        Polyline2 => "Polyline",
+        IReadOnlyList<double> => "NumberList",
+        IReadOnlyList<Point2> => "PointList",
+        IReadOnlyList<object> => "GeometryList",
+        _ => NodeCatalog.OutputType(nodeType)
+    };
+
+    private static string FormatValue(object result) => result switch
+    {
+        double d => d.ToString("G7", CultureInfo.InvariantCulture),
+        bool b => b ? "true" : "false",
+        string s => s,
+        IReadOnlyList<double> dl => $"[{dl.Count} чисел]",
+        IReadOnlyList<Point2> pl => $"[{pl.Count} точек]",
+        IReadOnlyList<object> ol => $"[{ol.Count} объектов]",
+        _ => Convert.ToString(result, CultureInfo.InvariantCulture) ?? ""
+    };
 }

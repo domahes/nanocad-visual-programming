@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "zero", "type": "Number", "value": 0 },
+    { "id": "one", "type": "Number", "value": 1 },
+    { "id": "span", "type": "Number", "value": 12000 },
+    { "id": "height", "type": "Number", "value": 1500 },
+    { "id": "bays", "type": "Number", "value": 4 },
+    { "id": "nodeCount", "type": "Add", "inputs": { "a": "bays", "b": "one" } },
+    { "id": "xs", "type": "LinSpace", "inputs": { "start": "zero", "end": "span", "count": "nodeCount" } },
+    { "id": "ysBot", "type": "Range", "inputs": { "start": "zero", "step": "zero", "count": "nodeCount" } },
+    { "id": "ysTop", "type": "Range", "inputs": { "start": "height", "step": "zero", "count": "nodeCount" } },
+    { "id": "botPts", "type": "PointsZip", "inputs": { "xs": "xs", "ys": "ysBot" } },
+    { "id": "topPts", "type": "PointsZip", "inputs": { "xs": "xs", "ys": "ysTop" } },
+    { "id": "bottomChord", "type": "LineChain", "inputs": { "points": "botPts" } },
+    { "id": "topChord", "type": "LineChain", "inputs": { "points": "topPts" } },
+    { "id": "verticals", "type": "LineZip", "inputs": { "starts": "botPts", "ends": "topPts" } },
+    { "id": "chords", "type": "ListJoin", "inputs": { "a": "bottomChord", "b": "topChord" } },
+    { "id": "truss", "type": "ListJoin", "inputs": { "a": "chords", "b": "verticals" } }
+  ],
+  "outputs": ["truss"]
+}

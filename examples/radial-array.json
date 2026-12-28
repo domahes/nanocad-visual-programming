@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "nodes": [
+    { "id": "zero", "type": "Number", "value": 0 },
+    { "id": "r1", "type": "Number", "value": 20 },
+    { "id": "r2", "type": "Number", "value": 60 },
+    { "id": "count", "type": "Number", "value": 12 },
+    { "id": "angle", "type": "Number", "value": 360 },
+    { "id": "p1", "type": "Point", "inputs": { "x": "r1", "y": "zero" } },
+    { "id": "p2", "type": "Point", "inputs": { "x": "r2", "y": "zero" } },
+    { "id": "spoke", "type": "Line", "inputs": { "start": "p1", "end": "p2" } },
+    { "id": "array", "type": "ArrayRadial", "inputs": { "geometry": "spoke", "cx": "zero", "cy": "zero", "count": "count", "totalAngleDeg": "angle" } }
+  ],
+  "outputs": ["array"]
+}

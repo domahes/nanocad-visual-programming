@@ -26,7 +26,13 @@ internal static class Ui
     public static readonly FontFamily Mono = new("Consolas");
     public static Brush Accent(string type) => type switch
     {
-        "Number" => Gold, "Point" => Blue, "Add" => Purple, _ => Green
+        "Number" or "NumberList" => Gold,
+        "Boolean" or "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" => Red,
+        "String" => Muted,
+        "Point" or "PointList" or "GridPoints" or "PointsZip" => Blue,
+        "Add" or "Subtract" or "Multiply" or "Divide" or "Power" or "Abs" or "Round" or "Min" or "Max" or "Sin" or "Cos" => Purple,
+        "Circle" or "Arc" or "Polyline" or "CircleAtPoints" => Blue,
+        _ => Green
     };
     public static string Name(string type) =>
         NodeCatalog.TryDescribe(type, out var d) ? d!.DisplayName : type;

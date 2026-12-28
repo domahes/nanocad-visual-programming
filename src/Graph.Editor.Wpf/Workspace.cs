@@ -124,7 +124,8 @@ internal sealed class Workspace
     }
 
     private sealed record PlacedNode(string Id, string Type, double Value,
-        IReadOnlyDictionary<string, string> Inputs, double X, double Y);
+        IReadOnlyDictionary<string, string> Inputs, double X, double Y,
+        bool BoolValue = false, string StringValue = "");
     private sealed record ProjectData(int Version, PlacedNode[] Nodes, string[] Outputs);
 
     private static bool IsProject(string path) =>
@@ -151,8 +152,8 @@ internal sealed class Workspace
                 !double.IsFinite(n.X) || !double.IsFinite(n.Y) || Math.Max(Math.Abs(n.X), Math.Abs(n.Y)) > 1e7 ||
                 !positions.TryAdd(n.Id, new Point(n.X, n.Y)))
                 throw new InvalidDataException("Проверьте узлы и координаты проекта.");
-            commands.Add(new AddNode(n.Id, n.Type, n.Value));
-            if (n.Type == "Line") commands.Add(new SetOutput(n.Id, false));
+            commands.Add(new AddNode(n.Id, n.Type, n.Value, n.BoolValue, n.StringValue ?? ""));
+            if (NodeCatalog.IsOutputType(n.Type)) commands.Add(new SetOutput(n.Id, false));
         }
         foreach (var n in data.Nodes)
             foreach (var (port, source) in n.Inputs)
@@ -168,7 +169,7 @@ internal sealed class Workspace
     {
         if (!IsProject(path)) throw new InvalidDataException("Используйте расширение .nvp.");
         var data = new ProjectData(1, Graph.Nodes.Select(n => new PlacedNode(n.Id, n.Type, n.Value,
-            n.Inputs, Positions[n.Id].X, Positions[n.Id].Y)).ToArray(), Graph.Outputs.ToArray());
+            n.Inputs, Positions[n.Id].X, Positions[n.Id].Y, n.BoolValue, n.StringValue)).ToArray(), Graph.Outputs.ToArray());
         Write(path, JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
         Source = Path.GetFullPath(path);
         saved = frame.Serial;

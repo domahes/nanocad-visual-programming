@@ -151,6 +151,40 @@ internal sealed partial class EditorView
         properties.Children.Add(description);
         NameField(node.Id);
         if (desc.HasNumericValue) NumberField(node.Value);
+        else if (desc.HasBooleanValue)
+        {
+            Subheading("Значение");
+            var toggle = new CheckBox
+            {
+                Content = node.BoolValue ? "Истина (true)" : "Ложь (false)",
+                IsChecked = node.BoolValue,
+                Foreground = Text,
+                Margin = new Thickness(0, 2, 0, 10),
+                FontSize = 13
+            };
+            toggle.Click += (_, _) => Apply(new SetBoolean(node.Id, !node.BoolValue));
+            properties.Children.Add(toggle);
+        }
+        else if (desc.HasStringValue)
+        {
+            Subheading("Текст");
+            var textBox = Input();
+            textBox.Text = node.StringValue;
+            textBox.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter) { Apply(new SetString(node.Id, textBox.Text)); e.Handled = true; }
+            };
+            textBox.LostKeyboardFocus += (_, _) =>
+            {
+                if (Current?.Id == node.Id && textBox.Text != node.StringValue)
+                    Apply(new SetString(node.Id, textBox.Text));
+            };
+            var box = Box(textBox, Board, 6, 3);
+            box.BorderBrush = Line;
+            box.BorderThickness = new Thickness(1);
+            box.Margin = new Thickness(0, 0, 0, 10);
+            properties.Children.Add(box);
+        }
         else
         {
             Subheading("Входы");

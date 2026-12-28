@@ -46,8 +46,8 @@ public sealed class GraphDocument
         var commands = new List<GraphCommand>();
         foreach (var node in graph.Nodes.Values)
         {
-            commands.Add(new AddNode(node.Id, node.Type, node.Value));
-            if (node.Type == "Line") commands.Add(new SetOutput(node.Id, false));
+            commands.Add(new AddNode(node.Id, node.Type, node.Value, node.BoolValue, node.StringValue));
+            if (NodeCatalog.IsOutputType(node.Type)) commands.Add(new SetOutput(node.Id, false));
         }
         foreach (var node in graph.Nodes.Values)
             foreach (var (port, source) in node.Inputs)
@@ -75,9 +75,13 @@ public sealed class GraphDocument
             ? Draft.EvaluateNodes(_current.Nodes, _current.Outputs, _cache, CancellationToken.None)
             : _current;
         if (check.Error is { } e) throw new GraphException(e.Message, e.Code, e.NodeId, e.Port);
-        var nodes = Nodes.Select(n => n.Type == "Number"
-            ? (object)new { id = n.Id, type = n.Type, value = n.Value }
-            : new { id = n.Id, type = n.Type, inputs = n.Inputs });
+        var nodes = Nodes.Select(n => n.Type switch
+        {
+            "Number" => (object)new { id = n.Id, type = n.Type, value = n.Value },
+            "Boolean" => new { id = n.Id, type = n.Type, value = n.BoolValue },
+            "String" => new { id = n.Id, type = n.Type, value = n.StringValue },
+            _ => new { id = n.Id, type = n.Type, inputs = n.Inputs }
+        });
         return JsonSerializer.Serialize(new { version = 1, nodes, outputs = Outputs },
             new JsonSerializerOptions { WriteIndented = true });
     }

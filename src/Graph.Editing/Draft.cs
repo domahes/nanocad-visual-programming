@@ -50,7 +50,7 @@ internal sealed class Draft
         if (diagnostics.Count > 0)
             return new(nodes, outputs, null, diagnostics.AsReadOnly(), IsStale: false, Watch: null);
 
-        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs));
+        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs, n.BoolValue, n.StringValue));
         var trace = new Dictionary<string, EvaluatedNode>(StringComparer.Ordinal);
         try
         {
@@ -99,9 +99,9 @@ internal sealed class Draft
                     throw new GraphException($"Неизвестный тип «{add.Type}».", "unknown_type", add.Id);
                 if (!double.IsFinite(add.Value) || (add.Type != "Number" && add.Value != 0))
                     throw new GraphException($"Недопустимое значение узла «{add.Id}».", "invalid_value", add.Id);
-                if (!_nodes.TryAdd(add.Id, new EditorNode(add.Id, add.Type, add.Value, NoInputs)))
+                if (!_nodes.TryAdd(add.Id, new EditorNode(add.Id, add.Type, add.Value, NoInputs, add.BoolValue, add.StringValue ?? "")))
                     throw new GraphException($"Повторный id узла «{add.Id}».", "duplicate_id", add.Id);
-                if (add.Type == "Line") _outputs.Add(add.Id);
+                if (NodeCatalog.IsOutputType(add.Type)) _outputs.Add(add.Id);
                 break;
 
             case SetNumber set:
@@ -109,6 +109,20 @@ internal sealed class Draft
                 if (number.Type != "Number" || !double.IsFinite(set.Value))
                     throw new GraphException("Требуется узел Number и конечное число.", "invalid_value", set.Id);
                 _nodes[set.Id] = number with { Value = set.Value };
+                break;
+
+            case SetBoolean setBool:
+                var boolNode = Get(setBool.Id);
+                if (boolNode.Type != "Boolean")
+                    throw new GraphException("Требуется узел Boolean.", "invalid_value", setBool.Id);
+                _nodes[setBool.Id] = boolNode with { BoolValue = setBool.Value };
+                break;
+
+            case SetString setStr:
+                var strNode = Get(setStr.Id);
+                if (strNode.Type != "String" || setStr.Value == null)
+                    throw new GraphException("Требуется узел String и строка.", "invalid_value", setStr.Id);
+                _nodes[setStr.Id] = strNode with { StringValue = setStr.Value };
                 break;
 
             case RenameNode rename:
@@ -150,7 +164,7 @@ internal sealed class Draft
             case Connect link:
                 var source = Get(link.Source);
                 var target = Get(link.Target);
-                if (NodeCatalog.InputType(target.Type, link.Port) != NodeCatalog.OutputType(source.Type))
+                if (!NodeCatalog.IsCompatible(NodeCatalog.OutputType(source.Type), NodeCatalog.InputType(target.Type, link.Port)))
                     throw new GraphException($"Несовместимый тип входа «{target.Id}.{link.Port}».",
                         "type_mismatch", target.Id, link.Port);
                 if (DependsOn(source.Id, target.Id, new HashSet<string>()))
@@ -167,8 +181,8 @@ internal sealed class Draft
                 break;
 
             case SetOutput output:
-                if (Get(output.Id).Type != "Line")
-                    throw new GraphException("Выходом может быть только Line.", "invalid_output", output.Id);
+                if (!NodeCatalog.IsOutputType(Get(output.Id).Type))
+                    throw new GraphException("Выходом может быть только геометрический узел.", "invalid_output", output.Id);
                 if (!output.Enabled) _outputs.Remove(output.Id);
                 else if (!_outputs.Contains(output.Id)) _outputs.Add(output.Id);
                 break;
