@@ -82,6 +82,88 @@ public sealed class McpServer
         }
     }
 
+    /// <summary>Concurrency-safe entry point for Streamable HTTP requests and tests.</summary>
+    public async Task<string?> HandleRequestAsync(
+        string json,
+        Action<string>? onNotification = null,
+        CancellationToken cancellationToken = default)
+    {
+        JsonNode? node;
+        try { node = JsonNode.Parse(json); }
+        catch (JsonException ex) { return ErrorResponse(null, -32700, $"Parse error: {ex.Message}"); }
+
+        if (node is not JsonObject obj)
+            return ErrorResponse(null, -32600, "Invalid Request: expected JSON object.");
+
+        bool hasId = obj.ContainsKey("id");
+        JsonNode? id = CloneNode(obj["id"]);
+        string? method = obj["method"]?.GetValue<string>();
+        JsonObject? @params = obj["params"] as JsonObject;
+
+        if (!hasId)
+        {
+            if (method == "notifications/cancelled")
+                HandleCancel(@params);
+            return null;
+        }
+        if (string.IsNullOrEmpty(method))
+            return ErrorResponse(id, -32600, "Invalid Request: missing method.");
+
+        try
+        {
+            if (method == "tools/call")
+            {
+                string? name = TryGetString(@params, "name");
+                if (string.IsNullOrEmpty(name))
+                    return ErrorResponse(id, -32602, "Invalid params: missing tool name.");
+
+                string idKey = id?.ToJsonString() ?? "";
+                var args = @params?["arguments"] as JsonObject;
+                JsonNode? progressToken = (@params?["_meta"] as JsonObject)?["progressToken"] is JsonNode rawToken
+                    ? CloneNode(rawToken)
+                    : null;
+
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                if (idKey.Length > 0) _inFlight[idKey] = linkedCts;
+                try
+                {
+                    return await Task.Run(
+                        () => ExecuteToolCall(id, name, args, progressToken, linkedCts.Token, onNotification),
+                        linkedCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return ToolErrorResponse(id, "cancelled", "Операция отменена клиентом.", null, null);
+                }
+                finally
+                {
+                    if (idKey.Length > 0) _inFlight.TryRemove(idKey, out _);
+                }
+            }
+
+            return method switch
+            {
+                "initialize" => ResultResponse(id, HandleInitialize(@params)),
+                "ping" => ResultResponse(id, new JsonObject()),
+                "tools/list" => ResultResponse(id, HandleToolsList()),
+                "resources/list" => ResultResponse(id, new { resources = _app.ListResources() }),
+                "resources/templates/list" => ResultResponse(id, new { resourceTemplates = _app.ListResourceTemplates() }),
+                "resources/read" => HandleResourceRead(id, @params),
+                "prompts/list" => ResultResponse(id, new { prompts = _app.ListPrompts() }),
+                "prompts/get" => HandlePromptGet(id, @params),
+                _ => ErrorResponse(id, -32601, $"Method not found: {method}")
+            };
+        }
+        catch (ArgumentException ex)
+        {
+            return ErrorResponse(id, -32602, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return ErrorResponse(id, -32603, $"Internal error: {ex.Message}");
+        }
+    }
+
     private string? HandleMessage(string json)
     {
         JsonNode? node;
@@ -169,7 +251,7 @@ public sealed class McpServer
                 resources = new { subscribe = false, listChanged = false },
                 prompts = new { listChanged = false }
             },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "0.6.0" }
+            serverInfo = new { name = "nanocad-graph-mcp", version = "0.9.0" }
         };
     }
 
@@ -291,7 +373,8 @@ public sealed class McpServer
         string name,
         JsonObject? args,
         JsonNode? progressToken,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<string>? notifySink = null)
     {
         Action<int, int, string>? onProgress = (progressToken != null || _testDelayMs > 0)
             ? (done, total, message) =>
@@ -299,7 +382,7 @@ public sealed class McpServer
                 cancellationToken.ThrowIfCancellationRequested();
                 if (progressToken != null)
                 {
-                    WriteLine(JsonSerializer.Serialize(new
+                    string notif = JsonSerializer.Serialize(new
                     {
                         jsonrpc = "2.0",
                         method = "notifications/progress",
@@ -310,7 +393,9 @@ public sealed class McpServer
                             total,
                             message
                         }
-                    }, JsonOptions));
+                    }, JsonOptions);
+                    if (notifySink != null) notifySink(notif);
+                    else WriteLine(notif);
                 }
                 if (_testDelayMs > 0)
                 {

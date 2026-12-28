@@ -1,6 +1,6 @@
 # Узловой граф для nanoCAD 26
 
-**v0.8 · 3D и BIM.** В автономном редакторе WPF для Windows можно собрать 2D/3D-граф из **56** встроенных типов узлов (включая `Point3D`, `Line3D`, `Polyline3D`, `Box3D`, `Extrude`, `Move3D`, `ArrayLinear3D`, `BimElement`, `TotalVolume`, `BimTakeoff` и управляемые `AiPromptNode`/`McpToolNode`), переключать проекцию `XY | XZ | Изо`, переиспользовать подграфы `.nvpsub.json`, подключать внешние библиотеки C# (`.dll`), работать с MCP и синхронизировать 2D/3D/BIM-объекты с DWG по `Handle` (`NVPSYNC`, `NVPAPPLY`, `NVPTESTROLLBACK`, `NVPDIAG3D`).
+**v0.9 · надёжность и удалённый доступ.** Платформа поддерживает до **1024** узлов и **1 МиБ** JSON (`4 МиБ` `.nvp`), 56 встроенных узлов (2D, 3D, BIM, AI/MCP), подграфы `.nvpsub.json`, внешние библиотеки C# (`.dll`), **MCP Streamable HTTP** (`--http`, Bearer-токен, `Origin`-проверка, SSE, `Mcp-Session-Id`) наряду с `stdio`, и устойчивую связь с nanoCAD 26 по Named Pipes (`NVPSYNC`, `NVPAPPLY`, `NVPDIAG3D`, `NVPTESTROLLBACK`).
 
 ![Редактор WPF с графом фермы, библиотекой узлов, свойствами и проекцией](docs/editor.png)
 
@@ -97,20 +97,33 @@ dotnet .\artifacts\v0.7\Graph.Mcp.Server.dll --root .\examples --ext .\artifacts
 - **Диагностика API в nanoCAD 26:** команда `NVPDIAG3D` проверяет создание, обновление и чтение `Line3D`, `Polyline3d`, `Solid3d`, `SubDMesh`, `PolyFaceMesh`, `BlockReference` + атрибуты/`Xrecord`, `Transient3D` и доступность `mapimgd`.
 - **Специализированные агенты:** `Structural3dAgent` и `BimAuditorAgent` ([отчёт сравнения](docs/v0.8-agents-report.md)).
 
+### MCP Streamable HTTP и производительность (v0.9)
+
+По умолчанию `Graph.Mcp.Server` работает по `stdio`. Для удалённого/локального HTTP-доступа задайте токен в переменной окружения и передайте `--http` (по умолчанию разрешён только loopback; для внешнего интерфейса требуется `--allow-remote`):
+
+```powershell
+$env:NVP_MCP_TOKEN = "замените-на-длинный-секретный-токен"
+dotnet .\artifacts\v0.9\Graph.Mcp.Server.dll --root .\examples --http http://127.0.0.1:8765/mcp/ --auth-token-env NVP_MCP_TOKEN --max-concurrency 16
+```
+
+- Поддерживаются `POST /mcp` (JSON-RPC 2.0 и SSE при `Accept: text/event-stream`), `GET /mcp` (SSE-поток сессии), `DELETE /mcp` (закрытие сессии), `Mcp-Session-Id`, проверка `Origin` (`403`), Bearer-авторизация (`401`), лимит тела (`413`) и конкурентности (`429`). Инвариант L0–L4 сохраняется.
+- Замеры на 100 / 500 / 1000 узлах и 16 параллельных HTTP-запросах — в [v0.9-perf-report.md](docs/v0.9-perf-report.md).
+
 ### Автономные проверки
 
 Выполните из корня репозитория после сборки с `-Editor -Mcp`. Тест WPF работает в STA, вызывает обработчики элементов управления, сохраняет тестовые проекты, экспорт и снимки в отдельном подкаталоге `artifacts/editor/`. MCP-тест запускает дочерний сервер по `stdio`. Ни один из этих тестов не запускает nanoCAD.
 
 ```powershell
-dotnet .\artifacts\v0.8\Graph.Tests.dll
-dotnet .\artifacts\v0.8\Graph.CadBridge.Tests.dll
-dotnet .\artifacts\v0.8\Graph.Cli.Tests.dll
-dotnet .\artifacts\v0.8\Graph.Editing.Tests.dll
-dotnet .\artifacts\v0.8\Graph.Editor.Wpf.Tests.dll
-dotnet .\artifacts\v0.8\Graph.Mcp.Server.Tests.dll
-dotnet .\artifacts\v0.8\Graph.Session.Tests.dll
-dotnet .\artifacts\v0.8\Graph.Extensions.Tests.dll
-dotnet .\artifacts\v0.8\Graph.3dBim.Tests.dll
+dotnet .\artifacts\v0.9\Graph.Tests.dll
+dotnet .\artifacts\v0.9\Graph.CadBridge.Tests.dll
+dotnet .\artifacts\v0.9\Graph.Cli.Tests.dll
+dotnet .\artifacts\v0.9\Graph.Editing.Tests.dll
+dotnet .\artifacts\v0.9\Graph.Editor.Wpf.Tests.dll
+dotnet .\artifacts\v0.9\Graph.Mcp.Server.Tests.dll
+dotnet .\artifacts\v0.9\Graph.Session.Tests.dll
+dotnet .\artifacts\v0.9\Graph.Extensions.Tests.dll
+dotnet .\artifacts\v0.9\Graph.3dBim.Tests.dll
+dotnet .\artifacts\v0.9\Graph.Reliability.Tests.dll
 ```
 
 Код возврата каждого процесса должен быть 0. Проверки WPF проходят без видимого окна. Диалоги, реальные жесты мышью и масштабирование Windows требуют ручной проверки. Проверки плана CAD охватывают преобразование данных до транзакции. Фактическое поведение платформы и совместимость со сторонними MCP-клиентами требуют отдельной приёмки.

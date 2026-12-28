@@ -122,7 +122,7 @@ public sealed record PromptResult(string Description, IReadOnlyList<PromptMessag
 /// <summary>Application facade for CLI, tests, and MCP Server (L0-L1 read, context, and evaluate).</summary>
 public sealed class GraphApplication
 {
-    public const int MaxFileBytes = 256 * 1024;
+    public const int MaxFileBytes = GraphDefinition.MaxFileBytes;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -270,7 +270,7 @@ public sealed class GraphApplication
 
         var info = new FileInfo(candidate);
         if (info.Length > MaxFileBytes)
-            throw new GraphException("Файл графа больше 256 КиБ.", "file_too_large");
+            throw new GraphException("Файл графа больше 1 МиБ.", "file_too_large");
 
         return candidate;
     }
@@ -738,7 +738,7 @@ public sealed class GraphApplication
         if (hasPath)
             return ReadUtf8(ResolveAllowedPath(path!));
         if (Encoding.UTF8.GetByteCount(json!) > MaxFileBytes)
-            throw new GraphException("Содержимое графа больше 256 КиБ.", "file_too_large");
+            throw new GraphException("Содержимое графа больше 1 МиБ.", "file_too_large");
         return json!;
     }
 
@@ -746,7 +746,7 @@ public sealed class GraphApplication
     {
         using var file = File.OpenRead(fullPath);
         if (file.Length > MaxFileBytes)
-            throw new GraphException("Файл графа больше 256 КиБ.", "file_too_large");
+            throw new GraphException("Файл графа больше 1 МиБ.", "file_too_large");
         using var reader = new StreamReader(file, new UTF8Encoding(false, true));
         return reader.ReadToEnd();
     }

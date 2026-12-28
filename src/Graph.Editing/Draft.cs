@@ -213,8 +213,20 @@ internal sealed class Draft
     private EditorNode Get(string id) => id != null && _nodes.TryGetValue(id, out var n)
         ? n : throw new GraphException($"Узел «{id}» не найден.", "missing_node", id);
 
-    private bool DependsOn(string id, string required, HashSet<string> visited) =>
-        id == required || (visited.Add(id) && _nodes[id].Inputs.Values.Any(x => DependsOn(x, required, visited)));
+    private bool DependsOn(string id, string required, HashSet<string> visited)
+    {
+        var stack = new Stack<string>();
+        stack.Push(id);
+        while (stack.Count > 0)
+        {
+            string current = stack.Pop();
+            if (current == required) return true;
+            if (!visited.Add(current)) continue;
+            foreach (string source in _nodes[current].Inputs.Values)
+                stack.Push(source);
+        }
+        return false;
+    }
 
     private void ChangeInput(string id, string port, string? source)
     {

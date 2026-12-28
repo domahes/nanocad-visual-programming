@@ -2,7 +2,7 @@
 
 Цель проекта — дать инженеру возможность собрать параметрический граф вручную или с помощью AI-агента, проверить результат и управляемо применить его к чертежу. Граф должен оставаться понятным и редактируемым без подключения к модели ИИ.
 
-**Реализовано v0.8 — 3D и BIM.** Завершены этапы v0.4.2–v0.8 (**159/159** автотестов в 9 наборах, полная матрица 3D/BIM API в nanoCAD `26.0.7714.4962`, живая проверка `NVPSYNC` для `frame-2floor` v1→v2→`1× Ctrl+Z`, `NVPTESTROLLBACK`, 3D `cad-preview` и сравнительный отчёт по специализированным агентам). Следующий шаг — **v0.9 (надёжность, производительность и удалённый доступ)**.
+**Реализовано v0.9 — надёжность и удалённый доступ.** Завершены этапы v0.4.2–v0.9 (**165/165** автотестов в 10 наборах, расширение лимитов `MaxNodes = 1024` и `MaxFileBytes = 1 МиБ`, итеративные обходы без риска `StackOverflowException`, транспорт MCP Streamable HTTP с Bearer-авторизацией и `Origin`-проверкой, 16 параллельных запросов, отчёт [v0.9-perf-report.md](docs/v0.9-perf-report.md) и живая проверка восстановления связи в nanoCAD 26). Следующий шаг — **1.0 (релизная поставка)**.
 
 ## Цели и инварианты
 
@@ -198,6 +198,14 @@ P0 нужен для первого редактора и доступа к яд
 - [x] **Пакет 8.2 — 3D-модель, узлы и превью:** в `Graph.Core` добавлены 11 встроенных типов (`Point3D`, `Points3DZip`, `Line3D`, `Polyline3D`, `Box3D`, `Extrude`, `Move3D`, `ArrayLinear3D`, `BimElement`, `TotalVolume`, `BimTakeoff` — всего 56 встроенных узлов), `BimMetadata` с защитой от секретов, расчёт объёмов и JSON-ведомости; добавлены примеры [frame-2floor.json](examples/3d/frame-2floor.json) и [truss-3d.json](examples/3d/truss-3d.json), изометрический SVG в CLI и переключатель `XY | XZ | Изо` в WPF (`Graph Editor · 0.8`).
 - [x] **Пакет 8.3 — Синхронизация 3D/BIM с DWG и `CadReadBridge`:** расширен контракт `Graph.CadBridge` (`CadPoint3`, `CadBimMetadata`, 3D-отпечаток SHA-256), запись/чтение Xrecord `NVP_BIM_V1` и автосоздание слоёв BIM в транзакции. Во время живого теста найден и исправлен баг накопления смещения `Solid3d.CreateBox` (`z=[30..110]` → `z=[0..80]` через выдавливание прямоугольника с `Elevation = o.Z`). Живой прогон: `SYNC_V1 (4 объекта, handles=[559,55D,560,564], maxZ=60, K1)` → `SYNC_V2 (те же 4 Handle, maxZ=80, K2)` → **`1× Ctrl+Z`** (точный возврат к `maxZ=60, K1, vol=960/960/1348.46`), `NVPTESTROLLBACK` (`4 → 4`), 3D `cad-preview` (`active=True/False`, `modelCount=4`).
 - [x] **Пакет 8.4 — Специализированные AI-агенты:** добавлены [SpecializedAgents.cs](src/Graph.Editing/SpecializedAgents.cs) (`Structural3dAgent` и `BimAuditorAgent`) и сравнительный отчёт [v0.8-agents-report.md](docs/v0.8-agents-report.md) (`General 0/3` vs `Specialized 3/3`, `BIM-compliant 3/3`).
+
+### Надёжность и удалённый доступ · v0.9
+
+Выполнено: **165/165** автономных проверок в 10 наборах (включая новый `Graph.Reliability.Tests` 6/6) и живая проверка отключения/переподключения `NVPBRIDGE` в отдельном сеансе nanoCAD `26.0.7714.4962` (`artifacts/v0.9/Graph.NanoCad.dll`).
+
+- [x] **Пакет 9.1 — Лимиты и профилирование (100 / 500 / 1000 узлов):** `MaxNodes` расширен `256 → 1024`, `MaxFileBytes` `256 КиБ → 1 МиБ`, `.nvp` `1 МиБ → 4 МиБ`; обходы `GraphEngine.Evaluate`, `Draft.DependsOn` и `Workspace.ArrangeNodes` переведены на итеративный стек (цепочка 1000 узлов без `StackOverflowException`); `GraphEvaluationCache` переведён на `ConcurrentDictionary`. Замеры — в [v0.9-perf-report.md](docs/v0.9-perf-report.md) (`1000` узлов: `parse=49.31 ms`, `cold=8.71 ms`, `layout=1.59 ms`, `wpf=780.63 ms`).
+- [x] **Пакет 9.2 — MCP Streamable HTTP и авторизация:** добавлен [McpHttpHost.cs](src/Graph.Mcp.Server/McpHttpHost.cs) (`--http`, `--allow-remote`, `--auth-token-env`, `--allowed-origin`, `--max-concurrency`, `--request-timeout-ms`), `POST /mcp` (JSON-RPC + SSE с `notifications/progress`), `GET /mcp`, `DELETE /mcp`, `Mcp-Session-Id`, Bearer-токен (`FixedTimeEquals`), `Origin`-проверка (`403`), лимиты тела (`413`) и конкурентности (`429`) с сохранением `stdio` и L0–L4.
+- [x] **Пакет 9.3 — Конкурентность, отмена и reconnect:** 16 параллельных HTTP `graph_evaluate` (`15.29 мс`), отмена in-flight запроса, `maxNumberOfServerInstances = 4` в `CadBridgeServer` и `GraphSessionServer`. Подтверждено вживую в nanoCAD 26: `NVPBRIDGE #1` → 3D `cad-preview` (`modelCount=0, dbMod=0`) → `NVPBRIDGESTOP` (автоочистка + тайм-аут клиента) → `NVPBRIDGE #2` (`docIdMatch=True, gen=2, modelCount=0, dbMod=0`).
 
 ## Порядок работ после стабилизации
 

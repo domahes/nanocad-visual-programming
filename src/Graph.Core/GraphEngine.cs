@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -42,10 +43,10 @@ public sealed record GraphResult(
     public double TotalVolume => Boxes3D.Sum(b => b.Volume) + Extrusions3D.Sum(e => e.Volume);
 }
 
-/// <summary>Content-addressed cache for unchanged graph subtrees across evaluations.</summary>
+/// <summary>Thread-safe content-addressed cache for unchanged graph subtrees across evaluations.</summary>
 public sealed class GraphEvaluationCache
 {
-    private readonly Dictionary<string, object> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, object> _entries = new(StringComparer.Ordinal);
 
     public int Count => _entries.Count;
     public void Clear() => _entries.Clear();
@@ -56,13 +57,15 @@ public sealed class GraphEvaluationCache
 
 public static class GraphEngine
 {
+    public const int MaxNodes = GraphDefinition.MaxNodes;
+    public const int MaxFileBytes = GraphDefinition.MaxFileBytes;
     public const int MaxCollectionItems = 4096;
 
     public static GraphResult Load(string path)
     {
         using var file = File.OpenRead(path);
-        if (file.Length > 256 * 1024)
-            throw new GraphException("Файл графа больше 256 КиБ.");
+        if (file.Length > GraphDefinition.MaxFileBytes)
+            throw new GraphException("Файл графа больше 1 МиБ.");
         using var reader = new StreamReader(file, new UTF8Encoding(false, true));
         return Evaluate(reader.ReadToEnd());
     }
@@ -140,21 +143,48 @@ public static class GraphEngine
             Outputs = graph.Outputs.AsReadOnly()
         };
 
-        void Visit(Node node)
+        void Visit(Node root)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (values.ContainsKey(node.Id)) return;
-            if (!visiting.Add(node.Id))
-                throw new GraphException($"Цикл через узел «{node.Id}».", "cycle", node.Id);
+            var stack = new Stack<(Node Node, bool Expanded)>();
+            stack.Push((root, false));
 
-            foreach (var (port, id) in node.Inputs)
+            while (stack.Count > 0)
             {
-                if (!graph.Nodes.TryGetValue(id, out var source))
-                    throw new GraphException($"Вход «{node.Id}.{port}» ссылается на отсутствующий узел «{id}».",
-                        "missing_source", node.Id, port);
-                Visit(source);
-            }
+                cancellationToken.ThrowIfCancellationRequested();
+                var (node, expanded) = stack.Pop();
 
+                if (!expanded)
+                {
+                    if (values.ContainsKey(node.Id)) continue;
+                    if (!visiting.Add(node.Id))
+                        throw new GraphException($"Цикл через узел «{node.Id}».", "cycle", node.Id);
+
+                    stack.Push((node, true));
+                    foreach (var (port, id) in node.Inputs)
+                    {
+                        if (!graph.Nodes.TryGetValue(id, out var source))
+                            throw new GraphException($"Вход «{node.Id}.{port}» ссылается на отсутствующий узел «{id}».",
+                                "missing_source", node.Id, port);
+                        if (values.ContainsKey(id)) continue;
+                        if (visiting.Contains(id))
+                            throw new GraphException($"Цикл через узел «{id}».", "cycle", id);
+                        stack.Push((source, false));
+                    }
+                    continue;
+                }
+
+                if (values.ContainsKey(node.Id))
+                {
+                    visiting.Remove(node.Id);
+                    continue;
+                }
+
+                EvaluateOne(node);
+            }
+        }
+
+        void EvaluateOne(Node node)
+        {
             cancellationToken.ThrowIfCancellationRequested();
 
             T Input<T>(string port, string expectedRu)

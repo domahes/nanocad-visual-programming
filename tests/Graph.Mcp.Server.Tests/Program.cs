@@ -75,7 +75,7 @@ internal static class Program
                 var res = init["result"]!.AsObject();
                 Check((string?)res["protocolVersion"] == "2026-07-28");
                 Check((string?)res["serverInfo"]?["name"] == "nanocad-graph-mcp");
-                Check((string?)res["serverInfo"]?["version"] == "0.6.0");
+                Check((string?)res["serverInfo"]?["version"] == "0.9.0");
                 var caps = res["capabilities"]!.AsObject();
                 Check(caps["tools"] != null && caps["resources"] != null && caps["prompts"] != null);
                 Notify(proc, "notifications/initialized");

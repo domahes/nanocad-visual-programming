@@ -146,7 +146,7 @@ public sealed class CadBridgeServer : IDisposable
                 pipe = new NamedPipeServerStream(
                     _pipeName,
                     PipeDirection.InOut,
-                    1,
+                    4,
                     PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous);
 

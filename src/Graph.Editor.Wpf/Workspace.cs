@@ -191,7 +191,7 @@ internal sealed class Workspace : IGraphSessionHost
             throw new InvalidDataException("Ожидался граф JSON v1.");
         using var stream = File.OpenRead(path);
         if (stream.Length > GraphApplication.MaxFileBytes)
-            throw new InvalidDataException("Файл графа больше 256 КиБ.");
+            throw new InvalidDataException("Файл графа больше 1 МиБ.");
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         return ProposeReplacement(reader.ReadToEnd(), Path.GetFileName(path));
     }
@@ -254,16 +254,37 @@ internal sealed class Workspace : IGraphSessionHost
     internal static Dictionary<string, Point> ArrangeNodes(IReadOnlyList<EditorNode> nodeList)
     {
         var nodes = nodeList.ToDictionary(n => n.Id);
-        var ranks = new Dictionary<string, int>();
-        int Rank(EditorNode n)
+        var ranks = new Dictionary<string, int>(nodeList.Count, StringComparer.Ordinal);
+        var rankStack = new Stack<(EditorNode Node, bool Expanded)>();
+        foreach (var root in nodeList)
         {
-            if (ranks.TryGetValue(n.Id, out int rank)) return rank;
-            ranks[n.Id] = 0;
-            return ranks[n.Id] = n.Inputs.Values.Where(nodes.ContainsKey).Select(id => Rank(nodes[id]) + 1).DefaultIfEmpty().Max();
+            if (ranks.ContainsKey(root.Id)) continue;
+            rankStack.Push((root, false));
+            while (rankStack.Count > 0)
+            {
+                var (n, expanded) = rankStack.Pop();
+                if (!expanded)
+                {
+                    if (ranks.ContainsKey(n.Id)) continue;
+                    ranks[n.Id] = 0;
+                    rankStack.Push((n, true));
+                    foreach (string srcId in n.Inputs.Values)
+                        if (nodes.TryGetValue(srcId, out var src) && !ranks.ContainsKey(srcId))
+                            rankStack.Push((src, false));
+                }
+                else
+                {
+                    int best = 0;
+                    foreach (string srcId in n.Inputs.Values)
+                        if (ranks.TryGetValue(srcId, out int sr) && sr + 1 > best)
+                            best = sr + 1;
+                    ranks[n.Id] = best;
+                }
+            }
         }
         // Align terminal geometry and move intermediate cards closer to their
         // first consumer. Keep literals on the left regardless of fan-out.
-        int last = nodeList.Select(Rank).DefaultIfEmpty(0).Max();
+        int last = ranks.Values.DefaultIfEmpty(0).Max();
         var consumers = nodeList.SelectMany(n => n.Inputs.Values.Select(id => (id, target: n.Id)))
             .ToLookup(link => link.id, link => link.target);
         foreach (var n in nodeList.OrderByDescending(n => ranks[n.Id]))
@@ -302,14 +323,14 @@ internal sealed class Workspace : IGraphSessionHost
     {
         path = Path.GetFullPath(path);
         using var stream = File.OpenRead(path);
-        if (stream.Length > (IsProject(path) ? 1024 : 256) * 1024)
+        if (stream.Length > (IsProject(path) ? 4096 : 1024) * 1024)
             throw new InvalidDataException("Слишком большой файл графа.");
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         string json = reader.ReadToEnd();
         if (!IsProject(path)) return new Workspace(GraphDocument.Parse(json), path);
 
         var data = JsonSerializer.Deserialize<ProjectData>(json);
-        if (data is not { Version: 1, Nodes.Length: <= 256, Outputs.Length: <= 256 })
+        if (data is not { Version: 1, Nodes.Length: <= GraphEngine.MaxNodes, Outputs.Length: <= GraphEngine.MaxNodes })
             throw new InvalidDataException("Ожидался проект NVP версии 1.");
         var commands = new List<GraphCommand>();
         var positions = new Dictionary<string, Point>();

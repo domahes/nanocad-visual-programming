@@ -196,7 +196,7 @@ internal static class Program
         Reject("unknown_type", () => doc.Apply(Change(doc, new AddNode("n", "Unsupported"))));
         Reject("empty_changes", () => doc.Apply(Change(doc)));
         Reject("missing_node", () => doc.Apply(Change(doc, new Connect(null!, "base", "start"))));
-        var commands = Enumerable.Range(0, 257).Select(i => new AddNode($"n{i}", "Number")).ToArray();
+        var commands = Enumerable.Range(0, GraphEngine.MaxNodes + 1).Select(i => new AddNode($"n{i}", "Number")).ToArray();
         Reject("node_limit", () => GraphDocument.FromDraft(commands));
 
         // Longest supported chain. All node references point to a later array position.

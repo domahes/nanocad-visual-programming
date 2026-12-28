@@ -281,7 +281,7 @@ public sealed class GraphSessionServer : IDisposable
             try
             {
                 pipe = new NamedPipeServerStream(
-                    _pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    _pipeName, PipeDirection.InOut, 4, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) break;
                 await HandleConnectionAsync(pipe, ct).ConfigureAwait(false);

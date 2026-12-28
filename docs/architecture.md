@@ -78,6 +78,12 @@
 - **`Graph.CadBridge` + `Graph.NanoCad`** хранят логический тип и BIM-атрибуты каждого объекта в `entity.ExtensionDictionary/NVP_BIM_V1` (`Xrecord`), автоматически создают недостающие слои в той же транзакции, вычисляют единый SHA-256 отпечаток для `CadSyncEntity` и `CadEntitySnapshot` (включая `BoundsMin`/`BoundsMax` и `Bim`), и поддерживают единый `1× Ctrl+Z` и `NVPTESTROLLBACK`.
 - **`Graph.Editing` / `Graph.Cli` / `Graph.Editor.Wpf`** добавляют изометрический вывод SVG, переключатель `XY | XZ | Изо` в WPF и специализированных агентов `Structural3dAgent` и `BimAuditorAgent` (см. [отчёт бенчмарка](v0.8-agents-report.md)).
 
+## Надёжность и удалённый доступ · v0.9
+
+- **Масштабирование и итеративный обход:** лимиты увеличены до `MaxNodes = 1024` и `MaxFileBytes = 1 МиБ` (`4 МиБ` для `.nvp`). `GraphEngine.Evaluate`, `Draft.DependsOn` и `Workspace.ArrangeNodes` переведены на явный стек, исключая `StackOverflowException` на глубоких цепочках до 1000 узлов. `GraphEvaluationCache` использует `ConcurrentDictionary` для безопасной работы при параллельных вызовах. Результаты измерений — в [v0.9-perf-report.md](v0.9-perf-report.md).
+- **MCP Streamable HTTP ([McpHttpHost.cs](../src/Graph.Mcp.Server/McpHttpHost.cs)):** реализован поверх `System.Net.HttpListener` (.NET 6 BCL без внешних пакетов). По умолчанию разрешён только loopback (`127.0.0.1` / `localhost` / `::1`); обязателен Bearer-токен из переменной окружения (`FixedTimeEquals`, без вывода в логи), проверка `Origin` (`403`), ограничение размера тела (`413`), семафор конкурентности (`429`) и `Mcp-Session-Id` с поддержкой SSE (`Accept: text/event-stream`). `McpServer.HandleRequestAsync` разделяет всю бизнес-логику с `stdio` без нарушения инварианта L0–L4.
+- **Устойчивость Named Pipes:** `CadBridgeServer` и `GraphSessionServer` подняты до `maxNumberOfServerInstances = 4` с сохранением сериализации операций и автоочисткой `TransientManager` при остановке моста.
+
 ## Следующий этап
 
-Этапы v0.4.3–v0.8 реализованы и проверены. Следующий этап — **v0.9 · Надёжность и удалённый доступ** согласно [дорожной карте](../ROADMAP.md).
+Этапы v0.4.3–v0.9 реализованы и проверены. Следующий этап — **1.0 · Поставка** согласно [дорожной карте](../ROADMAP.md).

@@ -30,7 +30,8 @@ internal sealed record Node(
 
 internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<string> Outputs)
 {
-    internal const int MaxNodes = 256;
+    public const int MaxNodes = 1024;
+    public const int MaxFileBytes = 1024 * 1024;
 
     // Directory imports can refer to other definitions in the same batch.
     // Validate their ports before any new type becomes globally visible.
