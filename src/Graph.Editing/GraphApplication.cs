@@ -90,7 +90,10 @@ public sealed record ProposalReport(
     bool Valid,
     GraphDiff Diff,
     BoundsDto? Bounds,
-    IReadOnlyList<Diagnostic> Diagnostics);
+    IReadOnlyList<Diagnostic> Diagnostics,
+    GeometryDiff? Geometry = null,
+    string Status = "pending",
+    string? Description = null);
 
 public sealed record ResourceDescriptor(string Uri, string Name, string Description, string MimeType);
 public sealed record ResourceTemplateDescriptor(string UriTemplate, string Name, string Description, string MimeType);
@@ -207,9 +210,20 @@ public sealed class GraphApplication
   }
 }";
 
+    private sealed class StoredProposal
+    {
+        public StoredProposal(GraphChangeSet changeSet, ProposalReport report)
+        {
+            ChangeSet = changeSet;
+            Report = report;
+        }
+        public GraphChangeSet ChangeSet { get; }
+        public ProposalReport Report { get; set; }
+    }
+
     private readonly string[] _allowedRoots;
     private readonly ConcurrentDictionary<Guid, (string? Path, GraphDocument Doc)> _documents = new();
-    private readonly ConcurrentDictionary<Guid, GraphChangeSet> _proposals = new();
+    private readonly ConcurrentDictionary<Guid, StoredProposal> _proposals = new();
 
     public GraphApplication(IEnumerable<string>? allowedRoots = null)
     {
@@ -364,68 +378,95 @@ public sealed class GraphApplication
         Guid documentId,
         long baseRevision,
         IReadOnlyList<GraphCommand> commands,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? description = null)
     {
         if (!_documents.TryGetValue(documentId, out var entry))
             throw new GraphException($"Документ «{documentId}» не найден.", "missing_document");
         var doc = entry.Doc;
         var changeSet = new GraphChangeSet(documentId, baseRevision, commands);
         var preview = doc.Preview(changeSet, cancellationToken);
-        var diff = ComputeDiff(doc.Nodes, doc.Outputs, preview.Nodes, preview.Outputs);
-        BoundsDto? bounds = null;
-        if (preview.Result != null)
-        {
-            bounds = ComputeBounds(
-                preview.Result.Lines.Select(ToDto).ToArray(),
-                preview.Result.Circles.Select(c => new CircleDto(c.Id, new PointDto(c.Center.X, c.Center.Y), c.Radius)).ToArray(),
-                preview.Result.Arcs.Select(a => new ArcDto(a.Id, new PointDto(a.Center.X, a.Center.Y), a.Radius, a.StartAngleDeg, a.EndAngleDeg)).ToArray(),
-                preview.Result.Polylines.Select(p => new PolylineDto(p.Id, p.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToArray(), p.Closed)).ToArray());
-        }
+        var comparison = GraphDiffBuilder.Compare(
+            doc.Nodes, doc.Outputs, doc.Result,
+            preview.Nodes, preview.Outputs, preview.Result);
         Guid proposalId = Guid.NewGuid();
-        _proposals[proposalId] = changeSet;
-        return new ProposalReport(proposalId, documentId, baseRevision,
-            preview.Diagnostics.Count == 0, diff, bounds, preview.Diagnostics);
+        var report = new ProposalReport(
+            proposalId, documentId, baseRevision,
+            preview.Diagnostics.Count == 0,
+            comparison.Diff,
+            comparison.Geometry.BoundsAfter,
+            preview.Diagnostics,
+            comparison.Geometry,
+            "pending",
+            description);
+        _proposals[proposalId] = new StoredProposal(changeSet, report);
+        return report;
+    }
+
+    public ProposalReport GetProposal(Guid proposalId)
+    {
+        var stored = GetStoredProposal(proposalId);
+        if (stored.Report.Status == "pending" &&
+            _documents.TryGetValue(stored.Report.DocumentId, out var entry) &&
+            entry.Doc.Revision != stored.Report.BaseRevision)
+        {
+            stored.Report = stored.Report with { Status = "stale" };
+        }
+        return stored.Report;
+    }
+
+    /// <summary>Human-approval entry point (not exposed as an autonomous MCP tool).</summary>
+    public GraphSnapshot AcceptProposal(Guid proposalId)
+    {
+        var stored = GetStoredProposal(proposalId);
+        if (stored.Report.Status != "pending")
+            throw new GraphException($"Предложение уже имеет статус «{stored.Report.Status}».", "invalid_proposal_state");
+        if (!_documents.TryGetValue(stored.Report.DocumentId, out var entry))
+            throw new GraphException($"Документ «{stored.Report.DocumentId}» не найден.", "missing_document");
+
+        var doc = entry.Doc;
+        if (doc.Revision != stored.Report.BaseRevision)
+        {
+            stored.Report = stored.Report with { Status = "stale" };
+            throw new GraphException("Граф уже изменён. Обновите предложение.", "stale_revision");
+        }
+
+        doc.Apply(stored.ChangeSet);
+        stored.Report = stored.Report with { Status = "accepted" };
+        return new GraphSnapshot(doc.Id, entry.Path, doc.Revision, doc.Nodes, doc.Outputs, doc.Diagnostics);
+    }
+
+    public ProposalReport RejectProposal(Guid proposalId)
+    {
+        var stored = GetStoredProposal(proposalId);
+        if (stored.Report.Status != "pending")
+            throw new GraphException($"Предложение уже имеет статус «{stored.Report.Status}».", "invalid_proposal_state");
+        stored.Report = stored.Report with { Status = "rejected" };
+        return stored.Report;
+    }
+
+    public GraphComparison CompareGraphs(
+        string? beforePath = null,
+        string? beforeJson = null,
+        string? afterPath = null,
+        string? afterJson = null)
+    {
+        string beforeSource = LoadJsonInput(beforePath, beforeJson);
+        string afterSource = LoadJsonInput(afterPath, afterJson);
+        var beforeDoc = GraphDocument.Parse(beforeSource);
+        var afterDoc = GraphDocument.Parse(afterSource);
+        return GraphDiffBuilder.Compare(
+            beforeDoc.Nodes, beforeDoc.Outputs, beforeDoc.Result,
+            afterDoc.Nodes, afterDoc.Outputs, afterDoc.Result);
     }
 
     public GeneratedGraphProposal GenerateProposal(string description) =>
         GraphAssistant.GenerateFromDescription(description);
 
-    private static GraphDiff ComputeDiff(
-        IReadOnlyList<EditorNode> beforeNodes,
-        IReadOnlyList<string> beforeOutputs,
-        IReadOnlyList<EditorNode> afterNodes,
-        IReadOnlyList<string> afterOutputs)
-    {
-        var beforeMap = beforeNodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var afterMap = afterNodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-
-        var addedNodes = afterMap.Keys.Where(id => !beforeMap.ContainsKey(id)).OrderBy(x => x, StringComparer.Ordinal).ToArray();
-        var removedNodes = beforeMap.Keys.Where(id => !afterMap.ContainsKey(id)).OrderBy(x => x, StringComparer.Ordinal).ToArray();
-        var modifiedNodes = afterMap.Keys.Where(id =>
-            beforeMap.TryGetValue(id, out var b) &&
-            (b.Type != afterMap[id].Type ||
-             b.Value != afterMap[id].Value ||
-             b.BoolValue != afterMap[id].BoolValue ||
-             b.StringValue != afterMap[id].StringValue))
-            .OrderBy(x => x, StringComparer.Ordinal).ToArray();
-
-        static HashSet<string> LinksOf(IReadOnlyList<EditorNode> list) =>
-            list.SelectMany(n => n.Inputs.Select(kv => $"{kv.Value}->{n.Id}.{kv.Key}"))
-                .ToHashSet(StringComparer.Ordinal);
-
-        var beforeLinks = LinksOf(beforeNodes);
-        var afterLinks = LinksOf(afterNodes);
-        var addedLinks = afterLinks.Except(beforeLinks).OrderBy(x => x, StringComparer.Ordinal).ToArray();
-        var removedLinks = beforeLinks.Except(afterLinks).OrderBy(x => x, StringComparer.Ordinal).ToArray();
-
-        var beforeOut = beforeOutputs.ToHashSet(StringComparer.Ordinal);
-        var afterOut = afterOutputs.ToHashSet(StringComparer.Ordinal);
-        return new GraphDiff(
-            addedNodes, removedNodes, modifiedNodes,
-            addedLinks, removedLinks,
-            afterOut.Except(beforeOut).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
-            beforeOut.Except(afterOut).OrderBy(x => x, StringComparer.Ordinal).ToArray());
-    }
+    private StoredProposal GetStoredProposal(Guid proposalId) =>
+        _proposals.TryGetValue(proposalId, out var stored)
+            ? stored
+            : throw new GraphException($"Предложение «{proposalId}» не найдено.", "missing_proposal");
 
     internal static BoundsDto? ComputeBounds(
         IReadOnlyList<SegmentDto> lines,
@@ -678,7 +719,7 @@ public sealed class GraphApplication
         return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
-    private static SegmentDto ToDto(Segment s) =>
+    internal static SegmentDto ToDto(Segment s) =>
         new(s.Id, new PointDto(s.Start.X, s.Start.Y), new PointDto(s.End.X, s.End.Y));
 
     private static string Fmt(double value) => value.ToString("G7", CultureInfo.InvariantCulture);

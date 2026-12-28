@@ -29,14 +29,17 @@ internal sealed partial class EditorView
 
     private void Refresh(GraphPreview? preview = null)
     {
-        var result = preview == null ? Document.Result : preview.Result;
-        var diags = preview == null ? Document.Diagnostics : preview.Diagnostics;
-        canvas.Update(workspace, selected, preview);
+        var activePreview = preview ?? (workspace.PendingProposal != null && !workspace.IsProposalStale
+            ? workspace.PendingProposal.Preview
+            : null);
+        var result = activePreview == null ? Document.Result : activePreview.Result;
+        var diags = activePreview == null ? Document.Diagnostics : activePreview.Diagnostics;
+        canvas.Update(workspace, selected, activePreview);
         projection.Show(result, selected);
         fileName.Text = workspace.Title;
-        undo.IsEnabled = workspace.CanUndo || preview != null;
-        redo.IsEnabled = workspace.CanRedo && preview == null;
-        export.IsEnabled = result != null;
+        undo.IsEnabled = workspace.CanUndo || activePreview != null;
+        redo.IsEnabled = workspace.CanRedo && activePreview == null;
+        export.IsEnabled = result != null && workspace.PendingProposal == null;
         autoButton.Opacity = Document.Mode == ExecutionMode.Auto ? 1.0 : 0.55;
         autoButton.ToolTip = Document.Mode == ExecutionMode.Auto
             ? "Автопересчёт: включён"
@@ -45,8 +48,16 @@ internal sealed partial class EditorView
         stopButton.IsEnabled = isRunning;
         runButton.IsEnabled = !isRunning;
         nodeCount.Text = $"Узлы  {Document.Nodes.Count}     Связи  {Document.Nodes.Sum(n => n.Inputs.Count)}";
-        summary.Text = $"Отрезки  {result?.Lines.Count ?? 0}      •      Ревизия  {Document.Revision}";
-        if (Document.Nodes.Count == 0) Message("Новый граф", false);
+        summary.Text = $"{FormatGeometrySummary(result)}      •      Ревизия  {Document.Revision}";
+        UpdateProposalUi();
+        if (workspace.PendingProposal != null)
+        {
+            if (workspace.IsProposalStale)
+                Message("Предложение устарело — граф был изменён", true);
+            else
+                Message("Предпросмотр предложения · «Принять» или «Отклонить»", false);
+        }
+        else if (Document.Nodes.Count == 0) Message("Новый граф", false);
         else if (diags.Count > 0)
         {
             string text = diags.Count == 1 ? diags[0].Message : $"{diags[0].Message}  (+{diags.Count - 1})";
@@ -60,6 +71,85 @@ internal sealed partial class EditorView
             status.Foreground = Gold;
         }
         else Message(preview == null ? "Граф вычислен" : "Предпросмотр   ·   Enter для применения", false);
+    }
+
+    private static string FormatGeometrySummary(GraphResult? result)
+    {
+        if (result == null) return "Отрезки  0";
+        var parts = new System.Collections.Generic.List<string>();
+        if (result.Lines.Count > 0) parts.Add($"Отрезки  {result.Lines.Count}");
+        if (result.Circles.Count > 0) parts.Add($"Окружности  {result.Circles.Count}");
+        if (result.Arcs.Count > 0) parts.Add($"Дуги  {result.Arcs.Count}");
+        if (result.Polylines.Count > 0) parts.Add($"Полилинии  {result.Polylines.Count}");
+        return parts.Count > 0 ? string.Join("  ·  ", parts) : "Отрезки  0";
+    }
+
+    private void UpdateProposalUi()
+    {
+        if (workspace.PendingProposal is not { } p)
+        {
+            proposalCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+        assistantBar.Visibility = Visibility.Visible;
+        proposalCard.Visibility = Visibility.Visible;
+        bool stale = workspace.IsProposalStale;
+        proposalCard.BorderBrush = stale ? Red : Purple;
+        acceptProposalButton.IsEnabled = !stale && p.Preview.Error == null;
+        string nodeDiff = $"+{p.Diff.AddedNodes.Count} / -{p.Diff.RemovedNodes.Count} / ~{p.Diff.ModifiedNodes.Count} узлов";
+        string geomDiff = $"{p.Geometry.Before.Total} → {p.Geometry.After.Total} объектов";
+        if (p.Geometry.BoundsAfter is { } b)
+            geomDiff += $" ({Number(b.Width)} × {Number(b.Height)})";
+        proposalSummary.Foreground = stale ? Red : Text;
+        proposalSummary.Text = stale
+            ? $"Устарело (базовая ревизия {p.BaseRevision}, текущая {Document.Revision}). Отклоните или создайте заново."
+            : $"{p.Description}  ·  {nodeDiff}  ·  {geomDiff}";
+    }
+
+    private void ToggleAssistant()
+    {
+        assistantBar.Visibility = assistantBar.Visibility == Visibility.Visible
+            ? Visibility.Collapsed : Visibility.Visible;
+        if (assistantBar.Visibility == Visibility.Visible) aiPrompt.Focus();
+    }
+
+    private void GenerateProposalFromPrompt()
+    {
+        try
+        {
+            string prompt = aiPrompt.Text.Trim();
+            if (prompt.Length == 0)
+            {
+                Message("Введите описание модели.", true);
+                return;
+            }
+            workspace.ProposeFromDescription(prompt);
+            canvas.Fit();
+            Refresh();
+        }
+        catch (GraphException ex) { Message(ex.Message, true); }
+    }
+
+    private void AcceptPendingProposal()
+    {
+        try
+        {
+            workspace.AcceptProposal();
+            canvas.Fit();
+            Select(Document.Nodes.FirstOrDefault()?.Id);
+        }
+        catch (GraphException ex)
+        {
+            Message(ex.Message, true);
+            Refresh();
+        }
+    }
+
+    private void RejectPendingProposal()
+    {
+        workspace.RejectProposal();
+        canvas.Fit();
+        Refresh();
     }
 
     private void RunGraph()
@@ -426,6 +516,11 @@ internal sealed partial class EditorView
     private void Travel(bool forward)
     {
         canvas.CancelDrag();
+        if (!forward && workspace.PendingProposal != null)
+        {
+            RejectPendingProposal();
+            return;
+        }
         if (forward) workspace.Redo();
         else workspace.Undo();
         Select(Current?.Id);

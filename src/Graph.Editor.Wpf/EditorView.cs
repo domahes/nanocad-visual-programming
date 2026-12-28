@@ -25,7 +25,11 @@ internal sealed partial class EditorView : DockPanel
     private readonly TextBlock nodeCount = Label("", 12, Muted);
     private readonly Border statusLight = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4) };
     private Button undo = null!, redo = null!, export = null!;
-    private Button runButton = null!, autoButton = null!, stopButton = null!;
+    private Button runButton = null!, autoButton = null!, stopButton = null!, aiButton = null!;
+    private Border assistantBar = null!, proposalCard = null!;
+    private TextBox aiPrompt = null!;
+    private TextBlock proposalSummary = null!, aiPlaceholder = null!;
+    private Button acceptProposalButton = null!, rejectProposalButton = null!;
     private CancellationTokenSource? runCts;
     private bool isRunning;
     private Workspace workspace;
@@ -88,6 +92,9 @@ internal sealed partial class EditorView : DockPanel
         DockItem(bar, runButton, Dock.Left);
         DockItem(bar, autoButton, Dock.Left);
         DockItem(bar, stopButton, Dock.Left);
+        DockItem(bar, Rule(true), Dock.Left);
+        aiButton = Tool("spark", "AI-ассистент и проверка предложений", ToggleAssistant, "AI", Purple);
+        DockItem(bar, aiButton, Dock.Left);
         export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
             "Экспорт JSON", Gold, Ink("413627"));
         export.Padding = new Thickness(14, 9, 14, 9);
@@ -205,7 +212,74 @@ internal sealed partial class EditorView : DockPanel
         controls.VerticalAlignment = VerticalAlignment.Bottom;
         controls.Margin = new Thickness(18);
         surface.Children.Add(controls);
+        surface.Children.Add(AssistantOverlay());
         return surface;
+    }
+
+    private UIElement AssistantOverlay()
+    {
+        var stack = new StackPanel();
+        var promptRow = new DockPanel();
+        var generate = Tool("spark", "Сгенерировать предложение графа", GenerateProposalFromPrompt, "Предложить", Purple);
+        DockItem(promptRow, generate, Dock.Right);
+        aiPrompt = Input();
+        aiPrompt.ToolTip = "Опишите параметрическую модель и нажмите Enter или «Предложить»";
+        aiPlaceholder = Label("Опишите модель: ферма 12 м с 8 секциями, сетка колонн 4x3, радиальный массив...", 12, Muted);
+        aiPlaceholder.IsHitTestVisible = false;
+        aiPlaceholder.Margin = new Thickness(4, 0, 0, 0);
+        aiPrompt.TextChanged += (_, _) =>
+            aiPlaceholder.Visibility = aiPrompt.Text.Length > 0 ? Visibility.Hidden : Visibility.Visible;
+        aiPrompt.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) { GenerateProposalFromPrompt(); e.Handled = true; }
+        };
+        var inputGrid = new Grid();
+        inputGrid.Children.Add(aiPlaceholder);
+        inputGrid.Children.Add(aiPrompt);
+        var inputBox = Box(inputGrid, Board, 6, 2);
+        inputBox.BorderBrush = Line;
+        inputBox.BorderThickness = new Thickness(1);
+        inputBox.Margin = new Thickness(0, 0, 8, 0);
+        promptRow.Children.Add(inputBox);
+        stack.Children.Add(promptRow);
+
+        var reviewRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        acceptProposalButton = Tool("check", "Принять предложение (одно действие Undo)", AcceptPendingProposal, "Принять", Green);
+        rejectProposalButton = Tool("close", "Отклонить предложение без изменений", RejectPendingProposal, "Отклонить", Red);
+        var actions = Row(acceptProposalButton, rejectProposalButton);
+        DockItem(reviewRow, actions, Dock.Right);
+        proposalSummary = Label("", 12, Text);
+        proposalSummary.TextWrapping = TextWrapping.Wrap;
+        proposalSummary.Margin = new Thickness(0, 0, 10, 0);
+        reviewRow.Children.Add(proposalSummary);
+
+        proposalCard = new Border
+        {
+            Child = reviewRow,
+            Background = Board,
+            BorderBrush = Purple,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 6, 8, 6),
+            Margin = new Thickness(0, 8, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+        stack.Children.Add(proposalCard);
+
+        assistantBar = new Border
+        {
+            Child = stack,
+            Background = Ui.Panel,
+            BorderBrush = Line,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(14, 52, 14, 14),
+            VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Visibility = Visibility.Collapsed
+        };
+        return assistantBar;
     }
 
     private UIElement Inspector()

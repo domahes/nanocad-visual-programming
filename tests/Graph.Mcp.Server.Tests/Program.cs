@@ -82,7 +82,7 @@ internal static class Program
                 Check(ping["result"] != null && ping["error"] == null);
             });
 
-            Test("tools/list возвращает 8 инструментов v0.4", () =>
+            Test("tools/list возвращает 10 инструментов v0.4.1 без автономного accept", () =>
             {
                 var list = Send(nextId++, "tools/list");
                 var tools = list["result"]!["tools"]!.AsArray()
@@ -91,9 +91,11 @@ internal static class Program
                 var expected = new[]
                 {
                     "node_search", "node_describe", "graph_get", "graph_validate",
-                    "graph_evaluate", "graph_preview", "graph_propose_changes", "graph_generate_proposal"
+                    "graph_evaluate", "graph_preview", "graph_propose_changes",
+                    "graph_compare", "graph_reject_proposal", "graph_generate_proposal"
                 };
-                Check(expected.All(tools.Contains) && tools.Count == 8);
+                Check(expected.All(tools.Contains) && tools.Count == 10);
+                Check(!tools.Contains("graph_accept_proposal"));
             });
 
             Test("node_search и node_describe", () =>
@@ -258,8 +260,27 @@ internal static class Program
                 });
                 var psc = prop["result"]!["structuredContent"]!;
                 Check(!(bool)prop["result"]!["isError"]! && (bool)psc["valid"]!);
+                Check((string?)psc["status"] == "pending");
                 Check((double)psc["bounds"]!["width"]! == 160);
                 Check((string?)psc["diff"]!["modifiedNodes"]![0]! == "half");
+                Check((int)psc["geometry"]!["after"]!["lines"]! == 3);
+
+                string propId = (string)psc["proposalId"]!;
+                var rej = Send(nextId++, "tools/call", new
+                {
+                    name = "graph_reject_proposal",
+                    arguments = new { proposalId = propId }
+                });
+                Check(!(bool)rej["result"]!["isError"]! && (string?)rej["result"]!["structuredContent"]!["status"] == "rejected");
+
+                var cmp = Send(nextId++, "tools/call", new
+                {
+                    name = "graph_compare",
+                    arguments = new { beforePath = "examples/truss.json", afterPath = "examples/parametric-truss.json" }
+                });
+                var csc = cmp["result"]!["structuredContent"]!;
+                Check(!(bool)cmp["result"]!["isError"]!);
+                Check((int)csc["geometry"]!["before"]!["lines"]! == 3 && (int)csc["geometry"]!["after"]!["lines"]! == 13);
 
                 var stale = Send(nextId++, "tools/call", new
                 {

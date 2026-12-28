@@ -38,7 +38,8 @@ internal static class Program
             ("Промежуточные значения Watch при ошибке и кэш документа", WatchAndCache),
             ("GraphApplication и ограничения доступа L0-L1", ApplicationSecurity),
             ("GraphApplication: ресурсы и шаблоны запросов", ApplicationContext),
-            ("Boolean/String узлы, ProposeChanges и GraphAssistant", AssistantAndProposals)
+            ("Boolean/String узлы, ProposeChanges и GraphAssistant", AssistantAndProposals),
+            ("Предложения: diff геометрии, отклонение, принятие (1 Undo) и устаревшая ревизия", ProposalLifecycle)
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -426,6 +427,42 @@ internal static class Program
 
         var pRadial = app.GenerateProposal("Радиальный массив 10 элементов r1 15 r2 45");
         Check(pRadial.TemplateUsed == "radial_array" && pRadial.Evaluation.Valid && pRadial.Evaluation.Lines.Count == 10);
+    }
+
+    private static void ProposalLifecycle()
+    {
+        string root = Directory.GetCurrentDirectory();
+        var app = new GraphApplication(new[] { root });
+        var snap = app.GetGraph("examples/truss.json");
+
+        // Reject leaves document completely unchanged
+        var p1 = app.ProposeChanges(snap.DocumentId, snap.Revision,
+            new GraphCommand[] { new SetNumber("half", 80) }, description: "Увеличить пролёт");
+        Check(p1.Status == "pending" && p1.Geometry != null);
+        Check(p1.Geometry!.Before.Lines == 3 && p1.Geometry.After.Lines == 3);
+        Check(p1.Geometry.BoundsAfter!.Width == 160 && p1.Geometry.TotalLengthAfter > p1.Geometry.TotalLengthBefore);
+        var rej = app.RejectProposal(p1.ProposalId);
+        Check(rej.Status == "rejected");
+        Check(app.ReadResource($"graph://documents/{snap.DocumentId:D}").Text.Contains("60"));
+
+        // Accept applies atomically as one step
+        var p2 = app.ProposeChanges(snap.DocumentId, snap.Revision,
+            new GraphCommand[] { new SetNumber("half", 80), new SetNumber("rise", 50) });
+        var accepted = app.AcceptProposal(p2.ProposalId);
+        Check(accepted.Revision == 1 && app.GetProposal(p2.ProposalId).Status == "accepted");
+        Reject("invalid_proposal_state", () => app.AcceptProposal(p2.ProposalId));
+
+        // Stale proposal rejected after revision moved
+        var pOld = app.ProposeChanges(snap.DocumentId, 1, new GraphCommand[] { new SetNumber("rise", 70) });
+        var pNew = app.ProposeChanges(snap.DocumentId, 1, new GraphCommand[] { new SetNumber("rise", 60) });
+        app.AcceptProposal(pNew.ProposalId);
+        Reject("stale_revision", () => app.AcceptProposal(pOld.ProposalId));
+        Check(app.GetProposal(pOld.ProposalId).Status == "stale");
+
+        // Graph comparison
+        var cmp = app.CompareGraphs(beforePath: "examples/truss.json", afterPath: "examples/parametric-truss.json");
+        Check(cmp.Geometry.Before.Lines == 3 && cmp.Geometry.After.Lines == 13);
+        Check(cmp.Diff.AddedNodes.Count > 0);
     }
 
     private static void Reject(string code, Action action)

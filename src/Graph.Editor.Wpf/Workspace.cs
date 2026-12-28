@@ -26,6 +26,8 @@ internal sealed class Workspace
     public bool CanUndo => past.Count != 0;
     public bool CanRedo => future.Count != 0;
     public bool Dirty => frame.Serial != saved;
+    public PendingWorkspaceProposal? PendingProposal { get; private set; }
+    public bool IsProposalStale => PendingProposal != null && PendingProposal.BaseRevision != Graph.Revision;
     public string? Source { get; private set; }
     public string? Project => Source != null && IsProject(Source) ? Source : null;
     public string Title => (Source == null ? "Новый граф" : Path.GetFileName(Source)) + (Dirty ? " *" : "");
@@ -65,6 +67,45 @@ internal sealed class Workspace
         if (next.Any(kv => kv.Value != Positions[kv.Key])) Record(next, false);
     }
 
+    public PendingWorkspaceProposal Propose(GraphChangeSet changes, string description)
+    {
+        var preview = Graph.Preview(changes);
+        var comparison = GraphDiffBuilder.Compare(
+            Graph.Nodes, Graph.Outputs, Graph.Result,
+            preview.Nodes, preview.Outputs, preview.Result);
+        var proposal = new PendingWorkspaceProposal(
+            Guid.NewGuid(), Graph.Revision, description, changes, preview, comparison.Diff, comparison.Geometry);
+        PendingProposal = proposal;
+        return proposal;
+    }
+
+    public PendingWorkspaceProposal ProposeFromDescription(string description)
+    {
+        var generated = GraphAssistant.GenerateFromDescription(description);
+        var commands = GraphDiffBuilder.BuildReplaceGraphCommands(Graph, generated.GraphJson);
+        return Propose(Changes(commands.ToArray()), generated.Summary);
+    }
+
+    public void AcceptProposal()
+    {
+        if (PendingProposal is not { } proposal)
+            throw new GraphException("Нет активного предложения.", "missing_proposal");
+        if (IsProposalStale)
+            throw new GraphException("Граф уже изменён. Обновите предложение.", "stale_revision");
+        if (proposal.Preview.Error is { } err)
+            throw new GraphException(err.Message, err.Code, err.NodeId, err.Port);
+
+        Graph.Apply(proposal.ChangeSet);
+        bool keepExisting = proposal.Diff.AddedNodes.Count <= 1 && proposal.Diff.RemovedNodes.Count == 0;
+        var next = keepExisting
+            ? Graph.Nodes.ToDictionary(n => n.Id, n => frame.Positions.TryGetValue(n.Id, out var p) ? p : new Point())
+            : Arrange(Graph);
+        Record(next, true);
+        PendingProposal = null;
+    }
+
+    public void RejectProposal() => PendingProposal = null;
+
     private void Record(Dictionary<string, Point> positions, bool editsGraph)
     {
         var next = new Frame(positions, ++serial);
@@ -94,27 +135,27 @@ internal sealed class Workspace
     }
 
     // Keep input values, arithmetic, points and segments in consecutive columns.
-    private static Dictionary<string, Point> Arrange(GraphDocument graph)
+    internal static Dictionary<string, Point> ArrangeNodes(IReadOnlyList<EditorNode> nodeList)
     {
-        var nodes = graph.Nodes.ToDictionary(n => n.Id);
+        var nodes = nodeList.ToDictionary(n => n.Id);
         var ranks = new Dictionary<string, int>();
         int Rank(EditorNode n)
         {
             if (ranks.TryGetValue(n.Id, out int rank)) return rank;
             ranks[n.Id] = 0;
-            return ranks[n.Id] = n.Inputs.Values.Select(id => Rank(nodes[id]) + 1).DefaultIfEmpty().Max();
+            return ranks[n.Id] = n.Inputs.Values.Where(nodes.ContainsKey).Select(id => Rank(nodes[id]) + 1).DefaultIfEmpty().Max();
         }
-        int numeric = graph.Nodes.Where(n => n.Type is "Number" or "Add").Select(Rank).DefaultIfEmpty(-1).Max();
+        int numeric = nodeList.Where(n => n.Type is "Number" or "Add").Select(Rank).DefaultIfEmpty(-1).Max();
         int points = numeric + 1;
-        foreach (var n in graph.Nodes)
+        foreach (var n in nodeList)
             ranks[n.Id] = n.Type switch { "Point" => points, "Line" => points + 1, _ => Rank(n) };
 
         var result = new Dictionary<string, Point>();
-        foreach (var col in graph.Nodes.GroupBy(n => ranks[n.Id]).OrderBy(g => g.Key))
+        foreach (var col in nodeList.GroupBy(n => ranks[n.Id]).OrderBy(g => g.Key))
         {
             double y = -(col.Count() - 1) * Row / 2;
             foreach (var n in col.OrderBy(n => n.Type == "Line"
-                ? n.Inputs.Values.Select(id => result[id].Y).DefaultIfEmpty().Average() : 0))
+                ? n.Inputs.Values.Where(result.ContainsKey).Select(id => result[id].Y).DefaultIfEmpty().Average() : 0))
             {
                 result[n.Id] = new Point(col.Key * Column, y);
                 y += Row;
@@ -122,6 +163,8 @@ internal sealed class Workspace
         }
         return result;
     }
+
+    private static Dictionary<string, Point> Arrange(GraphDocument graph) => ArrangeNodes(graph.Nodes);
 
     private sealed record PlacedNode(string Id, string Type, double Value,
         IReadOnlyDictionary<string, string> Inputs, double X, double Y,

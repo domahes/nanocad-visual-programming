@@ -38,6 +38,7 @@ internal sealed class GraphCanvas : Surface
 
     private Workspace state = null!;
     private IReadOnlyList<EditorNode> nodes = Array.Empty<EditorNode>();
+    private IReadOnlyDictionary<string, Point>? previewPositions;
     private Dictionary<string, string> values = new();
     private string? selected;
     private IReadOnlyList<Diagnostic> diagnostics = Array.Empty<Diagnostic>();
@@ -67,6 +68,9 @@ internal sealed class GraphCanvas : Surface
         state = workspace;
         selected = selection;
         nodes = preview?.Nodes ?? state.Graph.Nodes;
+        previewPositions = preview != null && nodes.Any(n => !state.Positions.ContainsKey(n.Id))
+            ? Workspace.ArrangeNodes(nodes)
+            : null;
         diagnostics = preview == null ? state.Graph.Diagnostics : preview.Diagnostics;
         var result = preview == null ? state.Graph.Result : preview.Result;
         var watch = preview?.Watch ?? state.Graph.Watch;
@@ -84,7 +88,12 @@ internal sealed class GraphCanvas : Surface
 
     private Point ScreenCenter => new(ActualWidth / 2, ActualHeight / 2);
     private Point World(Point p) => new((p.X - offset.X) / Zoom, (p.Y - offset.Y) / Zoom);
-    private Point At(string id) => dragged == id ? moving : state.Positions[id];
+    private Point At(string id)
+    {
+        if (dragged == id) return moving;
+        if (previewPositions != null && previewPositions.TryGetValue(id, out var pp)) return pp;
+        return state.Positions.TryGetValue(id, out var p) ? p : new Point();
+    }
 
     private double CardHeight(EditorNode node)
     {
@@ -103,7 +112,8 @@ internal sealed class GraphCanvas : Surface
         refit = true;
         if (ActualWidth <= 0 || ActualHeight <= 0) return;
         var bounds = Rect.Empty;
-        foreach (var p in state.Positions) bounds.Union(new Rect(p.Value, new Size(W, CardHeight(p.Key))));
+        var posMap = previewPositions ?? state.Positions;
+        foreach (var p in posMap) bounds.Union(new Rect(p.Value, new Size(W, CardHeight(p.Key))));
         if (bounds.IsEmpty) bounds = new Rect(0, 0, W, H);
         Zoom = Math.Clamp(Math.Min((ActualWidth - 62) / bounds.Width, (ActualHeight - 116) / bounds.Height), .08, 1.24);
         offset = new Point(ScreenCenter.X - (bounds.X + bounds.Width / 2) * Zoom,
@@ -379,7 +389,7 @@ internal sealed class GraphCanvas : Surface
         if (node.Type == "Add")
             Caption(dc, values.GetValueOrDefault(node.Id, "—"), 85, SocketY, 15, Purple, 65,
                 true, true, TextAlignment.Right);
-        if (NodeCatalog.IsOutputType(node.Type) && state.Graph.Outputs.Contains(node.Id))
+        if (NodeCatalog.IsOutputType(node.Type) && (previewPositions != null ? (state.PendingProposal?.Preview.Outputs.Contains(node.Id) ?? false) : state.Graph.Outputs.Contains(node.Id)))
             dc.DrawRoundedRectangle(Green, null, new Rect(W - 2, 61, 4, cardH - 86), 2, 2);
         else
             dc.DrawEllipse(color, new Pen(Board, 1.7), new Point(W, cardH / 2 + 18), 6.3, 6.3);

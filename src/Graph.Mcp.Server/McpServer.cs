@@ -158,7 +158,7 @@ public sealed class McpServer
                 resources = new { subscribe = false, listChanged = false },
                 prompts = new { listChanged = false }
             },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "0.4.0" }
+            serverInfo = new { name = "nanocad-graph-mcp", version = "0.4.1" }
         };
     }
 
@@ -339,7 +339,14 @@ public sealed class McpServer
                     RequireGuid(args, "documentId"),
                     RequireLong(args, "baseRevision"),
                     ParseCommands(args),
-                    cancellationToken),
+                    cancellationToken,
+                    TryGetString(args, "description")),
+                "graph_compare" => _app.CompareGraphs(
+                    TryGetString(args, "beforePath"),
+                    TryGetString(args, "beforeJson"),
+                    TryGetString(args, "afterPath"),
+                    TryGetString(args, "afterJson")),
+                "graph_reject_proposal" => _app.RejectProposal(RequireGuid(args, "proposalId")),
                 "graph_generate_proposal" => _app.GenerateProposal(RequireString(args, "description")),
                 _ => throw new ArgumentException($"Unknown tool: {name}")
             };
@@ -428,7 +435,7 @@ public sealed class McpServer
                 "Получить сводку, габариты, отрезки и опциональную SVG-схему графа (передайте path или json).",
                 GraphInputSchema(includeSvg: true)),
             Tool("graph_propose_changes",
-                "Предложить пакет изменений к загруженному документу без его изменения и получить структурный diff и диагностику.",
+                "Предложить пакет изменений к загруженному документу без его изменения и получить структурный diff, diff геометрии и диагностику.",
                 new
                 {
                     type = "object",
@@ -436,6 +443,7 @@ public sealed class McpServer
                     {
                         documentId = new { type = "string", description = "GUID документа из graph_get" },
                         baseRevision = new { type = "integer", description = "Ожидаемая ревизия документа" },
+                        description = new { type = "string", description = "Краткое описание предложения (опционально)" },
                         commands = new
                         {
                             type = "array",
@@ -444,6 +452,32 @@ public sealed class McpServer
                         }
                     },
                     required = new[] { "documentId", "baseRevision", "commands" },
+                    additionalProperties = false
+                }),
+            Tool("graph_compare",
+                "Сравнить два графа JSON v1 (узлы, связи, выходы, состав геометрии, габариты и суммарную длину).",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        beforePath = new { type = "string", description = "Путь к исходному файлу .json" },
+                        beforeJson = new { type = "string", description = "Исходный граф JSON v1" },
+                        afterPath = new { type = "string", description = "Путь к новому файлу .json" },
+                        afterJson = new { type = "string", description = "Новый граф JSON v1" }
+                    },
+                    additionalProperties = false
+                }),
+            Tool("graph_reject_proposal",
+                "Отклонить ожидающее предложение без изменения документа.",
+                new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        proposalId = new { type = "string", description = "GUID предложения" }
+                    },
+                    required = new[] { "proposalId" },
                     additionalProperties = false
                 }),
             Tool("graph_generate_proposal",

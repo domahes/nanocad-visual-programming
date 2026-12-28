@@ -191,9 +191,45 @@ internal static class Program
             Check("Открыта параметрическая ферма с переменным числом секций",
                 trussN.Graph.Error == null && trussN.Graph.Result!.Lines.Count == 13);
             var gridWs = Workspace.Open("examples/column-grid.json");
-            Render(new EditorView(gridWs), folder, "column-grid", 1440, 865);
+            var gridView = new EditorView(gridWs);
+            Render(gridView, folder, "column-grid", 1440, 865);
             Check("Открыта сетка колонн (12 окружностей)",
                 gridWs.Graph.Error == null && gridWs.Graph.Result!.Circles.Count == 12);
+            Check("Строка состояния показывает счётчик окружностей",
+                Find<TextBlock>(gridView).Any(t => t.Text.Contains("Окружности  12")));
+
+            // v0.4.1: AI proposal review UI (preview, reject, accept + single Undo, stale rejection)
+            var propWs = Workspace.Open(Example);
+            var propView = new EditorView(propWs);
+            Layout(propView, 1440, 865);
+            Button(propView, "AI-ассистент").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            var aiBox = Find<TextBox>(propView).Single(t => t.ToolTip is string tip && tip.Contains("параметрическую модель"));
+            aiBox.Text = "Создай ферму пролётом 12 м высотой 1.5 м с 8 секциями";
+            Button(propView, "Сгенерировать предложение").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Render(propView, folder, "proposal-preview", 1440, 865);
+            Check("Предпросмотр предложения не меняет ревизию",
+                propWs.PendingProposal != null && propWs.Graph.Revision == 0 && propWs.Graph.Result!.Lines.Count == 3);
+
+            Button(propView, "Отклонить предложение").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check("Отклонение предложения ничего не меняет",
+                propWs.PendingProposal == null && propWs.Graph.Revision == 0 && !propWs.CanUndo && propWs.Graph.Result!.Lines.Count == 3);
+
+            Button(propView, "Сгенерировать предложение").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Button(propView, "Принять предложение").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Render(propView, folder, "proposal-accepted", 1440, 865);
+            Check("Принятие предложения обновляет граф одним действием",
+                propWs.PendingProposal == null && propWs.Graph.Revision == 1 && propWs.Graph.Result!.Lines.Count == 25);
+
+            Undo(propView);
+            Check("Один Ctrl+Z откатывает принятое предложение целиком",
+                propWs.Graph.Result!.Lines.Count == 3 && propWs.Graph.Result.Lines[2].End.X == 120);
+
+            propWs.ProposeFromDescription("ферма пролётом 12 м высотой 1.5 м с 4 секциями");
+            propWs.Apply(propWs.Changes(new SetNumber("half", 70)));
+            bool staleBlocked = false;
+            try { propWs.AcceptProposal(); }
+            catch (GraphException ex) when (ex.Code == "stale_revision") { staleBlocked = true; }
+            Check("Предложение к старой ревизии отклоняется", propWs.IsProposalStale && staleBlocked);
 
             return 0;
         }
