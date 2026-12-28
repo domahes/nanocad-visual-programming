@@ -20,10 +20,17 @@ public sealed record GraphChangeSet(Guid DocumentId, long BaseRevision, IReadOnl
     public IReadOnlyList<GraphCommand> Commands { get; } =
         Array.AsReadOnly(Commands?.ToArray() ?? Array.Empty<GraphCommand>());
 }
+public enum ExecutionMode { Auto, Manual }
+
 public sealed record EditorNode(string Id, string Type, double Value, IReadOnlyDictionary<string, string> Inputs);
 public sealed record Diagnostic(string Code, string Message, string? NodeId = null, string? Port = null);
-public sealed record GraphPreview(IReadOnlyList<EditorNode> Nodes, IReadOnlyList<string> Outputs,
-    GraphResult? Result, IReadOnlyList<Diagnostic> Diagnostics)
+public sealed record GraphPreview(
+    IReadOnlyList<EditorNode> Nodes,
+    IReadOnlyList<string> Outputs,
+    GraphResult? Result,
+    IReadOnlyList<Diagnostic> Diagnostics,
+    bool IsStale = false,
+    IReadOnlyDictionary<string, EvaluatedNode>? Watch = null)
 {
     public Diagnostic? Error => Diagnostics.Count > 0 ? Diagnostics[0] : null;
 }

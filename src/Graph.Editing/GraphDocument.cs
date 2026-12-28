@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using Graph.Core;
 
 namespace Graph.Editing;
@@ -10,6 +12,9 @@ namespace Graph.Editing;
 public sealed class GraphDocument
 {
     public const int HistoryLimit = 100;
+    private static readonly IReadOnlyDictionary<string, EvaluatedNode> EmptyWatch =
+        new ReadOnlyDictionary<string, EvaluatedNode>(new Dictionary<string, EvaluatedNode>());
+    private readonly GraphEvaluationCache _cache = new();
     private readonly List<GraphPreview> _undo = new();
     private readonly Stack<GraphPreview> _redo = new();
     private GraphPreview _current;
@@ -18,6 +23,9 @@ public sealed class GraphDocument
 
     public Guid Id { get; } = Guid.NewGuid();
     public long Revision { get; private set; }
+    public ExecutionMode Mode { get; private set; } = ExecutionMode.Auto;
+    public bool IsEvaluationStale => _current.IsStale;
+    public IReadOnlyDictionary<string, EvaluatedNode> Watch => _current.Watch ?? EmptyWatch;
     public IReadOnlyList<EditorNode> Nodes => _current.Nodes;
     public IReadOnlyList<string> Outputs => _current.Outputs;
     public GraphResult? Result => _current.Result;
@@ -49,9 +57,24 @@ public sealed class GraphDocument
         return FromDraft(commands);
     }
 
+    public void SetExecutionMode(ExecutionMode mode, CancellationToken cancellationToken = default)
+    {
+        Mode = mode;
+        if (mode == ExecutionMode.Auto && IsEvaluationStale)
+            Evaluate(cancellationToken);
+    }
+
+    public void Evaluate(CancellationToken cancellationToken = default)
+    {
+        _current = Draft.EvaluateNodes(_current.Nodes, _current.Outputs, _cache, cancellationToken);
+    }
+
     public string ToJson()
     {
-        if (Error is { } e) throw new GraphException(e.Message, e.Code, e.NodeId, e.Port);
+        var check = IsEvaluationStale
+            ? Draft.EvaluateNodes(_current.Nodes, _current.Outputs, _cache, CancellationToken.None)
+            : _current;
+        if (check.Error is { } e) throw new GraphException(e.Message, e.Code, e.NodeId, e.Port);
         var nodes = Nodes.Select(n => n.Type == "Number"
             ? (object)new { id = n.Id, type = n.Type, value = n.Value }
             : new { id = n.Id, type = n.Type, inputs = n.Inputs });
@@ -60,22 +83,18 @@ public sealed class GraphDocument
     }
 
     /// <summary>Validate and evaluate a proposal without changing history or document state.</summary>
-    public GraphPreview Preview(GraphChangeSet changes)
+    public GraphPreview Preview(GraphChangeSet changes, CancellationToken cancellationToken = default)
     {
-        if (changes == null)
-            throw new GraphException("Пустой пакет изменений.", "empty_changes");
-        if (changes.DocumentId != Id)
-            throw new GraphException("Пакет изменений относится к другому документу.", "wrong_document");
-        if (changes.BaseRevision != Revision)
-            throw new GraphException("Граф уже изменён. Обновите предложение.", "stale_revision");
-        if (changes.Commands is not { Count: > 0 })
-            throw new GraphException("Пустой пакет изменений.", "empty_changes");
-        return new Draft(_current).Build(changes.Commands);
+        ValidateChangeSet(changes);
+        return new Draft(_current).Build(changes.Commands, evaluate: true, cache: null, cancellationToken);
     }
 
     public void Apply(GraphChangeSet changes)
     {
-        var next = Preview(changes);
+        ValidateChangeSet(changes);
+        var next = Mode == ExecutionMode.Auto
+            ? new Draft(_current).Build(changes.Commands, evaluate: true, cache: _cache)
+            : new Draft(_current).Build(changes.Commands, evaluate: false);
         if (_undo.Count == HistoryLimit) _undo.RemoveAt(0);
         _undo.Add(_current);
         _current = next;
@@ -90,6 +109,7 @@ public sealed class GraphDocument
         _current = _undo[^1];
         _undo.RemoveAt(_undo.Count - 1);
         Revision++;
+        if (Mode == ExecutionMode.Auto && _current.IsStale) Evaluate();
     }
 
     public void Redo()
@@ -98,5 +118,18 @@ public sealed class GraphDocument
         _undo.Add(_current);
         _current = _redo.Pop();
         Revision++;
+        if (Mode == ExecutionMode.Auto && _current.IsStale) Evaluate();
+    }
+
+    private void ValidateChangeSet(GraphChangeSet changes)
+    {
+        if (changes == null)
+            throw new GraphException("Пустой пакет изменений.", "empty_changes");
+        if (changes.DocumentId != Id)
+            throw new GraphException("Пакет изменений относится к другому документу.", "wrong_document");
+        if (changes.BaseRevision != Revision)
+            throw new GraphException("Граф уже изменён. Обновите предложение.", "stale_revision");
+        if (changes.Commands is not { Count: > 0 })
+            throw new GraphException("Пустой пакет изменений.", "empty_changes");
     }
 }

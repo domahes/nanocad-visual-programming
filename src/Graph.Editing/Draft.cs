@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
+using System.Threading;
 using Graph.Core;
 
 namespace Graph.Editing;
@@ -20,12 +21,58 @@ internal sealed class Draft
         _outputs = start?.Outputs.ToList() ?? new();
     }
 
-    public GraphPreview Build(IReadOnlyList<GraphCommand> commands)
+    public GraphPreview Build(
+        IReadOnlyList<GraphCommand> commands,
+        bool evaluate = true,
+        GraphEvaluationCache? cache = null,
+        CancellationToken cancellationToken = default)
     {
         foreach (var command in commands) Execute(command);
 
         var nodes = _nodes.Values.ToList().AsReadOnly();
         var outputs = _outputs.AsReadOnly();
+        var diagnostics = CollectStructuralDiagnostics(nodes, outputs);
+        if (diagnostics.Count > 0)
+            return new(nodes, outputs, null, diagnostics.AsReadOnly(), IsStale: false, Watch: null);
+        if (!evaluate)
+            return new(nodes, outputs, null, Array.Empty<Diagnostic>(), IsStale: true, Watch: null);
+
+        return EvaluateNodes(nodes, outputs, cache, cancellationToken);
+    }
+
+    internal static GraphPreview EvaluateNodes(
+        IReadOnlyList<EditorNode> nodes,
+        IReadOnlyList<string> outputs,
+        GraphEvaluationCache? cache = null,
+        CancellationToken cancellationToken = default)
+    {
+        var diagnostics = CollectStructuralDiagnostics(nodes, outputs);
+        if (diagnostics.Count > 0)
+            return new(nodes, outputs, null, diagnostics.AsReadOnly(), IsStale: false, Watch: null);
+
+        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs));
+        var trace = new Dictionary<string, EvaluatedNode>(StringComparer.Ordinal);
+        try
+        {
+            var result = GraphEngine.Evaluate(new GraphDefinition(model, outputs.ToList()), cache, cancellationToken, trace);
+            return new(nodes, outputs, result, Array.Empty<Diagnostic>(), IsStale: false,
+                Watch: new ReadOnlyDictionary<string, EvaluatedNode>(trace));
+        }
+        catch (GraphException e)
+        {
+            // Numerical errors are editable. No geometry escapes from a failed evaluation,
+            // while already-evaluated upstream nodes remain inspectable in Watch.
+            return new(nodes, outputs, null,
+                Array.AsReadOnly(new[] { new Diagnostic(e.Code, e.Message, e.NodeId, e.Port) }),
+                IsStale: false,
+                Watch: new ReadOnlyDictionary<string, EvaluatedNode>(trace));
+        }
+    }
+
+    private static List<Diagnostic> CollectStructuralDiagnostics(
+        IReadOnlyList<EditorNode> nodes,
+        IReadOnlyList<string> outputs)
+    {
         var diagnostics = new List<Diagnostic>();
         foreach (var node in nodes)
         {
@@ -36,21 +83,7 @@ internal sealed class Draft
         }
         if (outputs.Count == 0)
             diagnostics.Add(new Diagnostic("no_output", "Выберите хотя бы один выход Line."));
-        if (diagnostics.Count > 0)
-            return new(nodes, outputs, null, diagnostics.AsReadOnly());
-
-        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs));
-        try
-        {
-            var result = GraphEngine.Evaluate(new GraphDefinition(model, _outputs));
-            return new(nodes, outputs, result, Array.Empty<Diagnostic>());
-        }
-        catch (GraphException e)
-        {
-            // Numerical errors are editable. No geometry escapes from a failed evaluation.
-            return new(nodes, outputs, null,
-                Array.AsReadOnly(new[] { new Diagnostic(e.Code, e.Message, e.NodeId, e.Port) }));
-        }
+        return diagnostics;
     }
 
     private void Execute(GraphCommand command)

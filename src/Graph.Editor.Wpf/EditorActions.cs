@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -36,6 +37,13 @@ internal sealed partial class EditorView
         undo.IsEnabled = workspace.CanUndo || preview != null;
         redo.IsEnabled = workspace.CanRedo && preview == null;
         export.IsEnabled = result != null;
+        autoButton.Opacity = Document.Mode == ExecutionMode.Auto ? 1.0 : 0.55;
+        autoButton.ToolTip = Document.Mode == ExecutionMode.Auto
+            ? "Автопересчёт: включён"
+            : "Автопересчёт: вручную";
+        System.Windows.Automation.AutomationProperties.SetName(autoButton, (string)autoButton.ToolTip);
+        stopButton.IsEnabled = isRunning;
+        runButton.IsEnabled = !isRunning;
         nodeCount.Text = $"Узлы  {Document.Nodes.Count}     Связи  {Document.Nodes.Sum(n => n.Inputs.Count)}";
         summary.Text = $"Отрезки  {result?.Lines.Count ?? 0}      •      Ревизия  {Document.Revision}";
         if (Document.Nodes.Count == 0) Message("Новый граф", false);
@@ -44,8 +52,56 @@ internal sealed partial class EditorView
             string text = diags.Count == 1 ? diags[0].Message : $"{diags[0].Message}  (+{diags.Count - 1})";
             Message(text, true, string.Join(Environment.NewLine, diags.Select(d => d.Message)));
         }
+        else if (preview == null && Document.IsEvaluationStale)
+        {
+            status.Text = "Граф изменён  ·  нажмите «Запуск» (F5)";
+            status.ToolTip = status.Text;
+            statusLight.Background = Gold;
+            status.Foreground = Gold;
+        }
         else Message(preview == null ? "Граф вычислен" : "Предпросмотр   ·   Enter для применения", false);
     }
+
+    private void RunGraph()
+    {
+        if (isRunning) return;
+        runCts?.Dispose();
+        runCts = new CancellationTokenSource();
+        isRunning = true;
+        Refresh();
+        try
+        {
+            Document.Evaluate(runCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            isRunning = false;
+            runCts.Dispose();
+            runCts = null;
+            Select(selected);
+            status.Text = "Вычисление остановлено";
+            status.ToolTip = status.Text;
+            statusLight.Background = Gold;
+            status.Foreground = Gold;
+            return;
+        }
+        finally
+        {
+            isRunning = false;
+            runCts?.Dispose();
+            runCts = null;
+        }
+        Select(selected);
+    }
+
+    private void ToggleAutoRun()
+    {
+        var next = Document.Mode == ExecutionMode.Auto ? ExecutionMode.Manual : ExecutionMode.Auto;
+        Document.SetExecutionMode(next);
+        Select(selected);
+    }
+
+    private void StopRun() => runCts?.Cancel();
 
     private void Message(string message, bool error, string? tooltip = null)
     {
@@ -140,6 +196,31 @@ internal sealed partial class EditorView
                     ++count;
                 }
             if (count == 0) properties.Children.Add(Label("Нет исходящих связей", 12, Muted));
+        }
+        WatchSection(node.Id);
+    }
+
+    private void WatchSection(string nodeId)
+    {
+        Subheading("Вычисление (Watch)");
+        if (Document.Watch.TryGetValue(nodeId, out var eval))
+        {
+            var valueLabel = Label(eval.Label, 13, Gold, true);
+            valueLabel.FontFamily = Mono;
+            valueLabel.TextWrapping = TextWrapping.Wrap;
+            properties.Children.Add(valueLabel);
+            string cacheTag = eval.FromCache ? " (кэш)" : "";
+            var meta = Label($"{eval.ValueType}  ·  {eval.DurationMs:0.###} мс{cacheTag}", 11.5, Muted);
+            meta.Margin = new Thickness(0, 2, 0, 4);
+            properties.Children.Add(meta);
+        }
+        else if (Document.IsEvaluationStale)
+        {
+            properties.Children.Add(Label("Ожидает запуска (F5)", 12, Gold));
+        }
+        else
+        {
+            properties.Children.Add(Label("Нет значения", 12, Muted));
         }
     }
 
@@ -338,6 +419,7 @@ internal sealed partial class EditorView
         }
         else if (e.OriginalSource is not TextBox && e.Key == Key.Delete) Delete();
         else if (e.OriginalSource is not TextBox && e.Key == Key.F) canvas.Fit();
+        else if (e.OriginalSource is not TextBox && e.Key == Key.F5) RunGraph();
         else if (e.OriginalSource is not TextBox && e.Key == Key.Escape) { canvas.CancelDrag(); Select(null); }
         else return;
         e.Handled = true;

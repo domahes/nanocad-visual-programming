@@ -69,8 +69,16 @@ internal sealed class GraphCanvas : Surface
         nodes = preview?.Nodes ?? state.Graph.Nodes;
         diagnostics = preview == null ? state.Graph.Diagnostics : preview.Diagnostics;
         var result = preview == null ? state.Graph.Result : preview.Result;
-        values = result?.Nodes.ToDictionary(n => n.Id, n => n.Label)
-            ?? nodes.Where(n => n.Type == "Number").ToDictionary(n => n.Id, n => Number(n.Value));
+        var watch = preview?.Watch ?? state.Graph.Watch;
+        if (result != null)
+            values = result.Nodes.ToDictionary(n => n.Id, n => n.Label);
+        else if (watch != null && watch.Count > 0)
+        {
+            values = nodes.Where(n => n.Type == "Number").ToDictionary(n => n.Id, n => Number(n.Value));
+            foreach (var (id, eval) in watch) values[id] = eval.Label;
+        }
+        else
+            values = nodes.Where(n => n.Type == "Number").ToDictionary(n => n.Id, n => Number(n.Value));
         InvalidateVisual();
     }
 

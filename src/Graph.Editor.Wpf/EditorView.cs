@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -24,6 +25,9 @@ internal sealed partial class EditorView : DockPanel
     private readonly TextBlock nodeCount = Label("", 12, Muted);
     private readonly Border statusLight = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4) };
     private Button undo = null!, redo = null!, export = null!;
+    private Button runButton = null!, autoButton = null!, stopButton = null!;
+    private CancellationTokenSource? runCts;
+    private bool isRunning;
     private Workspace workspace;
     private string? selected;
     private TextBox? number;
@@ -76,6 +80,14 @@ internal sealed partial class EditorView : DockPanel
         redo = Tool("redo", "Повторить  Ctrl+Y", () => Travel(true));
         DockItem(bar, undo, Dock.Left);
         DockItem(bar, redo, Dock.Left);
+        DockItem(bar, Rule(true), Dock.Left);
+        runButton = Tool("play", "Выполнить граф  F5", RunGraph, "Запуск", Green);
+        autoButton = Tool("auto", "Автопересчёт: включён", ToggleAutoRun, "Авто", Gold);
+        stopButton = Tool("stop", "Остановить вычисление", StopRun, null, Red);
+        stopButton.IsEnabled = false;
+        DockItem(bar, runButton, Dock.Left);
+        DockItem(bar, autoButton, Dock.Left);
+        DockItem(bar, stopButton, Dock.Left);
         export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
             "Экспорт JSON", Gold, Ink("413627"));
         export.Padding = new Thickness(14, 9, 14, 9);

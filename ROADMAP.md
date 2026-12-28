@@ -2,7 +2,7 @@
 
 Цель проекта — дать инженеру возможность собрать параметрический граф вручную или с помощью AI-агента, проверить результат и управляемо применить его к чертежу. Граф должен оставаться понятным и редактируемым без подключения к модели ИИ.
 
-**Текущая разработка — v0.2.2 завершена, переход к v0.3 ([среда выполнения и MCP Server v1](#этап-3--v03-среда-выполнения-и-mcp-server-v1)).** В [автономном WPF-редакторе](README.md#редактор-wpf) реализованы машиночитаемый `NodeCatalog`, множественные диагностики черновика, переименование узлов и [общий механизм команд](src/Graph.Editing) для человека и будущих агентов. MCP, языковые модели и запись в DWG из редактора пока относятся к планам.
+**Текущая разработка — v0.3 завершена, переход к v0.3.1 / v0.4 (контекст MCP, библиотека узлов и AI-ассистент).** В [автономном WPF-редакторе](README.md#редактор-wpf) доступны `Запуск`/`Авто`/`Стоп`, кэширование, отмена вычислений и `Watch`; добавлены прикладной фасад `GraphApplication` и локальный MCP Server v1 по `stdio` (`src/Graph.Mcp.Server/`). Языковые модели, MCP Client и запись в DWG из редактора пока относятся к планам.
 
 ## Цели и инварианты
 
@@ -88,20 +88,20 @@ P0 нужен для первого редактора и доступа к яд
 
 | Статус | ID | Задача | Файлы | Критерий готовности |
 | :---: | --- | --- | --- | --- |
-| [ ] | **3A.1** | Добавить в `GraphEngine` поддержку `CancellationToken`, замер времени по каждому узлу (`DurationMs`) и типизированное значение результата | [GraphEngine.cs](src/Graph.Core/GraphEngine.cs) | Отмена прерывает расчёт без утечек; доступны тип, значение и время каждого узла |
-| [ ] | **3A.2** | Реализовать кэширование неизменённых веток/узлов по хэшу входов и параметров | [GraphEngine.cs](src/Graph.Core/GraphEngine.cs) | При изменении `rise` узел `span` (`half + half`) не пересчитывается |
-| [ ] | **3A.3** | Разделить редактирование и выполнение: режимы `AutoRun` и `ManualRun` (`Run` / `Stop`) | [GraphDocument.cs](src/Graph.Editing/GraphDocument.cs), [Draft.cs](src/Graph.Editing/Draft.cs) | В ручном режиме правки не запускают расчёт до `Run`; `Stop` возвращает отзывчивость UI |
-| [ ] | **3A.4** | Добавить в WPF кнопки `Запуск` / `Авто` / `Стоп`, просмотр промежуточных значений (`Watch`) и переход к проблемному узлу по клику на ошибку | [EditorView.cs](src/Graph.Editor.Wpf/EditorView.cs), [EditorActions.cs](src/Graph.Editor.Wpf/EditorActions.cs), [GraphCanvas.cs](src/Graph.Editor.Wpf/GraphCanvas.cs) | Клик по ошибке `base` при `half = 0` выделяет и центрирует узел; в `Watch` видно значение любого узла |
+| [x] | **3A.1** | Добавить в `GraphEngine` поддержку `CancellationToken`, замер времени по каждому узлу (`DurationMs`) и типизированное значение результата | [GraphEngine.cs](src/Graph.Core/GraphEngine.cs) | Отмена прерывает расчёт без утечек; доступны тип, значение и время каждого узла |
+| [x] | **3A.2** | Реализовать кэширование неизменённых веток/узлов по хэшу входов и параметров | [GraphEngine.cs](src/Graph.Core/GraphEngine.cs) | При изменении `rise` узел `span` (`half + half`) не пересчитывается |
+| [x] | **3A.3** | Разделить редактирование и выполнение: режимы `AutoRun` и `ManualRun` (`Run` / `Stop`) | [GraphDocument.cs](src/Graph.Editing/GraphDocument.cs), [Draft.cs](src/Graph.Editing/Draft.cs) | В ручном режиме правки не запускают расчёт до `Run`; `Stop` возвращает отзывчивость UI |
+| [x] | **3A.4** | Добавить в WPF кнопки `Запуск` / `Авто` / `Стоп`, просмотр промежуточных значений (`Watch`) и переход к проблемному узлу по клику на ошибку | [EditorView.cs](src/Graph.Editor.Wpf/EditorView.cs), [EditorActions.cs](src/Graph.Editor.Wpf/EditorActions.cs), [GraphCanvas.cs](src/Graph.Editor.Wpf/GraphCanvas.cs) | Клик по ошибке `base` при `half = 0` выделяет и центрирует узел; в `Watch` видно значение любого узла |
 
 #### Трек 3B · Прикладной фасад и MCP Server v1 (`stdio`)
 
 | Статус | ID | Задача | Область / файлы | Критерий готовности |
 | :---: | --- | --- | --- | --- |
-| [ ] | **3B.1** | Выделить `GraphApplication` (реестр документов по `Id`, загрузка из разрешённой директории, каталог, валидация, вычисление, предпросмотр) без зависимости от WPF и nanoCAD | `src/Graph.Editing/` (или новый `src/Graph.Application/`) | Один API используется тестами и MCP-сервером |
-| [ ] | **3B.2** | Создать отдельный консольный процесс `src/Graph.Mcp.Server` с транспортом `stdio` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`) | `src/Graph.Mcp.Server/`, [build-local.ps1](tools/build-local.ps1) | Сервер собирается локальным скриптом и проходит handshake по `stdio` |
-| [ ] | **3B.3** | Реализовать 6 стартовых инструментов со схемами входа/выхода и структурированными ошибками: `node_search`, `node_describe`, `graph_get`, `graph_validate`, `graph_evaluate`, `graph_preview` | `src/Graph.Mcp.Server/` | Ошибки аргументов и графа возвращаются с кодом, `nodeId`, `port` и сообщением |
-| [ ] | **3B.4** | Ввести ограничения безопасности L0–L1 (белый список каталогов, защита от path traversal, лимиты размера и узлов, только чтение и расчёт) | `src/Graph.Mcp.Server/` | Попытка чтения вне разрешённого каталога отклоняется |
-| [ ] | **3B.5** | Написать сквозной тест и проверить работу с независимым внешним MCP-клиентом | `tests/Graph.Mcp.Server.Tests/` | Расчёт [truss.json](examples/truss.json) совпадает с выводом `Graph.Cli` без запуска nanoCAD |
+| [x] | **3B.1** | Выделить `GraphApplication` (реестр документов по `Id`, загрузка из разрешённой директории, каталог, валидация, вычисление, предпросмотр) без зависимости от WPF и nanoCAD | [GraphApplication.cs](src/Graph.Editing/GraphApplication.cs) | Один API используется тестами и MCP-сервером |
+| [x] | **3B.2** | Создать отдельный консольный процесс `src/Graph.Mcp.Server` с транспортом `stdio` (JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`) | [Graph.Mcp.Server](src/Graph.Mcp.Server/Program.cs), [build-local.ps1](tools/build-local.ps1) | Сервер собирается локальным скриптом и проходит handshake по `stdio` |
+| [x] | **3B.3** | Реализовать 6 стартовых инструментов со схемами входа/выхода и структурированными ошибками: `node_search`, `node_describe`, `graph_get`, `graph_validate`, `graph_evaluate`, `graph_preview` | [McpServer.cs](src/Graph.Mcp.Server/McpServer.cs) | Ошибки аргументов и графа возвращаются с кодом, `nodeId`, `port` и сообщением |
+| [x] | **3B.4** | Ввести ограничения безопасности L0–L1 (белый список каталогов, защита от path traversal, лимиты размера и узлов, только чтение и расчёт) | [GraphApplication.cs](src/Graph.Editing/GraphApplication.cs) | Попытка чтения вне разрешённого каталога отклоняется |
+| [x] | **3B.5** | Написать сквозной тест и проверить работу с независимым внешним MCP-клиентом | [Graph.Mcp.Server.Tests](tests/Graph.Mcp.Server.Tests/Program.cs) | Расчёт [truss.json](examples/truss.json) совпадает с выводом `Graph.Cli` без запуска nanoCAD |
 
 > **Примечание по реализации MCP `stdio`.** При отсутствии .NET SDK минимальный слой JSON-RPC 2.0 на `System.Text.Json` позволяет сразу собирать `src/Graph.Mcp.Server` через [build-local.ps1](tools/build-local.ps1) без установки ПО. Переход на официальный C# SDK (`ModelContextProtocol`) запланирован при подключении штатной сборки через .NET SDK / MSBuild.
 

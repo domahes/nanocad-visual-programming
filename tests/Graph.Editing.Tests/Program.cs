@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using Graph.Core;
 
 namespace Graph.Editing.Tests;
@@ -32,7 +33,10 @@ internal static class Program
             ("История ограничена и ветвится", UndoLimit),
             ("Множественные диагностики черновика", MultipleDiagnostics),
             ("Переименование узлов и обновление связей", RenameNodes),
-            ("Сборка фермы с нуля и быстрое переподключение", AssembleAndReconnect)
+            ("Сборка фермы с нуля и быстрое переподключение", AssembleAndReconnect),
+            ("Ручной и автоматический режимы выполнения", ManualAndAutoModes),
+            ("Промежуточные значения Watch при ошибке и кэш документа", WatchAndCache),
+            ("GraphApplication и ограничения доступа L0-L1", ApplicationSecurity)
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -291,6 +295,54 @@ internal static class Program
         Check(doc.Result!.Lines[0].End == new Point2(60, 55));
         doc.Undo();
         Check(doc.Result!.Lines[0].End == new Point2(60, 35));
+    }
+
+    private static void ManualAndAutoModes()
+    {
+        var doc = Truss();
+        doc.SetExecutionMode(ExecutionMode.Manual);
+        Check(doc.Mode == ExecutionMode.Manual && !doc.IsEvaluationStale);
+        doc.Apply(Change(doc, new SetNumber("half", 80)));
+        Check(doc.IsEvaluationStale && doc.Result == null && doc.Revision == 1);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        bool cancelled = false;
+        try { doc.Evaluate(cts.Token); }
+        catch (OperationCanceledException) { cancelled = true; }
+        Check(cancelled && doc.IsEvaluationStale && doc.Revision == 1);
+
+        doc.Evaluate();
+        Check(!doc.IsEvaluationStale && doc.Result!.Lines[2].End.X == 160 && doc.Revision == 1);
+
+        doc.Apply(Change(doc, new SetNumber("rise", 50)));
+        Check(doc.IsEvaluationStale);
+        doc.SetExecutionMode(ExecutionMode.Auto);
+        Check(!doc.IsEvaluationStale && doc.Result!.Lines[0].End == new Point2(80, 50));
+    }
+
+    private static void WatchAndCache()
+    {
+        var doc = Truss();
+        doc.Apply(Change(doc, new SetNumber("half", 0)));
+        Check(doc.Result == null && doc.Error?.Code == "zero_length");
+        Check(doc.Watch.TryGetValue("span", out var spanErr) && spanErr.Label == "0");
+
+        doc.Apply(Change(doc, new SetNumber("half", 60)));
+        Check(doc.Error == null && doc.Result!.Lines.Count == 3);
+        doc.Apply(Change(doc, new SetNumber("rise", 50)));
+        Check(doc.Watch["span"].FromCache && !doc.Watch["rise"].FromCache);
+    }
+
+    private static void ApplicationSecurity()
+    {
+        string root = Directory.GetCurrentDirectory();
+        var app = new GraphApplication(new[] { root });
+        var eval = app.EvaluateGraph(path: "examples/truss.json");
+        Check(eval.Valid && eval.Lines.Count == 3 && eval.Lines[0].End.X == 60);
+        Reject("access_denied", () => app.EvaluateGraph(path: "../outside.json"));
+        Reject("access_denied", () => app.GetGraph(Path.GetFullPath(Path.Combine(root, "..", "secret.json"))));
+        Reject("invalid_arguments", () => app.ValidateGraph());
     }
 
     private static void Reject(string code, Action action)

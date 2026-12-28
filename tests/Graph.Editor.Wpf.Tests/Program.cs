@@ -162,6 +162,28 @@ internal static class Program
                 builtLines[0].End == new Point2(80, 50) &&
                 builtLines[2].End == new Point2(160, 0));
 
+            // v0.3: Manual/Auto mode, Run button, and Watch inspector
+            var runWs = Workspace.Open(Example);
+            var runView = new EditorView(runWs);
+            Layout(runView, 1440, 865);
+            var runExport = Button(runView, "Экспорт готового");
+            Check("Watch отображается в инспекторе",
+                Find<TextBlock>(runView).Any(t => t.Text == "Вычисление (Watch)"));
+            Button(runView, "Автопересчёт: включён").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Check("Переключение в ручной режим", runWs.Graph.Mode == ExecutionMode.Manual);
+            var halfBox = Find<TextBox>(runView).Single(t => t.Text == "60");
+            halfBox.Text = "75";
+            Submit(halfBox);
+            runView.UpdateLayout();
+            Check("В ручном режиме граф помечается устаревшим",
+                runWs.Graph.IsEvaluationStale && !runExport.IsEnabled &&
+                Find<TextBlock>(runView).Any(t => t.Text.Contains("нажмите «Запуск»")));
+            Button(runView, "Выполнить граф").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            runView.UpdateLayout();
+            Check("Кнопка «Запуск» пересчитывает граф и включает экспорт",
+                !runWs.Graph.IsEvaluationStale && runExport.IsEnabled &&
+                runWs.Graph.Result!.Lines[2].End.X == 150);
+
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

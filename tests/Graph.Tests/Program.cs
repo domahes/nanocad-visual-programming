@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using Graph.Core;
 
 namespace Graph.Tests;
@@ -41,6 +42,8 @@ internal static class Program
                 () => GraphEngine.Evaluate("{\"version\":1,\"version\":1}"), "повторное")),
             ("Синтаксис JSON", () => Expect<JsonException>(() => GraphEngine.Evaluate("{"), "")),
             ("Каталог узлов и сериализация JSON", CatalogMetadata),
+            ("Отмена вычисления (CancellationToken)", CancellationWorks),
+            ("Кэширование неизменённых узлов и замер времени", CacheAndTiming),
         };
 
         int failed = 0;
@@ -110,6 +113,34 @@ internal static class Program
             inputs[0].GetProperty("name").GetString() == "start" &&
             inputs[0].GetProperty("type").GetString() == "Point" &&
             !string.IsNullOrWhiteSpace(inputs[0].GetProperty("description").GetString()));
+    }
+
+    private static void CancellationWorks()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        bool cancelled = false;
+        try { GraphEngine.Evaluate(File.ReadAllText(Example), cache: null, cts.Token); }
+        catch (OperationCanceledException) { cancelled = true; }
+        Check(cancelled);
+    }
+
+    private static void CacheAndTiming()
+    {
+        var cache = new GraphEvaluationCache();
+        var g = Sample();
+        var first = GraphEngine.Evaluate(g.ToJsonString(), cache);
+        Check(first.TotalDurationMs >= 0 && first.Nodes.All(n => !n.FromCache && n.Value != null && n.ValueType.Length > 0));
+        Check(cache.Count == 10);
+
+        Node(g, "rise")["value"] = 50;
+        var second = GraphEngine.Evaluate(g.ToJsonString(), cache);
+        var byId = second.Nodes.ToDictionary(n => n.Id);
+        foreach (string unchanged in new[] { "zero", "half", "span", "left", "right", "base" })
+            Check(byId[unchanged].FromCache);
+        foreach (string changed in new[] { "rise", "top", "leftSlope", "rightSlope" })
+            Check(!byId[changed].FromCache);
+        Check(second.Lines[0].End == new Point2(60, 50));
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

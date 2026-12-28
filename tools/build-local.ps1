@@ -4,7 +4,7 @@ using namespace Microsoft.CodeAnalysis.CSharp
 
 # Offline fallback only. Compile the current plain C# sources with PowerShell's
 # Roslyn and the installed .NET 6 runtime assemblies. This does not read MSBuild.
-param([string] $SdkZip, [switch] $Editor, [string] $OutDir = 'artifacts/local')
+param([string] $SdkZip, [switch] $Editor, [switch] $Mcp, [string] $OutDir = 'artifacts/local')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -71,19 +71,25 @@ Add-RuntimeReferences 'Microsoft.NETCore.App'
 Build-GraphAssembly 'tests/Graph.Tests' -LinkCore
 Build-GraphAssembly 'src/Graph.Cli' -LinkCore
 
-if ($Editor) {
+if ($Editor -or $Mcp) {
     Build-GraphAssembly 'src/Graph.Core' 'DynamicallyLinkedLibrary'
     Build-GraphAssembly 'src/Graph.Editing' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core'
-    $editorRefs = 'Graph.Core', 'Graph.Editing'
-    Build-GraphAssembly 'tests/Graph.Editing.Tests' -ProjectReferences $editorRefs
+    $sharedRefs = 'Graph.Core', 'Graph.Editing'
+}
+if ($Editor) {
+    Build-GraphAssembly 'tests/Graph.Editing.Tests' -ProjectReferences $sharedRefs
+}
+if ($Mcp) {
+    Build-GraphAssembly 'src/Graph.Mcp.Server' 'ConsoleApplication' -ProjectReferences $sharedRefs
+    Build-GraphAssembly 'tests/Graph.Mcp.Server.Tests' 'ConsoleApplication' -ProjectReferences $sharedRefs
 }
 
 if ($Editor -or $SdkZip) {
     Add-RuntimeReferences 'Microsoft.WindowsDesktop.App'
 }
 if ($Editor) {
-    Build-GraphAssembly 'src/Graph.Editor.Wpf' 'WindowsApplication' -ProjectReferences $editorRefs
-    Build-GraphAssembly 'tests/Graph.Editor.Wpf.Tests' -ProjectReferences ($editorRefs + 'Graph.Editor.Wpf')
+    Build-GraphAssembly 'src/Graph.Editor.Wpf' 'WindowsApplication' -ProjectReferences $sharedRefs
+    Build-GraphAssembly 'tests/Graph.Editor.Wpf.Tests' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf')
 }
 if ($SdkZip) {
     $archive = [IO.Compression.ZipFile]::OpenRead((Get-Item -LiteralPath $SdkZip).FullName)
