@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Input;
 using System.Windows.Shapes;
+using Graph.Core;
 
 namespace Graph.Editor.Wpf;
 
@@ -27,10 +28,8 @@ internal static class Ui
     {
         "Number" => Gold, "Point" => Blue, "Add" => Purple, _ => Green
     };
-    public static string Name(string type) => type switch
-    {
-        "Number" => "Число", "Add" => "Сложение", "Point" => "Точка", "Line" => "Отрезок", _ => type
-    };
+    public static string Name(string type) =>
+        NodeCatalog.TryDescribe(type, out var d) ? d!.DisplayName : type;
 
     public static TextBlock Label(string text, double size = 13, Brush? color = null, bool bold = false) => new()
     {
@@ -83,7 +82,7 @@ internal static class Ui
         "trash" => "M3,5 H17 M8,5 V2 H12 V5 M5,5 L6,18 H14 L15,5 M9,9 V14 M11,9 V14",
         "search" => "M3,8 A5.5,5.5 0 1 0 14,8 A5.5,5.5 0 1 0 3,8 M13,12 L18,17",
         "alert" => "M10,2 L19,18 H1 Z M10,7 V11 M10,14 V14.5",
-        _ => throw new ArgumentException(key)
+        _ => "M4,4 H16 V16 H4 Z"
     };
 
     public static Grid Icon(string key, Brush? stroke = null, double size = 17)

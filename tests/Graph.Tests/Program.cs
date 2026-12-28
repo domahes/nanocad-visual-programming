@@ -40,6 +40,7 @@ internal static class Program
             ("Повтор ключа JSON", () => Expect<GraphException>(
                 () => GraphEngine.Evaluate("{\"version\":1,\"version\":1}"), "повторное")),
             ("Синтаксис JSON", () => Expect<JsonException>(() => GraphEngine.Evaluate("{"), "")),
+            ("Каталог узлов и сериализация JSON", CatalogMetadata),
         };
 
         int failed = 0;
@@ -86,6 +87,29 @@ internal static class Program
         g["outputs"] = new JsonArray("base");
         var line = GraphEngine.Evaluate(g.ToJsonString()).Lines.Single();
         Check(line == new Segment("base", new Point2(0, 0), new Point2(24.5, 0)));
+    }
+
+    private static void CatalogMetadata()
+    {
+        Check(NodeCatalog.All.Count == 4);
+        var point = NodeCatalog.Describe("Point");
+        Check(point.Category == "Геометрия" && point.DisplayName == "Точка");
+        Check(NodeCatalog.InputType("Point", "x") == "Number");
+        Check(NodeCatalog.Search("Геометрия").Select(d => d.Type).SequenceEqual(new[] { "Point", "Line" }));
+        Check(NodeCatalog.Search("слож").Select(d => d.Type).SequenceEqual(new[] { "Add" }));
+        Check(NodeCatalog.Search(category: "Ввод").Select(d => d.Type).SequenceEqual(new[] { "Number" }));
+
+        using var doc = JsonDocument.Parse(NodeCatalog.ToJson());
+        var root = doc.RootElement;
+        Check(root.GetProperty("schemaVersion").GetInt32() == 1);
+        var nodes = root.GetProperty("nodes");
+        Check(nodes.GetArrayLength() == 4);
+        var line = nodes.EnumerateArray().Single(n => n.GetProperty("type").GetString() == "Line");
+        var inputs = line.GetProperty("inputs").EnumerateArray().ToList();
+        Check(inputs.Count == 2 &&
+            inputs[0].GetProperty("name").GetString() == "start" &&
+            inputs[0].GetProperty("type").GetString() == "Point" &&
+            !string.IsNullOrWhiteSpace(inputs[0].GetProperty("description").GetString()));
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

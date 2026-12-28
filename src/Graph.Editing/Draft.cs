@@ -11,7 +11,7 @@ internal sealed class Draft
 {
     private static readonly IReadOnlyDictionary<string, string> NoInputs =
         new ReadOnlyDictionary<string, string>(new Dictionary<string, string>());
-    private readonly Dictionary<string, EditorNode> _nodes;
+    private Dictionary<string, EditorNode> _nodes;
     private readonly List<string> _outputs;
 
     public Draft(GraphPreview? start = null)
@@ -26,26 +26,30 @@ internal sealed class Draft
 
         var nodes = _nodes.Values.ToList().AsReadOnly();
         var outputs = _outputs.AsReadOnly();
+        var diagnostics = new List<Diagnostic>();
         foreach (var node in nodes)
         {
             foreach (string port in NodeCatalog.Ports(node.Type))
                 if (!node.Inputs.ContainsKey(port))
-                    return new(nodes, outputs, null, new Diagnostic("missing_input",
+                    diagnostics.Add(new Diagnostic("missing_input",
                         $"Подключите вход «{node.Id}.{port}».", node.Id, port));
         }
         if (outputs.Count == 0)
-            return new(nodes, outputs, null, new Diagnostic("no_output", "Выберите хотя бы один выход Line."));
+            diagnostics.Add(new Diagnostic("no_output", "Выберите хотя бы один выход Line."));
+        if (diagnostics.Count > 0)
+            return new(nodes, outputs, null, diagnostics.AsReadOnly());
 
         var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs));
         try
         {
             var result = GraphEngine.Evaluate(new GraphDefinition(model, _outputs));
-            return new(nodes, outputs, result, null);
+            return new(nodes, outputs, result, Array.Empty<Diagnostic>());
         }
         catch (GraphException e)
         {
             // Numerical errors are editable. No geometry escapes from a failed evaluation.
-            return new(nodes, outputs, null, new Diagnostic(e.Code, e.Message, e.NodeId, e.Port));
+            return new(nodes, outputs, null,
+                Array.AsReadOnly(new[] { new Diagnostic(e.Code, e.Message, e.NodeId, e.Port) }));
         }
     }
 
@@ -72,6 +76,33 @@ internal sealed class Draft
                 if (number.Type != "Number" || !double.IsFinite(set.Value))
                     throw new GraphException("Требуется узел Number и конечное число.", "invalid_value", set.Id);
                 _nodes[set.Id] = number with { Value = set.Value };
+                break;
+
+            case RenameNode rename:
+                var existing = Get(rename.Id);
+                if (!GraphDefinition.IsValidId(rename.NewId))
+                    throw new GraphException("Недопустимый идентификатор узла.", "invalid_id", rename.NewId);
+                if (rename.NewId == rename.Id) break;
+                if (_nodes.ContainsKey(rename.NewId))
+                    throw new GraphException($"Повторный id узла «{rename.NewId}».", "duplicate_id", rename.NewId);
+                var rebuilt = new Dictionary<string, EditorNode>(_nodes.Count);
+                foreach (var (key, value) in _nodes)
+                {
+                    if (key == rename.Id)
+                    {
+                        rebuilt.Add(rename.NewId, existing with { Id = rename.NewId });
+                    }
+                    else if (value.Inputs.Values.Contains(rename.Id))
+                    {
+                        var updatedInputs = value.Inputs.ToDictionary(
+                            kv => kv.Key, kv => kv.Value == rename.Id ? rename.NewId : kv.Value);
+                        rebuilt.Add(key, value with { Inputs = new ReadOnlyDictionary<string, string>(updatedInputs) });
+                    }
+                    else rebuilt.Add(key, value);
+                }
+                _nodes = rebuilt;
+                for (int i = 0; i < _outputs.Count; i++)
+                    if (_outputs[i] == rename.Id) _outputs[i] = rename.NewId;
                 break;
 
             case RemoveNode remove:

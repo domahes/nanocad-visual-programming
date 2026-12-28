@@ -27,6 +27,7 @@ internal sealed partial class EditorView : DockPanel
     private Workspace workspace;
     private string? selected;
     private TextBox? number;
+    private TextBox? idInput;
     private GraphDocument Document => workspace.Graph;
 
     public EditorView(Workspace initial)
@@ -92,7 +93,11 @@ internal sealed partial class EditorView : DockPanel
         status.Margin = new Thickness(0, 0, 14, 0);
         status.MouseLeftButtonDown += (_, _) =>
         {
-            if (Document.Error?.NodeId is string id) Select(id, true);
+            var errorNodes = Document.Diagnostics.Where(d => d.NodeId != null)
+                .Select(d => d.NodeId!).Distinct(StringComparer.Ordinal).ToList();
+            if (errorNodes.Count == 0) return;
+            int idx = selected != null ? errorNodes.IndexOf(selected) : -1;
+            Select(errorNodes[(idx + 1) % errorNodes.Count], true);
         };
         bar.Children.Add(status);
         return bar;
@@ -129,16 +134,17 @@ internal sealed partial class EditorView : DockPanel
         box.Margin = new Thickness(2, 0, 2, 14);
         list.Children.Add(box);
         var entries = new Dictionary<string, Button>();
-        foreach (string type in NodeCatalog.Types)
+        foreach (var desc in NodeCatalog.All)
         {
+            string type = desc.Type;
             var labels = new StackPanel { Margin = new Thickness(10, 0, 0, 0) };
-            labels.Children.Add(Label(Name(type), 14, Text, true));
+            labels.Children.Add(Label(desc.DisplayName, 14, Text, true));
             labels.Children.Add(Label(type, 12, Muted));
             var content = new DockPanel();
             DockItem(content, Icon(type, Accent(type), 20), Dock.Left);
             DockItem(content, Icon("plus", Muted, 14), Dock.Right);
             content.Children.Add(labels);
-            var add = Action(content, $"Добавить узел «{Name(type)}»", () => Add(type));
+            var add = Action(content, $"Добавить узел «{desc.DisplayName}» — {desc.Description}", () => Add(type));
             add.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             add.Padding = new Thickness(9, 9, 9, 9);
             entries.Add(type, add);
@@ -146,11 +152,10 @@ internal sealed partial class EditorView : DockPanel
         }
         search.TextChanged += (_, _) =>
         {
-            string term = search.Text.Trim();
             placeholder.Visibility = search.Text.Length > 0 ? Visibility.Hidden : Visibility.Visible;
+            var matched = NodeCatalog.Search(search.Text).Select(d => d.Type).ToHashSet(StringComparer.Ordinal);
             foreach (var (type, button) in entries)
-                button.Visibility = (Name(type) + " " + type).Contains(term, StringComparison.OrdinalIgnoreCase)
-                    ? Visibility.Visible : Visibility.Collapsed;
+                button.Visibility = matched.Contains(type) ? Visibility.Visible : Visibility.Collapsed;
         };
         pane.Children.Add(Scroll(list));
         return new Border { BorderBrush = Line, BorderThickness = new Thickness(0, 0, 1, 0), Child = pane };

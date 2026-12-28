@@ -77,6 +77,91 @@ internal static class Program
             Check("Возврат к сохранённому состоянию", !doc.Dirty && doc.Graph.Result!.Lines.SequenceEqual(lines));
             Render(new EditorView(loaded), folder, "edited", 1280, 720);
             Render(new EditorView(new Workspace(GraphDocument.Empty())), folder, "empty", 920, 550);
+
+            // v0.2.2: library search driven by NodeCatalog (including category search)
+            var searchView = new EditorView(new Workspace(GraphDocument.Empty()));
+            Layout(searchView, 1280, 720);
+            var searchBox = Find<TextBox>(searchView).First();
+            searchBox.Text = "Геометрия";
+            searchView.UpdateLayout();
+            Check("Поиск библиотеки по категории из NodeCatalog",
+                Button(searchView, "Добавить узел «Точка»").Visibility == Visibility.Visible &&
+                Button(searchView, "Добавить узел «Отрезок»").Visibility == Visibility.Visible &&
+                Button(searchView, "Добавить узел «Число»").Visibility == Visibility.Collapsed &&
+                Button(searchView, "Добавить узел «Сложение»").Visibility == Visibility.Collapsed);
+            searchBox.Text = "";
+            searchView.UpdateLayout();
+            Check("Сброс поиска возвращает все узлы",
+                NodeCatalog.All.All(d => Button(searchView, $"Добавить узел «{d.DisplayName}»").Visibility == Visibility.Visible));
+
+            // v0.2.2: multiple diagnostics indicator in status bar
+            var multiWs = new Workspace(GraphDocument.Empty());
+            var multiView = new EditorView(multiWs);
+            Layout(multiView, 1280, 720);
+            Button(multiView, "Добавить узел «Сложение»").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            Button(multiView, "Добавить узел «Точка»").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            multiView.UpdateLayout();
+            Check("Индикатор множественных диагностик в строке состояния",
+                multiWs.Graph.Diagnostics.Count == 5 &&
+                Find<TextBlock>(multiView).Any(t => t.Text.Contains("(+4)")));
+
+            // v0.2.2: RenameNode preserves card position across Save/Open .nvp and Undo/Redo
+            var renameWs = Workspace.Open(Example);
+            var halfPos = renameWs.Positions["half"];
+            renameWs.Apply(renameWs.Changes(new RenameNode("half", "halfSpan")));
+            Check("Переименование сохраняет позицию карточки",
+                !renameWs.Positions.ContainsKey("half") && renameWs.Positions["halfSpan"] == halfPos);
+            var renamedNvp = Path.Combine(folder.FullName, "renamed.nvp");
+            renameWs.Save(renamedNvp);
+            var reopenedRename = Workspace.Open(renamedNvp);
+            Check("Переименованный узел после повторного открытия NVP",
+                reopenedRename.Positions["halfSpan"] == halfPos &&
+                reopenedRename.Graph.Result!.Lines[^1].End.X == 120);
+            renameWs.Undo();
+            Check("Отмена переименования возвращает id и позицию",
+                renameWs.Positions["half"] == halfPos && !renameWs.Positions.ContainsKey("halfSpan"));
+            renameWs.Redo();
+            Check("Повтор переименования возвращает новый id и позицию",
+                renameWs.Positions["halfSpan"] == halfPos && !renameWs.Positions.ContainsKey("half"));
+
+            // v0.2.2: assemble truss from scratch in Workspace -> Save/Open .nvp -> Export JSON v1
+            var built = new Workspace(GraphDocument.Empty());
+            built.Apply(built.Changes(
+                new AddNode("zero", "Number", 0),
+                new AddNode("half", "Number", 80),
+                new AddNode("rise", "Number", 50),
+                new AddNode("span", "Add"),
+                new AddNode("left", "Point"),
+                new AddNode("top", "Point"),
+                new AddNode("right", "Point"),
+                new AddNode("leftSlope", "Line"),
+                new AddNode("rightSlope", "Line"),
+                new AddNode("base", "Line"),
+                new Connect("half", "span", "a"),
+                new Connect("half", "span", "b"),
+                new Connect("zero", "left", "x"),
+                new Connect("zero", "left", "y"),
+                new Connect("half", "top", "x"),
+                new Connect("rise", "top", "y"),
+                new Connect("span", "right", "x"),
+                new Connect("zero", "right", "y"),
+                new Connect("left", "leftSlope", "start"),
+                new Connect("top", "leftSlope", "end"),
+                new Connect("top", "rightSlope", "start"),
+                new Connect("right", "rightSlope", "end"),
+                new Connect("left", "base", "start"),
+                new Connect("right", "base", "end")));
+            var builtNvp = Path.Combine(folder.FullName, "built.nvp");
+            var builtJson = Path.Combine(folder.FullName, "built.json");
+            built.Save(builtNvp);
+            var builtLoaded = Workspace.Open(builtNvp);
+            builtLoaded.Export(builtJson);
+            var builtLines = GraphEngine.Load(builtJson).Lines;
+            Check("Сборка фермы с нуля → NVP → экспорт JSON v1",
+                builtLines.Count == 3 &&
+                builtLines[0].End == new Point2(80, 50) &&
+                builtLines[2].End == new Point2(160, 0));
+
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }
@@ -108,11 +193,16 @@ internal static class Program
     private static Button Button(DependencyObject root, string prefix) =>
         Find<Button>(root).Single(b => b.ToolTip is string tip && tip.StartsWith(prefix, StringComparison.Ordinal));
 
-    private static void Render(EditorView view, DirectoryInfo folder, string name, int w, int h)
+    private static void Layout(EditorView view, int w, int h)
     {
         view.Measure(new Size(w, h));
         view.Arrange(new Rect(0, 0, w, h));
         view.UpdateLayout();
+    }
+
+    private static void Render(EditorView view, DirectoryInfo folder, string name, int w, int h)
+    {
+        Layout(view, w, h);
         var image = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
         image.Render(view);
         var png = new PngBitmapEncoder();

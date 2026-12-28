@@ -29,7 +29,7 @@ internal sealed partial class EditorView
     private void Refresh(GraphPreview? preview = null)
     {
         var result = preview == null ? Document.Result : preview.Result;
-        var problem = preview == null ? Document.Error : preview.Error;
+        var diags = preview == null ? Document.Diagnostics : preview.Diagnostics;
         canvas.Update(workspace, selected, preview);
         projection.Show(result, selected);
         fileName.Text = workspace.Title;
@@ -39,14 +39,18 @@ internal sealed partial class EditorView
         nodeCount.Text = $"Узлы  {Document.Nodes.Count}     Связи  {Document.Nodes.Sum(n => n.Inputs.Count)}";
         summary.Text = $"Отрезки  {result?.Lines.Count ?? 0}      •      Ревизия  {Document.Revision}";
         if (Document.Nodes.Count == 0) Message("Новый граф", false);
-        else if (problem != null) Message(problem.Message, true);
+        else if (diags.Count > 0)
+        {
+            string text = diags.Count == 1 ? diags[0].Message : $"{diags[0].Message}  (+{diags.Count - 1})";
+            Message(text, true, string.Join(Environment.NewLine, diags.Select(d => d.Message)));
+        }
         else Message(preview == null ? "Граф вычислен" : "Предпросмотр   ·   Enter для применения", false);
     }
 
-    private void Message(string message, bool error)
+    private void Message(string message, bool error, string? tooltip = null)
     {
         status.Text = message;
-        status.ToolTip = message;
+        status.ToolTip = tooltip ?? message;
         statusLight.Background = error ? Red : Green;
         status.Foreground = error ? Red : Text;
     }
@@ -54,6 +58,7 @@ internal sealed partial class EditorView
     private void Select(string? id, bool reveal = false)
     {
         number = null;
+        idInput = null;
         selected = id;
         properties.Children.Clear();
         var heading = new DockPanel();
@@ -74,36 +79,46 @@ internal sealed partial class EditorView
             return;
         }
         if (reveal) canvas.Reveal(node.Id);
+        var desc = NodeCatalog.Describe(node.Type);
         var title = Label(node.Id, 16, Text, true);
         title.MaxWidth = 145;
         title.ToolTip = node.Id;
         title.Margin = new Thickness(10, 0, 0, 0);
         var header = Row(Icon(node.Type, Accent(node.Type), 20), title);
         properties.Children.Add(header);
-        var type = Label($"{Ui.Name(node.Type)}  /  {node.Type}", 12, Muted);
-        type.Margin = new Thickness(30, 2, 0, 17);
+        var type = Label($"{desc.DisplayName}  /  {desc.Type}  ·  {desc.Category}", 12, Muted);
+        type.Margin = new Thickness(30, 2, 0, 4);
         properties.Children.Add(type);
-        if (node.Type == "Number") NumberField(node.Value);
+        var description = Label(desc.Description, 11.5, Muted);
+        description.TextWrapping = TextWrapping.Wrap;
+        description.Margin = new Thickness(30, 0, 0, 10);
+        properties.Children.Add(description);
+        NameField(node.Id);
+        if (desc.HasNumericValue) NumberField(node.Value);
         else
         {
             Subheading("Входы");
-            foreach (string port in NodeCatalog.Ports(node.Type))
+            foreach (var port in desc.Inputs)
             {
-                var name = Label(port, 13, Muted);
+                var name = Label(port.DisplayName, 13, Muted);
                 name.Width = 46;
                 name.FontFamily = Mono;
-                var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-                DockItem(row, name, Dock.Left);
-                if (node.Inputs.TryGetValue(port, out var source))
+                var row = new DockPanel
                 {
-                    DockItem(row, Tool("close", "Разорвать связь", () => Apply(new Disconnect(node.Id, port))), Dock.Right);
+                    Margin = new Thickness(0, 2, 0, 2),
+                    ToolTip = $"{port.Description} ({port.Type})"
+                };
+                DockItem(row, name, Dock.Left);
+                if (node.Inputs.TryGetValue(port.Name, out var source))
+                {
+                    DockItem(row, Tool("close", "Разорвать связь", () => Apply(new Disconnect(node.Id, port.Name))), Dock.Right);
                     row.Children.Add(Link(source, source));
                 }
                 else row.Children.Add(Label("Нет связи", 13, Red));
                 properties.Children.Add(row);
             }
         }
-        if (node.Type == "Line")
+        if (desc.IsOutputCandidate)
         {
             bool enabled = Document.Outputs.Contains(node.Id);
             var output = new CheckBox
@@ -145,6 +160,47 @@ internal sealed partial class EditorView
         var header = Label(title, 13, Muted, true);
         header.Margin = new Thickness(0, 8, 0, 6);
         properties.Children.Add(header);
+    }
+
+    private void NameField(string id)
+    {
+        Subheading("Имя");
+        var input = Input();
+        idInput = input;
+        input.Text = id;
+        input.FontFamily = Mono;
+        input.FontSize = 13;
+        input.IsUndoEnabled = false;
+        input.ToolTip = "Имя узла: Enter — переименовать, Esc — отменить";
+        input.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter && CommitRename()) { canvas.Focus(); e.Handled = true; }
+            else if (e.Key == Key.Escape) { input.Text = Current?.Id ?? ""; canvas.Focus(); e.Handled = true; }
+        };
+        input.LostKeyboardFocus += (_, _) => { if (input == idInput) CommitRename(); };
+        var box = Box(input, Board, 6, 3);
+        box.BorderBrush = Line;
+        box.BorderThickness = new Thickness(1);
+        box.Margin = new Thickness(0, 0, 0, 8);
+        properties.Children.Add(box);
+    }
+
+    private bool CommitRename()
+    {
+        if (idInput == null || Current == null) return true;
+        string next = idInput.Text.Trim();
+        if (next == Current.Id) return true;
+        try
+        {
+            workspace.Apply(workspace.Changes(new RenameNode(Current.Id, next)));
+            Select(next, true);
+            return true;
+        }
+        catch (GraphException e)
+        {
+            Message(e.Message, true);
+            return false;
+        }
     }
 
     private void NumberField(double value)
@@ -245,6 +301,7 @@ internal sealed partial class EditorView
         {
             workspace.Apply(workspace.Changes(command), position);
             if (command is AddNode add) Select(add.Id, true);
+            else if (command is RenameNode rename) Select(rename.NewId, true);
             else if (command is RemoveNode) Select(null);
             else Select(selected);
         }
@@ -288,7 +345,7 @@ internal sealed partial class EditorView
 
     public bool MayClose()
     {
-        if (!CommitNumber()) return false;
+        if (!CommitNumber() || !CommitRename()) return false;
         if (!workspace.Dirty) return true;
         return MessageBox.Show(Host, "Сохранить изменения графа?", "Graph Editor",
             MessageBoxButton.YesNoCancel, MessageBoxImage.Question) switch
@@ -314,7 +371,7 @@ internal sealed partial class EditorView
 
     private bool Save(bool saveAs)
     {
-        if (!CommitNumber()) return false;
+        if (!CommitNumber() || !CommitRename()) return false;
         string? path = saveAs ? null : workspace.Project;
         if (path == null)
         {
@@ -331,7 +388,7 @@ internal sealed partial class EditorView
 
     private void Export()
     {
-        if (!CommitNumber() || Document.Error != null) return;
+        if (!CommitNumber() || !CommitRename() || Document.Error != null) return;
         var dialog = new SaveFileDialog
         {
             Filter = "Граф JSON v1 (*.json)|*.json", DefaultExt = ".json",

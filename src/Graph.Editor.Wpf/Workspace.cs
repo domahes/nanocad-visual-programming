@@ -42,8 +42,14 @@ internal sealed class Workspace
     public void Apply(GraphChangeSet changes, Point? newPosition = null)
     {
         Graph.Apply(changes);
+        var mapped = new Dictionary<string, Point>(frame.Positions);
+        foreach (var command in changes.Commands)
+        {
+            if (command is RenameNode rename && rename.Id != rename.NewId && mapped.Remove(rename.Id, out var pos))
+                mapped[rename.NewId] = pos;
+        }
         var next = Graph.Nodes.ToDictionary(n => n.Id,
-            n => frame.Positions.TryGetValue(n.Id, out var p) ? p : newPosition ?? new Point());
+            n => mapped.TryGetValue(n.Id, out var p) ? p : newPosition ?? new Point());
         Record(next, true);
     }
 

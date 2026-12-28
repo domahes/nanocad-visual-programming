@@ -29,7 +29,10 @@ internal static class Program
             ("Порядок выходов и совместимость с JSON v1", RoundTrip),
             ("Численные ошибки блокируют экспорт", NumericErrors),
             ("Ограничения узлов и команд", Limits),
-            ("История ограничена и ветвится", UndoLimit)
+            ("История ограничена и ветвится", UndoLimit),
+            ("Множественные диагностики черновика", MultipleDiagnostics),
+            ("Переименование узлов и обновление связей", RenameNodes),
+            ("Сборка фермы с нуля и быстрое переподключение", AssembleAndReconnect)
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -214,6 +217,80 @@ internal static class Program
         Check(doc.Result!.Lines[0].End.Y == 1);
         doc.Apply(Change(doc, new SetNumber("rise", 50)));
         Check(!doc.CanRedo);
+    }
+
+    private static void MultipleDiagnostics()
+    {
+        var doc = GraphDocument.FromDraft(new GraphCommand[]
+        {
+            new AddNode("sum", "Add"),
+            new AddNode("pt", "Point")
+        });
+        Check(doc.Diagnostics.Count == 5);
+        Check(doc.Diagnostics.Count(d => d.Code == "missing_input") == 4);
+        Check(doc.Diagnostics.Any(d => d.Code == "no_output"));
+        Check(doc.Error == doc.Diagnostics[0]);
+        Reject("missing_input", () => doc.ToJson());
+    }
+
+    private static void RenameNodes()
+    {
+        var doc = Truss();
+        var originalLines = doc.Result!.Lines;
+        var originalOrder = doc.Outputs.ToArray();
+        doc.Apply(Change(doc, new RenameNode("half", "halfSpan"), new RenameNode("base", "bottomChord")));
+        Check(doc.Nodes.Any(n => n.Id == "halfSpan") && doc.Nodes.All(n => n.Id != "half"));
+        Check(doc.Nodes.Single(n => n.Id == "span").Inputs["a"] == "halfSpan");
+        Check(doc.Nodes.Single(n => n.Id == "top").Inputs["x"] == "halfSpan");
+        Check(doc.Outputs.SequenceEqual(originalOrder.Select(id => id == "base" ? "bottomChord" : id)));
+        Check(doc.Result!.Lines.Count == originalLines.Count &&
+            doc.Result.Lines[0].End == originalLines[0].End &&
+            doc.Result.Lines[2].End == originalLines[2].End &&
+            doc.Result.Lines[2].Id == "bottomChord");
+        Reject("duplicate_id", () => doc.Apply(Change(doc, new RenameNode("halfSpan", "top"))));
+        Reject("invalid_id", () => doc.Apply(Change(doc, new RenameNode("halfSpan", " "))));
+        doc.Undo();
+        Check(doc.Nodes.Any(n => n.Id == "half") && doc.Outputs.SequenceEqual(originalOrder));
+        doc.Redo();
+        Check(doc.Nodes.Any(n => n.Id == "halfSpan") && doc.Outputs.Contains("bottomChord"));
+    }
+
+    private static void AssembleAndReconnect()
+    {
+        var expected = Truss().Result!.Lines;
+        var doc = GraphDocument.Empty();
+        doc.Apply(Change(doc,
+            new AddNode("zero", "Number", 0),
+            new AddNode("half", "Number", 60),
+            new AddNode("rise", "Number", 35),
+            new AddNode("span", "Add"),
+            new AddNode("left", "Point"),
+            new AddNode("top", "Point"),
+            new AddNode("right", "Point"),
+            new AddNode("leftSlope", "Line"),
+            new AddNode("rightSlope", "Line"),
+            new AddNode("base", "Line"),
+            new Connect("half", "span", "a"),
+            new Connect("half", "span", "b"),
+            new Connect("zero", "left", "x"),
+            new Connect("zero", "left", "y"),
+            new Connect("half", "top", "x"),
+            new Connect("rise", "top", "y"),
+            new Connect("span", "right", "x"),
+            new Connect("zero", "right", "y"),
+            new Connect("left", "leftSlope", "start"),
+            new Connect("top", "leftSlope", "end"),
+            new Connect("top", "rightSlope", "start"),
+            new Connect("right", "rightSlope", "end"),
+            new Connect("left", "base", "start"),
+            new Connect("right", "base", "end")));
+        Check(doc.Error == null && doc.Result!.Lines.SequenceEqual(expected));
+
+        // Direct reconnection without Disconnect first
+        doc.Apply(Change(doc, new AddNode("rise2", "Number", 55), new Connect("rise2", "top", "y")));
+        Check(doc.Result!.Lines[0].End == new Point2(60, 55));
+        doc.Undo();
+        Check(doc.Result!.Lines[0].End == new Point2(60, 35));
     }
 
     private static void Reject(string code, Action action)

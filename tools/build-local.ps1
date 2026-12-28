@@ -4,11 +4,11 @@ using namespace Microsoft.CodeAnalysis.CSharp
 
 # Offline fallback only. Compile the current plain C# sources with PowerShell's
 # Roslyn and the installed .NET 6 runtime assemblies. This does not read MSBuild.
-param([string] $SdkZip, [switch] $Editor)
+param([string] $SdkZip, [switch] $Editor, [string] $OutDir = 'artifacts/local')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$output = Join-Path $root 'artifacts/local'
+$output = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $root $OutDir }
 [void][IO.Directory]::CreateDirectory($output)
 $parse = [CSharpParseOptions]::Default.WithLanguageVersion([LanguageVersion]::CSharp10)
 $references = @{}

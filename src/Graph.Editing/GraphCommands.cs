@@ -8,6 +8,7 @@ namespace Graph.Editing;
 public abstract record GraphCommand;
 public sealed record AddNode(string Id, string Type, double Value = 0) : GraphCommand;
 public sealed record RemoveNode(string Id) : GraphCommand;
+public sealed record RenameNode(string Id, string NewId) : GraphCommand;
 public sealed record SetNumber(string Id, double Value) : GraphCommand;
 public sealed record Connect(string Source, string Target, string Port) : GraphCommand;
 public sealed record Disconnect(string Target, string Port) : GraphCommand;
@@ -22,4 +23,7 @@ public sealed record GraphChangeSet(Guid DocumentId, long BaseRevision, IReadOnl
 public sealed record EditorNode(string Id, string Type, double Value, IReadOnlyDictionary<string, string> Inputs);
 public sealed record Diagnostic(string Code, string Message, string? NodeId = null, string? Port = null);
 public sealed record GraphPreview(IReadOnlyList<EditorNode> Nodes, IReadOnlyList<string> Outputs,
-    GraphResult? Result, Diagnostic? Error);
+    GraphResult? Result, IReadOnlyList<Diagnostic> Diagnostics)
+{
+    public Diagnostic? Error => Diagnostics.Count > 0 ? Diagnostics[0] : null;
+}

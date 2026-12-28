@@ -40,7 +40,7 @@ internal sealed class GraphCanvas : Surface
     private IReadOnlyList<EditorNode> nodes = Array.Empty<EditorNode>();
     private Dictionary<string, string> values = new();
     private string? selected;
-    private Diagnostic? error;
+    private IReadOnlyList<Diagnostic> diagnostics = Array.Empty<Diagnostic>();
     private Point offset, mouse, start, anchor, moving;
     private string? dragged;
     private bool panning, refit = true;
@@ -67,7 +67,7 @@ internal sealed class GraphCanvas : Surface
         state = workspace;
         selected = selection;
         nodes = preview?.Nodes ?? state.Graph.Nodes;
-        error = preview == null ? state.Graph.Error : preview.Error;
+        diagnostics = preview == null ? state.Graph.Diagnostics : preview.Diagnostics;
         var result = preview == null ? state.Graph.Result : preview.Result;
         values = result?.Nodes.ToDictionary(n => n.Id, n => n.Label)
             ?? nodes.Where(n => n.Type == "Number").ToDictionary(n => n.Id, n => Number(n.Value));
@@ -316,7 +316,7 @@ internal sealed class GraphCanvas : Surface
         dc.PushTransform(new TranslateTransform(p.X, p.Y));
         bool chosen = selected == node.Id;
         var color = Accent(node.Type);
-        var edge = error?.NodeId == node.Id ? Red : chosen ? Gold : Frame;
+        var edge = diagnostics.Any(d => d.NodeId == node.Id) ? Red : chosen ? Gold : Frame;
         var rect = new Rect(0, 0, W, H);
         dc.DrawRoundedRectangle(Shadow, null, new Rect(0, 4, W, H), 9, 9);
         dc.DrawRoundedRectangle(Body, new Pen(edge, chosen ? 2 : 1.1), rect, 9, 9);
@@ -338,7 +338,7 @@ internal sealed class GraphCanvas : Surface
             double y = FirstY + i++ * Gap;
             var typed = Accent(NodeCatalog.InputType(node.Type, port));
             bool filled = node.Inputs.TryGetValue(port, out string? input);
-            Brush outline = error?.NodeId == node.Id && error.Port == port ? Red : typed;
+            Brush outline = diagnostics.Any(d => d.NodeId == node.Id && d.Port == port) ? Red : typed;
             dc.DrawEllipse(filled ? outline : Body, new Pen(outline, 2), new Point(0, y), 4.5, 4.5);
             Caption(dc, port, 14, y, 13, Muted, 38, mono: true);
             string value = input == null ? "—" : values.GetValueOrDefault(input, input);

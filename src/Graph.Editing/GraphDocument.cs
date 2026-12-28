@@ -21,6 +21,7 @@ public sealed class GraphDocument
     public IReadOnlyList<EditorNode> Nodes => _current.Nodes;
     public IReadOnlyList<string> Outputs => _current.Outputs;
     public GraphResult? Result => _current.Result;
+    public IReadOnlyList<Diagnostic> Diagnostics => _current.Diagnostics;
     public Diagnostic? Error => _current.Error;
     public bool CanUndo => _undo.Count != 0;
     public bool CanRedo => _redo.Count != 0;
