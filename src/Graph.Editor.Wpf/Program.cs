@@ -11,6 +11,7 @@ using Graph.Editing;
 [assembly: InternalsVisibleTo("Graph.Extensions.Tests")]
 [assembly: InternalsVisibleTo("Graph.3dBim.Tests")]
 [assembly: InternalsVisibleTo("Graph.Reliability.Tests")]
+[assembly: InternalsVisibleTo("Graph.Release.Tests")]
 
 namespace Graph.Editor.Wpf;
 
@@ -73,7 +74,7 @@ internal static class Program
         var editor = new EditorView(workspace);
         var window = new Window
         {
-            Title = "Graph Editor  ·  0.9", Content = editor, Background = Ui.Panel,
+            Title = "Graph Editor  ·  1.0", Content = editor, Background = Ui.Panel,
             Width = Math.Min(1480, SystemParameters.WorkArea.Width * .94),
             Height = Math.Min(910, SystemParameters.WorkArea.Height * .92),
             MinWidth = 920, MinHeight = 580, WindowStartupLocation = WindowStartupLocation.CenterScreen

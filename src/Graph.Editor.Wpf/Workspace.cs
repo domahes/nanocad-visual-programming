@@ -311,11 +311,6 @@ internal sealed class Workspace : IGraphSessionHost
 
     private static Dictionary<string, Point> Arrange(GraphDocument graph) => ArrangeNodes(graph.Nodes);
 
-    private sealed record PlacedNode(string Id, string Type, double Value,
-        IReadOnlyDictionary<string, string> Inputs, double X, double Y,
-        bool BoolValue = false, string StringValue = "", ManualNodeSettings? Manual = null);
-    private sealed record ProjectData(int Version, PlacedNode[] Nodes, string[] Outputs);
-
     private static bool IsProject(string path) =>
         string.Equals(Path.GetExtension(path), ".nvp", StringComparison.OrdinalIgnoreCase);
 
@@ -323,42 +318,21 @@ internal sealed class Workspace : IGraphSessionHost
     {
         path = Path.GetFullPath(path);
         using var stream = File.OpenRead(path);
-        if (stream.Length > (IsProject(path) ? 4096 : 1024) * 1024)
+        if (stream.Length > (IsProject(path) ? NvpProject.MaxFileBytes : GraphEngine.MaxFileBytes))
             throw new InvalidDataException("Слишком большой файл графа.");
         using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
         string json = reader.ReadToEnd();
         if (!IsProject(path)) return new Workspace(GraphDocument.Parse(json), path);
 
-        var data = JsonSerializer.Deserialize<ProjectData>(json);
-        if (data is not { Version: 1, Nodes.Length: <= GraphEngine.MaxNodes, Outputs.Length: <= GraphEngine.MaxNodes })
-            throw new InvalidDataException("Ожидался проект NVP версии 1.");
-        var commands = new List<GraphCommand>();
-        var positions = new Dictionary<string, Point>();
-        foreach (var n in data.Nodes)
-        {
-            if (n?.Id == null || n.Type == null || n.Inputs == null ||
-                !double.IsFinite(n.X) || !double.IsFinite(n.Y) || Math.Max(Math.Abs(n.X), Math.Abs(n.Y)) > 1e7 ||
-                !positions.TryAdd(n.Id, new Point(n.X, n.Y)))
-                throw new InvalidDataException("Проверьте узлы и координаты проекта.");
-            commands.Add(new AddNode(n.Id, n.Type, n.Value, n.BoolValue, n.StringValue ?? "", n.Manual));
-            if (NodeCatalog.IsOutputType(n.Type)) commands.Add(new SetOutput(n.Id, false));
-        }
-        foreach (var n in data.Nodes)
-            foreach (var (port, source) in n.Inputs)
-                commands.Add(new Connect(source, n.Id, port));
-
-        if (data.Outputs.Distinct().Count() != data.Outputs.Length)
-            throw new InvalidDataException("В проекте повторяются выходы.");
-        foreach (string id in data.Outputs) commands.Add(new SetOutput(id, true));
-        return new Workspace(GraphDocument.FromDraft(commands), path, positions);
+        var data = NvpProject.Parse(json);
+        var positions = data.Positions.ToDictionary(pair => pair.Key, pair => new Point(pair.Value.X, pair.Value.Y));
+        return new Workspace(data.Graph, path, positions);
     }
 
     public void Save(string path)
     {
         if (!IsProject(path)) throw new InvalidDataException("Используйте расширение .nvp.");
-        var data = new ProjectData(1, Graph.Nodes.Select(n => new PlacedNode(n.Id, n.Type, n.Value,
-            n.Inputs, Positions[n.Id].X, Positions[n.Id].Y, n.BoolValue, n.StringValue, n.Manual)).ToArray(), Graph.Outputs.ToArray());
-        Write(path, JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
+        Write(path, NvpProject.Serialize(Graph, id => (Positions[id].X, Positions[id].Y)));
         Source = Path.GetFullPath(path);
         saved = frame.Serial;
     }

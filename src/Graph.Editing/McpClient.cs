@@ -54,13 +54,20 @@ public sealed record McpToolResponseSchema(IReadOnlyList<McpToolSchemaField> Fie
 /// <summary>Allowlisted stdio JSON-RPC 2.0 MCP client with timeouts and typed response validation.</summary>
 public sealed class McpStdioClient : IDisposable
 {
+    private static readonly string[] SupportedProtocols =
+    {
+        "2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"
+    };
+
     private readonly McpServerAllowlistEntry _entry;
     private readonly Process _process;
-    private readonly object _writeLock = new();
+    private readonly SemaphoreSlim _requestGate = new(1, 1);
+    private Task<string?>? _pendingRead;
     private int _nextId;
     private bool _disposed;
 
     public string ServerId => _entry.Id;
+    public string ProtocolVersion { get; private set; } = "";
 
     private McpStdioClient(McpServerAllowlistEntry entry, Process process)
     {
@@ -104,12 +111,22 @@ public sealed class McpStdioClient : IDisposable
         var client = new McpStdioClient(entry, proc);
         try
         {
-            await client.SendRequestAsync("initialize", new
+            // Drain diagnostics without merging them into the JSON-RPC stream.
+            proc.BeginErrorReadLine();
+            var result = await client.SendRequestAsync("initialize", new
             {
-                protocolVersion = "2026-07-28",
+                protocolVersion = SupportedProtocols[0],
                 capabilities = new { },
-                clientInfo = new { name = "nanocad-graph-client", version = "0.5.0" }
+                clientInfo = new { name = "nanocad-graph-client", version = "1.0.0" }
             }, ct).ConfigureAwait(false);
+            if (result["protocolVersion"] is not JsonValue version ||
+                !version.TryGetValue<string>(out var negotiated) ||
+                !SupportedProtocols.Contains(negotiated, StringComparer.Ordinal))
+            {
+                throw new GraphException($"MCP-сервер «{entry.Id}» выбрал неподдерживаемую версию протокола.",
+                    "unsupported_protocol");
+            }
+            client.ProtocolVersion = negotiated;
             client.SendNotification("notifications/initialized");
             return client;
         }
@@ -194,11 +211,8 @@ public sealed class McpStdioClient : IDisposable
     {
         var obj = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
         if (parameters != null) obj["params"] = JsonSerializer.SerializeToNode(parameters);
-        lock (_writeLock)
-        {
-            _process.StandardInput.WriteLine(obj.ToJsonString());
-            _process.StandardInput.Flush();
-        }
+        _process.StandardInput.WriteLine(obj.ToJsonString());
+        _process.StandardInput.Flush();
     }
 
     private async Task<JsonObject> SendRequestAsync(string method, object? parameters, CancellationToken ct)
@@ -209,18 +223,23 @@ public sealed class McpStdioClient : IDisposable
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(_entry.TimeoutMs);
+        bool ownsGate = false;
+        bool sent = false;
         try
         {
-            lock (_writeLock)
-            {
-                _process.StandardInput.WriteLine(req.ToJsonString());
-                _process.StandardInput.Flush();
-            }
+            await _requestGate.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+            ownsGate = true;
+            _process.StandardInput.WriteLine(req.ToJsonString());
+            _process.StandardInput.Flush();
+            sent = true;
 
             while (true)
             {
-                string? line = await _process.StandardOutput.ReadLineAsync()
-                    .WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+                // A cancelled waiter leaves its read in progress. The next
+                // request consumes that read before issuing a new one.
+                _pendingRead ??= _process.StandardOutput.ReadLineAsync();
+                string? line = await _pendingRead.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
+                _pendingRead = null;
                 if (line == null)
                     throw new GraphException($"MCP-сервер «{_entry.Id}» закрыл поток вывода.", "disconnected");
                 if (string.IsNullOrWhiteSpace(line)) continue;
@@ -232,7 +251,9 @@ public sealed class McpStdioClient : IDisposable
                     throw new GraphException($"Неверный JSON-RPC ответ от «{_entry.Id}»: {ex.Message}", "invalid_tool_response");
                 }
                 if (node is not JsonObject obj) continue;
-                if (!obj.ContainsKey("id")) continue; // Skip progress/log notifications.
+                if (obj["id"] is not JsonValue responseId ||
+                    !responseId.TryGetValue<int>(out int responseNumber) ||
+                    responseNumber != id) continue;
                 if (obj["error"] is JsonObject rpcErr)
                 {
                     string msg = rpcErr["message"]?.GetValue<string>() ?? "JSON-RPC error.";
@@ -242,13 +263,24 @@ public sealed class McpStdioClient : IDisposable
                 throw new GraphException($"Ответ MCP-сервера «{_entry.Id}» не содержит поля result.", "invalid_tool_response");
             }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
+            if (sent && method != "initialize")
+            {
+                try { SendNotification("notifications/cancelled", new { requestId = id }); }
+                catch (IOException) { }
+                catch (InvalidOperationException) { }
+            }
+            ct.ThrowIfCancellationRequested();
             throw new GraphException($"Тайм-аут вызова MCP «{method}» ({_entry.TimeoutMs} мс).", "timeout");
         }
         catch (IOException ex)
         {
             throw new GraphException($"Ошибка связи с MCP-сервером «{_entry.Id}»: {ex.Message}", "disconnected");
+        }
+        finally
+        {
+            if (ownsGate) _requestGate.Release();
         }
     }
 

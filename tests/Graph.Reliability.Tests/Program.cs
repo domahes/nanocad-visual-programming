@@ -30,7 +30,8 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         var tests = new (string Name, Action Run)[]
         {
-            ("Perf 9.1: бенчмарк 100 / 500 / 1000 узлов (parse, cold, warm cache, GC, WPF layout)", PerfBenchmarks100_500_1000),
+            ("Производительность 100 / 500 / 1000 узлов (cold, warm cache, GC, WPF)", PerfBenchmarks100_500_1000),
+            ("Кэш: параллельный расчёт разных графов с общими идентификаторами", CacheKeepsDifferentGraphsSeparate),
             ("Perf 9.1: глубокая цепочка 1000 узлов без StackOverflowException и лимит 1025", DeepChainAndLimit),
             ("HTTP 9.2: Streamable HTTP (initialize, Mcp-Session-Id, tools/list, tools/call, SSE, DELETE)", HttpProtocolAndSse),
             ("HTTP 9.2: безопасность (401, 403 Origin, 413 body, 429 concurrency, отказ non-loopback)", HttpSecurityGuards),
@@ -135,38 +136,44 @@ internal static class Program
     {
         foreach (int size in new[] { 100, 500, 1000 })
         {
-            string jsonCold = BuildScaledGraphJson(size, tweakBase: 1.0);
-            string jsonWarm = BuildScaledGraphJson(size, tweakBase: 1.0);
-            // Warm up JIT once for first iteration
-            if (size == 100) GraphEngine.Evaluate(jsonCold);
+            string json = BuildScaledGraphJson(size);
+            for (int i = 0; i < 8; i++)
+            {
+                var warmup = new GraphEvaluationCache();
+                GraphEngine.Evaluate(json, warmup);
+                GraphEngine.Evaluate(json, warmup);
+            }
 
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
-            long memBefore = GC.GetTotalMemory(true);
+            long allocationsBefore = GC.GetAllocatedBytesForCurrentThread();
             int g0Before = GC.CollectionCount(0), g1Before = GC.CollectionCount(1), g2Before = GC.CollectionCount(2);
-
-            var parseSw = Stopwatch.StartNew();
-            var parsed = GraphDocument.Parse(jsonCold);
-            parseSw.Stop();
-
-            var cache = new GraphEvaluationCache();
-            var coldSw = Stopwatch.StartNew();
-            var coldRes = GraphEngine.Evaluate(jsonCold, cache);
-            coldSw.Stop();
-
-            var warmSw = Stopwatch.StartNew();
-            var warmRes = GraphEngine.Evaluate(jsonWarm, cache);
-            warmSw.Stop();
-
-            long memAfter = GC.GetTotalMemory(false);
+            int lineCount = 0;
+            var coldEval = new double[21];
+            var warmEval = new double[coldEval.Length];
+            var coldWithParse = new double[coldEval.Length];
+            var warmWithParse = new double[coldEval.Length];
+            for (int i = 0; i < coldEval.Length; i++)
+            {
+                var cache = new GraphEvaluationCache();
+                var sw = Stopwatch.StartNew();
+                var cold = GraphEngine.Evaluate(json, cache);
+                coldWithParse[i] = sw.Elapsed.TotalMilliseconds;
+                sw.Restart();
+                var warm = GraphEngine.Evaluate(json, cache);
+                warmWithParse[i] = sw.Elapsed.TotalMilliseconds;
+                coldEval[i] = cold.TotalDurationMs;
+                warmEval[i] = warm.TotalDurationMs;
+                Check(cold.Nodes.Count == size, $"Expected {size} nodes, got {cold.Nodes.Count}");
+                Check(cold.Lines.Count > 0 && cold.Lines.SequenceEqual(warm.Lines));
+                Check(warm.Nodes.All(n => n.FromCache), "Expected 100% cache hits on identical re-eval");
+                lineCount = cold.Lines.Count;
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - allocationsBefore;
             int g0 = GC.CollectionCount(0) - g0Before;
             int g1 = GC.CollectionCount(1) - g1Before;
             int g2 = GC.CollectionCount(2) - g2Before;
-
-            Check(parsed.Nodes.Count == size, $"Expected {size} nodes, got {parsed.Nodes.Count}");
-            Check(coldRes.Lines.Count == warmRes.Lines.Count && coldRes.Lines.Count > 0);
-            Check(warmRes.Nodes.Count(n => n.FromCache) == size, "Expected 100% cache hits on identical re-eval");
 
             double layoutMs = 0, wpfMs = 0;
             Exception? wpfErr = null;
@@ -174,7 +181,7 @@ internal static class Program
             {
                 try
                 {
-                    var doc = GraphDocument.Parse(jsonCold);
+                    var doc = GraphDocument.Parse(json);
                     var lsw = Stopwatch.StartNew();
                     var pos = Workspace.ArrangeNodes(doc.Nodes);
                     lsw.Stop();
@@ -197,12 +204,48 @@ internal static class Program
             sta.Join();
             if (wpfErr != null) throw new InvalidOperationException($"WPF layout failed at {size} nodes", wpfErr);
 
-            Console.WriteLine(
-                $"  PERF|nodes={size}|bytes={Encoding.UTF8.GetByteCount(jsonCold)}|lines={coldRes.Lines.Count}" +
-                $"|parseMs={parseSw.Elapsed.TotalMilliseconds:0.00}|coldMs={coldSw.Elapsed.TotalMilliseconds:0.00}" +
-                $"|warmMs={warmSw.Elapsed.TotalMilliseconds:0.00}|layoutMs={layoutMs:0.00}|wpfMs={wpfMs:0.00}" +
-                $"|memDeltaKB={(memAfter - memBefore) / 1024.0:0.0}|gc={g0}/{g1}/{g2}");
+            string graphMetrics = FormattableString.Invariant(
+                $"nodes={size}|bytes={Encoding.UTF8.GetByteCount(json)}|lines={lineCount}|samples={coldEval.Length}");
+            string timings = FormattableString.Invariant(
+                $"coldMs={Median(coldEval):0.00}|warmMs={Median(warmEval):0.00}|coldWithParseMs={Median(coldWithParse):0.00}|warmWithParseMs={Median(warmWithParse):0.00}");
+            Console.WriteLine(FormattableString.Invariant(
+                $"  PERF|{graphMetrics}|{timings}|layoutMs={layoutMs:0.00}|wpfMs={wpfMs:0.00}|allocatedKBPerPair={allocated / (1024.0 * coldEval.Length):0.0}|gc={g0}/{g1}/{g2}"));
         }
+    }
+
+    private static double Median(double[] samples)
+    {
+        Array.Sort(samples);
+        return samples[samples.Length / 2];
+    }
+
+    private static void CacheKeepsDifferentGraphsSeparate()
+    {
+        string original = BuildScaledGraphJson(500);
+        string changed = BuildScaledGraphJson(500, tweakBase: 2);
+        // Retain the node ID and reverse the inputs of a directed segment.
+        var graph = JsonNode.Parse(changed)!;
+        var line = graph["nodes"]!.AsArray().Single(n => n!["id"]!.GetValue<string>() == "l0")!;
+        string start = line["inputs"]!["start"]!.GetValue<string>();
+        string end = line["inputs"]!["end"]!.GetValue<string>();
+        line["inputs"] = new JsonObject { ["end"] = start, ["start"] = end };
+
+        string[] inputs = { original, changed, graph.ToJsonString() };
+        var expected = inputs.Select(json => GraphEngine.Evaluate(json).Lines).ToArray();
+        Check(!expected[0].SequenceEqual(expected[1]));
+        Check(!expected[1].SequenceEqual(expected[2]));
+
+        var cache = new GraphEvaluationCache();
+        Parallel.For(0, 24, attempt =>
+        {
+            int index = attempt % inputs.Length;
+            Check(GraphEngine.Evaluate(inputs[index], cache).Lines.SequenceEqual(expected[index]));
+        });
+        foreach (string json in inputs)
+            Check(GraphEngine.Evaluate(json, cache).Nodes.All(n => n.FromCache));
+        cache.Clear();
+        Check(cache.Count == 0);
+        Check(!GraphEngine.Evaluate(original, cache).Nodes[0].FromCache);
     }
 
     private static void DeepChainAndLimit()
@@ -260,7 +303,7 @@ internal static class Program
         Check(initResp.Headers.TryGetValues(McpHttpHost.SessionHeader, out var sidVals));
         string sessionId = sidVals!.Single();
         string initBody = initResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-        Check(initBody.Contains("\"version\":\"0.9.0\""), initBody);
+        Check(initBody.Contains("\"version\":\"1.0.0\""), initBody);
 
         // 2. tools/list (verify L0-L4: no accept/write tools)
         var toolsReq = new HttpRequestMessage(HttpMethod.Post, url)

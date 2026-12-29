@@ -4,7 +4,7 @@ using namespace Microsoft.CodeAnalysis.CSharp
 
 # Offline fallback only. Compile the current plain C# sources with PowerShell's
 # Roslyn and the installed .NET 6 runtime assemblies. This does not read MSBuild.
-param([string] $SdkZip, [switch] $Editor, [switch] $Mcp, [string] $OutDir = 'artifacts/local')
+param([string] $SdkZip, [switch] $Editor, [switch] $Mcp, [string] $OutDir = 'artifacts/local', [switch] $Release)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -12,6 +12,14 @@ $output = if ([IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $ro
 [void][IO.Directory]::CreateDirectory($output)
 $parse = [CSharpParseOptions]::Default.WithLanguageVersion([LanguageVersion]::CSharp10)
 $references = @{}
+$properties = [xml][IO.File]::ReadAllText((Join-Path $root 'Directory.Build.props'))
+$version = [string]$properties.Project.PropertyGroup.Version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Version in Directory.Build.props' }
+$versionTree = [CSharpSyntaxTree]::ParseText(@"
+[assembly: System.Reflection.AssemblyVersion("$version")]
+[assembly: System.Reflection.AssemblyFileVersion("$version")]
+[assembly: System.Reflection.AssemblyInformationalVersion("$version")]
+"@, $parse, 'ReleaseVersion.g.cs')
 
 function Add-RuntimeReferences([string] $framework) {
     $path = dotnet --list-runtimes | ForEach-Object {
@@ -33,24 +41,31 @@ function Build-GraphAssembly(
     [string] $project,
     [OutputKind] $kind = 'ConsoleApplication',
     [switch] $LinkCore,
-    [string[]] $ProjectReferences = @()
+    [string[]] $ProjectReferences = @(),
+    [string] $Destination = $output
 ) {
     $name = Split-Path -Leaf $project
     $folders = @($project)
     if ($LinkCore) { $folders += 'src/Graph.Core' }
     if ($name -eq 'Graph.NanoCad') { $folders += 'src/Graph.CadBridge' }
-    $trees = foreach ($folder in $folders) {
-        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $folder) -Filter '*.cs' -File) {
+    $trees = @(foreach ($folder in $folders) {
+        foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $folder) -Filter '*.cs' -File | Sort-Object -Property Name) {
             [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file.FullName), $parse, $file.FullName)
         }
-    }
-    if ($name -eq 'Graph.Tests') {
+    })
+    if ($name -in 'Graph.Tests', 'Graph.Release.Tests') {
         $plan = Join-Path $root 'src/Graph.NanoCad/CadPlan.cs'
         $trees += [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($plan), $parse, $plan)
     }
-    $options = [CSharpCompilationOptions]::new($kind).WithNullableContextOptions([NullableContextOptions]::Enable)
+    $trees += $versionTree
+    $options = [CSharpCompilationOptions]::new($kind).WithNullableContextOptions([NullableContextOptions]::Enable).WithDeterministic($true)
+    if ($Release) {
+        $options = $options.WithOptimizationLevel([OptimizationLevel]::Release).WithGeneralDiagnosticOption([ReportDiagnostic]::Error)
+    }
     if ($name -eq 'Graph.NanoCad') { $options = $options.WithPlatform([Platform]::X64) }
-    $refs = [MetadataReference[]]$references.Values
+    $names = [string[]]$references.Keys
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $refs = [MetadataReference[]]@($names | ForEach-Object { $references[$_] })
     foreach ($reference in $ProjectReferences) {
         $refs += [MetadataReference]::CreateFromFile("$output/$reference.dll")
     }
@@ -62,49 +77,31 @@ function Build-GraphAssembly(
             if ($diag.Severity -in 'Warning', 'Error') { Write-Host $diag.ToString() }
         }
         if (!$result.Success) { throw "Compilation failed: $name" }
-        [IO.File]::WriteAllBytes("$output/$name.dll", $buffer.ToArray())
+        [IO.File]::WriteAllBytes("$Destination/$name.dll", $buffer.ToArray())
     } finally { $buffer.Dispose() }
     if ($kind -ne 'DynamicallyLinkedLibrary') {
-        $framework = if ($name -like 'Graph.Editor.Wpf*' -or $name -in 'Graph.Session.Tests', 'Graph.Extensions.Tests', 'Graph.3dBim.Tests', 'Graph.Reliability.Tests') { 'Microsoft.WindowsDesktop.App' } else { 'Microsoft.NETCore.App' }
-        @{runtimeOptions = @{tfm = 'net6.0'; framework = @{name = $framework; version = '6.0.0'}}} |
-            ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$output/$name.runtimeconfig.json" -Encoding utf8
+        $framework = if ($name -like 'Graph.Editor.Wpf*' -or $name -in 'Graph.Session.Tests', 'Graph.Extensions.Tests', 'Graph.3dBim.Tests', 'Graph.Reliability.Tests', 'Graph.Release.Tests') { 'Microsoft.WindowsDesktop.App' } else { 'Microsoft.NETCore.App' }
+        [ordered]@{runtimeOptions = [ordered]@{tfm = 'net6.0'; framework = [ordered]@{name = $framework; version = '6.0.0'}}} |
+            ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$Destination/$name.runtimeconfig.json" -Encoding utf8
     }
-    Write-Host "Built $output/$name.dll"
+    Write-Host "Built $Destination/$name.dll"
 }
 
 Add-RuntimeReferences 'Microsoft.NETCore.App'
 Build-GraphAssembly 'src/Graph.Core' 'DynamicallyLinkedLibrary'
+Build-GraphAssembly 'src/Graph.Editing' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core'
 Build-GraphAssembly 'src/Graph.CadBridge' 'DynamicallyLinkedLibrary'
 Build-GraphAssembly 'tests/Graph.CadBridge.Tests' -ProjectReferences 'Graph.CadBridge'
 Build-GraphAssembly 'tests/Graph.Tests' -LinkCore
-Build-GraphAssembly 'src/Graph.Cli' -ProjectReferences 'Graph.Core', 'Graph.CadBridge'
-Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Core', 'Graph.Cli', 'Graph.CadBridge'
+Build-GraphAssembly 'src/Graph.Cli' -ProjectReferences 'Graph.Core', 'Graph.Editing', 'Graph.CadBridge'
+Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Core', 'Graph.Editing', 'Graph.Cli', 'Graph.CadBridge'
 
 # Build sample external C# node module into <OutDir>/extensions/SampleNodeLibrary.dll
 $extOut = Join-Path $output 'extensions'
 [void][IO.Directory]::CreateDirectory($extOut)
-$sampleProj = Join-Path $root 'examples/extensions/SampleNodeLibrary'
-$sampleTrees = foreach ($file in Get-ChildItem -LiteralPath $sampleProj -Filter '*.cs' -File) {
-    [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file.FullName), $parse, $file.FullName)
-}
-$sampleRefs = [MetadataReference[]]$references.Values + [MetadataReference]::CreateFromFile("$output/Graph.Core.dll")
-$sampleComp = [CSharpCompilation]::Create('SampleNodeLibrary', [SyntaxTree[]]$sampleTrees, [MetadataReference[]]$sampleRefs,
-    [CSharpCompilationOptions]::new([OutputKind]::DynamicallyLinkedLibrary).WithNullableContextOptions([NullableContextOptions]::Enable))
-$sampleBuf = [IO.MemoryStream]::new()
-try {
-    $sampleRes = $sampleComp.Emit($sampleBuf)
-    foreach ($diag in $sampleRes.Diagnostics) {
-        if ($diag.Severity -in 'Warning', 'Error') { Write-Host $diag.ToString() }
-    }
-    if (!$sampleRes.Success) { throw "Compilation failed: SampleNodeLibrary" }
-    [IO.File]::WriteAllBytes("$extOut/SampleNodeLibrary.dll", $sampleBuf.ToArray())
-} finally { $sampleBuf.Dispose() }
-Write-Host "Built $extOut/SampleNodeLibrary.dll"
+Build-GraphAssembly 'examples/extensions/SampleNodeLibrary' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core' -Destination $extOut
 
-if ($Editor -or $Mcp) {
-    Build-GraphAssembly 'src/Graph.Editing' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core'
-    $sharedRefs = 'Graph.Core', 'Graph.Editing'
-}
+$sharedRefs = 'Graph.Core', 'Graph.Editing'
 if ($Editor) {
     Build-GraphAssembly 'tests/Graph.Editing.Tests' -ProjectReferences $sharedRefs
 }
@@ -124,6 +121,7 @@ if ($Editor) {
         Build-GraphAssembly 'tests/Graph.Extensions.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge')
         Build-GraphAssembly 'tests/Graph.3dBim.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge')
         Build-GraphAssembly 'tests/Graph.Reliability.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge', 'Graph.Mcp.Server')
+        Build-GraphAssembly 'tests/Graph.Release.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge')
     }
     $launcher = Join-Path $PSScriptRoot 'Start-Editor.cmd'
     $destination = Join-Path $output 'Start-Editor.cmd'

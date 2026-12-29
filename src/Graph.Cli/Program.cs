@@ -62,6 +62,8 @@ internal static class Program
         }
 
         args = remaining.ToArray();
+        if (args.Length > 0 && string.Equals(args[0], "migrate", StringComparison.OrdinalIgnoreCase))
+            return MigrateCommand.Run(args);
         if (args.Length > 0 && string.Equals(args[0], "cad-inspect", StringComparison.OrdinalIgnoreCase))
             return RunCadInspect(args);
         if (args.Length > 0 && string.Equals(args[0], "cad-preview", StringComparison.OrdinalIgnoreCase))
@@ -76,6 +78,7 @@ internal static class Program
         if (args.Length != 1 && (args.Length != 3 || args[1] != "--svg"))
         {
             Console.Error.WriteLine("Graph.Cli <graph.json> [--svg <preview.svg>] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
+            Console.Error.WriteLine(MigrateCommand.Usage);
             Console.Error.WriteLine("Graph.Cli cad-inspect [--pipe <name>] [--doc <documentId>] [--model] [--json]");
             Console.Error.WriteLine("Graph.Cli cad-preview (<graph.json> | --clear) [--pipe <name>] [--doc <documentId>] [--color <aci>] [--lease-ms <ms>] [--json] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
             Console.Error.WriteLine("Graph.Cli cad-bindings [--pipe <name>] [--doc <documentId>] [--json]");

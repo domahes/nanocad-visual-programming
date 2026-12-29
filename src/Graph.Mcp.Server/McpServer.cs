@@ -97,7 +97,7 @@ public sealed class McpServer
 
         bool hasId = obj.ContainsKey("id");
         JsonNode? id = CloneNode(obj["id"]);
-        string? method = obj["method"]?.GetValue<string>();
+        string? method = TryGetString(obj, "method");
         JsonObject? @params = obj["params"] as JsonObject;
 
         if (!hasId)
@@ -181,7 +181,7 @@ public sealed class McpServer
 
         bool hasId = obj.ContainsKey("id");
         JsonNode? id = CloneNode(obj["id"]);
-        string? method = obj["method"]?.GetValue<string>();
+        string? method = TryGetString(obj, "method");
         JsonObject? @params = obj["params"] as JsonObject;
 
         // Notifications carry no id and must not receive a response.
@@ -251,7 +251,7 @@ public sealed class McpServer
                 resources = new { subscribe = false, listChanged = false },
                 prompts = new { listChanged = false }
             },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "0.9.0" }
+            serverInfo = new { name = "nanocad-graph-mcp", version = "1.0.0" }
         };
     }
 
@@ -656,19 +656,38 @@ public sealed class McpServer
     private static IReadOnlyList<CadSyncEntity> ToSyncEntities(EvaluationReport eval)
     {
         var list = new List<CadSyncEntity>();
+        static string LayerOf(BimDto? b) => b != null && !string.IsNullOrWhiteSpace(b.Layer) ? b.Layer : "0";
+        static CadBimMetadata? ToCadBim(BimDto? b) => b == null ? null : new CadBimMetadata(b.Category, b.Mark, b.Material, b.Level);
         foreach (var l in eval.Lines)
-            list.Add(new CadSyncEntity(l.Id, "Line", "0",
-                Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y)));
+            list.Add(new CadSyncEntity(l.Id, "Line", LayerOf(l.Bim),
+                Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y), Bim: ToCadBim(l.Bim)));
         foreach (var c in eval.Circles)
-            list.Add(new CadSyncEntity(c.Id, "Circle", "0",
-                Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius));
+            list.Add(new CadSyncEntity(c.Id, "Circle", LayerOf(c.Bim),
+                Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius, Bim: ToCadBim(c.Bim)));
         foreach (var a in eval.Arcs)
-            list.Add(new CadSyncEntity(a.Id, "Arc", "0",
+            list.Add(new CadSyncEntity(a.Id, "Arc", LayerOf(a.Bim),
                 Center: new CadPoint2(a.Center.X, a.Center.Y), Radius: a.Radius,
-                StartAngleDeg: a.StartAngleDeg, EndAngleDeg: a.EndAngleDeg));
+                StartAngleDeg: a.StartAngleDeg, EndAngleDeg: a.EndAngleDeg, Bim: ToCadBim(a.Bim)));
         foreach (var p in eval.Polylines)
-            list.Add(new CadSyncEntity(p.Id, "Polyline", "0",
-                Points: p.Points.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(), Closed: p.Closed));
+            list.Add(new CadSyncEntity(p.Id, "Polyline", LayerOf(p.Bim),
+                Points: p.Points.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(), Closed: p.Closed, Bim: ToCadBim(p.Bim)));
+        foreach (var l3 in eval.Lines3D)
+            list.Add(new CadSyncEntity(l3.Id, "Line3D", LayerOf(l3.Bim),
+                Start3: new CadPoint3(l3.Start.X, l3.Start.Y, l3.Start.Z),
+                End3: new CadPoint3(l3.End.X, l3.End.Y, l3.End.Z),
+                Bim: ToCadBim(l3.Bim)));
+        foreach (var p3 in eval.Polylines3D)
+            list.Add(new CadSyncEntity(p3.Id, "Polyline3D", LayerOf(p3.Bim),
+                Points3: p3.Points.Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray(),
+                Closed: p3.Closed, Bim: ToCadBim(p3.Bim)));
+        foreach (var b in eval.Boxes3D)
+            list.Add(new CadSyncEntity(b.Id, "Box3D", LayerOf(b.Bim),
+                Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                Width: b.Width, Depth: b.Depth, Height: b.Height, Bim: ToCadBim(b.Bim)));
+        foreach (var e in eval.Extrusions3D)
+            list.Add(new CadSyncEntity(e.Id, "Extrusion3D", LayerOf(e.Bim),
+                Points: e.Profile.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                Closed: true, Elevation: e.Elevation, Height: e.Height, Bim: ToCadBim(e.Bim)));
         return list;
     }
 

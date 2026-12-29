@@ -3,7 +3,6 @@
     <TargetFramework>net6.0-windows</TargetFramework>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
-    <Version>0.4.2</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Graph.Editing/Graph.Editing.csproj" />

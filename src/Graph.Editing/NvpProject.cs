@@ -1,0 +1,115 @@
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using Graph.Core;
+
+namespace Graph.Editing;
+
+/// <summary>Version 1 editor project, including incomplete graphs and canvas coordinates.</summary>
+public sealed class NvpProject
+{
+    public const int MaxFileBytes = 4 * 1024 * 1024;
+
+    private sealed record PlacedNode(string Id, string Type, double Value,
+        IReadOnlyDictionary<string, string> Inputs, double X, double Y,
+        bool BoolValue = false, string StringValue = "", ManualNodeSettings? Manual = null);
+
+    private sealed record ProjectData(int Version, PlacedNode[] Nodes, string[] Outputs);
+
+    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+
+    private NvpProject(GraphDocument graph, Dictionary<string, (double X, double Y)> positions)
+    {
+        Graph = graph;
+        Positions = new ReadOnlyDictionary<string, (double X, double Y)>(positions);
+    }
+
+    public GraphDocument Graph { get; }
+    public IReadOnlyDictionary<string, (double X, double Y)> Positions { get; }
+
+    public static NvpProject Parse(string json) => Parse(json, strict: false);
+
+    internal static NvpProject Parse(string json, bool strict)
+    {
+        if (strict)
+        {
+            using var parsed = JsonDocument.Parse(json);
+            ValidateFields(parsed.RootElement, "NVP", new[] { "Version", "Nodes", "Outputs" });
+            if (parsed.RootElement.GetProperty("Nodes").ValueKind == JsonValueKind.Array)
+            {
+                int index = 0;
+                foreach (var node in parsed.RootElement.GetProperty("Nodes").EnumerateArray())
+                {
+                    string path = $"Nodes[{index++}]";
+                    ValidateFields(node, path, new[] { "Id", "Type", "Value", "Inputs", "X", "Y" },
+                        "BoolValue", "StringValue", "Manual");
+                    ValidateFields(node.GetProperty("Inputs"), path + ".Inputs", Array.Empty<string>(),
+                        extrasPermitted: true);
+                }
+            }
+        }
+
+        var data = JsonSerializer.Deserialize<ProjectData>(json, Options);
+        if (data is not { Version: 1, Nodes: not null, Outputs: not null })
+            throw new GraphException("Ожидался проект NVP версии 1.", "invalid_project");
+        if (data.Nodes.Length > GraphEngine.MaxNodes || data.Outputs.Length > GraphEngine.MaxNodes)
+            throw new GraphException($"Проект NVP допускает до {GraphEngine.MaxNodes} узлов и выходов.", "node_limit");
+
+        var commands = new List<GraphCommand>();
+        var positions = new Dictionary<string, (double X, double Y)>(StringComparer.Ordinal);
+        foreach (var n in data.Nodes)
+        {
+            if (n?.Id == null || n.Type == null || n.Inputs == null ||
+                !double.IsFinite(n.X) || !double.IsFinite(n.Y) || Math.Max(Math.Abs(n.X), Math.Abs(n.Y)) > 1e7 ||
+                !positions.TryAdd(n.Id, (n.X, n.Y)))
+                throw new GraphException("Проверьте идентификаторы узлов и координаты проекта.", "invalid_project", n?.Id);
+            commands.Add(new AddNode(n.Id, n.Type, n.Value, n.BoolValue, n.StringValue ?? "", n.Manual));
+            if (NodeCatalog.IsOutputType(n.Type)) commands.Add(new SetOutput(n.Id, false));
+        }
+        foreach (var n in data.Nodes)
+            foreach (var (port, source) in n.Inputs)
+                commands.Add(new Connect(source, n.Id, port));
+
+        if (data.Outputs.Distinct(StringComparer.Ordinal).Count() != data.Outputs.Length)
+            throw new GraphException("В проекте повторяются выходы.", "invalid_project");
+        foreach (string id in data.Outputs) commands.Add(new SetOutput(id, true));
+        return new NvpProject(GraphDocument.FromDraft(commands), positions);
+    }
+
+    public static string Serialize(GraphDocument graph, Func<string, (double X, double Y)> position)
+    {
+        var nodes = graph.Nodes.Select(n =>
+        {
+            var (x, y) = position(n.Id);
+            return new PlacedNode(n.Id, n.Type, n.Value, n.Inputs, x, y, n.BoolValue, n.StringValue, n.Manual);
+        }).ToArray();
+        string json = JsonSerializer.Serialize(new ProjectData(1, nodes, graph.Outputs.ToArray()), Options);
+        if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
+            throw new GraphException("Проект NVP больше 4 МиБ.", "file_too_large");
+        return json;
+    }
+
+    private static void ValidateFields(JsonElement element, string path, string[] required,
+        params string[] optional) => ValidateFields(element, path, required, false, optional);
+
+    private static void ValidateFields(JsonElement element, string path, string[] required,
+        bool extrasPermitted, params string[] optional)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+            throw new GraphException($"Ожидался объект «{path}».", "invalid_project");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in element.EnumerateObject())
+        {
+            if (!seen.Add(field.Name))
+                throw new GraphException($"Повторное поле «{path}.{field.Name}».", "duplicate_field");
+            if (!extrasPermitted && !required.Contains(field.Name) && !optional.Contains(field.Name))
+                throw new GraphException($"Неизвестное поле «{path}.{field.Name}».", "unknown_field");
+        }
+        foreach (string field in required)
+            if (!seen.Contains(field))
+                throw new GraphException($"Отсутствует поле «{path}.{field}».", "missing_field");
+    }
+}

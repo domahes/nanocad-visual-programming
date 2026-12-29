@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Graph.CadBridge;
 using Graph.Core;
 
 namespace Graph.Mcp.Server.Tests;
@@ -75,7 +76,7 @@ internal static class Program
                 var res = init["result"]!.AsObject();
                 Check((string?)res["protocolVersion"] == "2026-07-28");
                 Check((string?)res["serverInfo"]?["name"] == "nanocad-graph-mcp");
-                Check((string?)res["serverInfo"]?["version"] == "0.9.0");
+                Check((string?)res["serverInfo"]?["version"] == "1.0.0");
                 var caps = res["capabilities"]!.AsObject();
                 Check(caps["tools"] != null && caps["resources"] != null && caps["prompts"] != null);
                 Notify(proc, "notifications/initialized");
@@ -487,6 +488,65 @@ internal static class Program
                 }
             });
 
+            Test("cad_plan_changes передаёт 3D/BIM-сущности из frame-2floor.json", () =>
+            {
+                string pipeName = "nvp-test-3d-" + Guid.NewGuid().ToString("N");
+                var inner = new FakeCadReadAdapter();
+                inner.AddDocument(
+                    "doc-3d-test",
+                    "Test3D.dwg",
+                    new[] { new CadLayerInfo("0", false, false, false, 7) },
+                    Array.Empty<CadEntitySnapshot>(),
+                    makeActive: true,
+                    bind: true);
+                var adapter = new CapturingCadSyncAdapter(inner);
+                using var cadServer = new CadBridgeServer(adapter, pipeName);
+                cadServer.Start();
+
+                using var cadMcp = StartServer(serverDll, root, $"--cad-pipe \"{pipeName}\"");
+                try
+                {
+                    SendRaw(cadMcp, 1, "initialize", new
+                    {
+                        protocolVersion = "2025-11-25",
+                        capabilities = new { },
+                        clientInfo = new { name = "test-3d-client", version = "1.0" }
+                    });
+                    var initResp = ReadNext(cadMcp, "cad initialize");
+                    Check(initResp["error"] == null);
+                    Notify(cadMcp, "notifications/initialized");
+
+                    SendRaw(cadMcp, 2, "tools/call", new
+                    {
+                        name = "cad_plan_changes",
+                        arguments = new
+                        {
+                            path = "examples/3d/frame-2floor.json",
+                            graphKey = "test-frame"
+                        }
+                    });
+                    var planResp = ReadNext(cadMcp, "cad_plan_changes");
+                    Check(planResp["error"] == null);
+                    Check(!(bool)planResp["result"]!["isError"]!);
+                    var sc = planResp["result"]!["structuredContent"]!;
+                    Check((int)sc["createCount"]! == 4);
+                    Check((int)sc["conflictCount"]! == 0);
+
+                    var captured = adapter.LastPlannedEntities;
+                    Check(captured.Count == 4);
+                    Check(captured.Count(e => e.Type == "Box3D" && e.Layer == "BIM_Columns" && e.Bim?.Category == "Column") == 2);
+                    Check(captured.Count(e => e.Type == "Extrusion3D" && e.Layer == "BIM_Slabs" && e.Bim?.Category == "Slab") == 1);
+                    Check(captured.Count(e => e.Type == "Line3D" && e.Layer == "BIM_Braces" && e.Bim?.Category == "Brace") == 1);
+
+                    cadMcp.StandardInput.Close();
+                    Check(cadMcp.WaitForExit(5000) && cadMcp.ExitCode == 0);
+                }
+                finally
+                {
+                    if (!cadMcp.HasExited) cadMcp.Kill();
+                }
+            });
+
             proc.StandardInput.Close();
             if (!proc.WaitForExit(5000))
             {
@@ -528,5 +588,28 @@ internal static class Program
     private static void Check(bool ok)
     {
         if (!ok) throw new Exception("Проверка MCP-сервера не совпала с ожидаемым.");
+    }
+
+    private sealed class CapturingCadSyncAdapter : ICadReadAdapter, ICadSyncAdapter
+    {
+        private readonly FakeCadReadAdapter _inner;
+        public IReadOnlyList<CadSyncEntity> LastPlannedEntities { get; private set; } = Array.Empty<CadSyncEntity>();
+
+        public CapturingCadSyncAdapter(FakeCadReadAdapter inner) => _inner = inner;
+
+        public CadPingInfo Ping() => _inner.Ping();
+        public CadDocumentInfo GetDocument(string? expectedDocumentId) => _inner.GetDocument(expectedDocumentId);
+        public IReadOnlyList<CadLayerInfo> GetLayers(string? expectedDocumentId) => _inner.GetLayers(expectedDocumentId);
+        public CadSelectionSnapshot GetSelection(string? expectedDocumentId, bool includeModelWhenEmpty) => _inner.GetSelection(expectedDocumentId, includeModelWhenEmpty);
+        public CadBindingStoreState GetBindings(string? expectedDocumentId) => _inner.GetBindings(expectedDocumentId);
+
+        public CadChangePlan PlanChanges(string? expectedDocumentId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities)
+        {
+            LastPlannedEntities = entities.ToArray();
+            return _inner.PlanChanges(expectedDocumentId, graphKey, graphRevision, entities);
+        }
+
+        public CadApplyRequestStatus RequestApply(string? expectedDocumentId, string requestId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities, bool overwriteConflicts = false) =>
+            _inner.RequestApply(expectedDocumentId, requestId, graphKey, graphRevision, entities, overwriteConflicts);
     }
 }

@@ -6,9 +6,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Threading;
 
 namespace Graph.Core;
@@ -46,13 +44,80 @@ public sealed record GraphResult(
 /// <summary>Thread-safe content-addressed cache for unchanged graph subtrees across evaluations.</summary>
 public sealed class GraphEvaluationCache
 {
-    private readonly ConcurrentDictionary<string, object> _entries = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<NodeCacheKey, Entry> _entries = new();
 
     public int Count => _entries.Count;
     public void Clear() => _entries.Clear();
 
-    internal bool TryGet(string fingerprint, out object value) => _entries.TryGetValue(fingerprint, out value!);
-    internal void Set(string fingerprint, object value) => _entries[fingerprint] = value;
+    internal bool TryGet(NodeCacheKey key, out Entry entry) => _entries.TryGetValue(key, out entry!);
+    internal Entry GetOrAdd(NodeCacheKey key, object value) => _entries.GetOrAdd(key, new Entry(value));
+
+    // Canonical entry identity lets a child compare an entire upstream input without
+    // repeating its key or relying on hash equality.
+    internal sealed class Entry
+    {
+        public object Value { get; }
+        public Entry(object value) => Value = value;
+    }
+}
+
+internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
+{
+    private readonly string _type;
+    private readonly string? _id;
+    private readonly long _numericBits;
+    private readonly bool _booleanValue;
+    private readonly string _stringValue;
+    private readonly ManualNodeSettings? _manual;
+    private readonly Input[] _inputs;
+    private readonly int _hash;
+
+    private readonly record struct Input(string Port, GraphEvaluationCache.Entry Entry);
+    private static readonly IComparer<Input> PortOrder =
+        Comparer<Input>.Create((left, right) => StringComparer.Ordinal.Compare(left.Port, right.Port));
+
+    public NodeCacheKey(Node node, bool includeId, IReadOnlyDictionary<string, GraphEvaluationCache.Entry> parents)
+    {
+        _type = node.Type;
+        _id = includeId ? node.Id : null;
+        _numericBits = BitConverter.DoubleToInt64Bits(node.Value);
+        _booleanValue = node.BoolValue;
+        _stringValue = node.StringValue;
+        _manual = node.Manual;
+        _inputs = node.Inputs.Count == 0 ? Array.Empty<Input>() : new Input[node.Inputs.Count];
+        int index = 0;
+        foreach (var (port, source) in node.Inputs)
+            _inputs[index++] = new Input(port, parents[source]);
+        if (_inputs.Length > 1)
+            Array.Sort(_inputs, PortOrder);
+
+        var hash = new HashCode();
+        hash.Add(_type, StringComparer.Ordinal);
+        hash.Add(_id, StringComparer.Ordinal);
+        hash.Add(_numericBits);
+        hash.Add(_booleanValue);
+        hash.Add(_stringValue, StringComparer.Ordinal);
+        hash.Add(_manual);
+        foreach (var input in _inputs)
+        {
+            hash.Add(input.Port, StringComparer.Ordinal);
+            hash.Add(input.Entry);
+        }
+        _hash = hash.ToHashCode();
+    }
+
+    public bool Equals(NodeCacheKey other) =>
+        _hash == other._hash &&
+        _type == other._type &&
+        _id == other._id &&
+        _numericBits == other._numericBits &&
+        _booleanValue == other._booleanValue &&
+        _stringValue == other._stringValue &&
+        _manual == other._manual &&
+        _inputs.AsSpan().SequenceEqual(other._inputs);
+
+    public override bool Equals(object? obj) => obj is NodeCacheKey other && Equals(other);
+    public override int GetHashCode() => _hash;
 }
 
 public static class GraphEngine
@@ -93,7 +158,8 @@ public static class GraphEngine
         var totalSw = Stopwatch.StartNew();
         var visiting = new HashSet<string>();
         var values = new Dictionary<string, object>();
-        var fingerprints = new Dictionary<string, string>(StringComparer.Ordinal);
+        var cacheEntries = cache == null ? null :
+            new Dictionary<string, GraphEvaluationCache.Entry>(graph.Nodes.Count, StringComparer.Ordinal);
         var order = new List<EvaluatedNode>();
 
         // Visit all components, including disconnected nodes. Depth is bounded by MaxNodes.
@@ -187,60 +253,24 @@ public static class GraphEngine
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            T Input<T>(string port, string expectedRu)
-            {
-                string id = node.Inputs[port];
-                if (values[id] is T value) return value;
-                throw new GraphException($"Вход «{node.Id}.{port}» ожидает {expectedRu}. Проверьте узел «{id}».",
-                    "type_mismatch", node.Id, port);
-            }
-
-            double Num(string port) => Input<double>(port, "число");
-            bool Bool(string port) => Input<bool>(port, "логическое значение");
-            string Str(string port) => Input<string>(port, "строку");
-            Point2 Pt(string port) => Input<Point2>(port, "точку");
-            Point3 Pt3(string port) => Input<Point3>(port, "3D-точку");
-            IReadOnlyList<double> NumList(string port) => Input<IReadOnlyList<double>>(port, "список чисел");
-            IReadOnlyList<Point2> PtList(string port) => Input<IReadOnlyList<Point2>>(port, "список точек");
-            IReadOnlyList<Point3> Pt3List(string port) => Input<IReadOnlyList<Point3>>(port, "список 3D-точек");
-            object Any(string port) => values[node.Inputs[port]];
-
-            // Fixed-size parent keys prevent exponential growth on shared subgraphs.
-            string fingerprint = "";
-            if (cache != null)
-            {
-                var key = new StringBuilder().Append(node.Type).Append('|');
-                if (NodeCatalog.IsOutputType(node.Type) || !IsBuiltInType(node.Type))
-                    key.Append(node.Id).Append('|');
-                key.Append(BitConverter.DoubleToInt64Bits(node.Value)).Append('|');
-                key.Append(node.BoolValue ? '1' : '0').Append('|');
-                key.Append(node.StringValue.Length).Append(':').Append(node.StringValue).Append('|');
-                if (ManualNodeSettings.IsManual(node.Type))
-                {
-                    string manualJson = JsonSerializer.Serialize(node.Manual ?? new ManualNodeSettings());
-                    key.Append(manualJson.Length).Append(':').Append(manualJson).Append('|');
-                }
-                foreach (var (port, sourceId) in node.Inputs.OrderBy(kv => kv.Key, StringComparer.Ordinal))
-                    key.Append(port).Append('=').Append(fingerprints[sourceId]).Append(';');
-                fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())));
-                fingerprints.Add(node.Id, fingerprint);
-            }
+            // Geometry and extension values can carry the producing node's ID.
+            var key = cacheEntries == null ? default : new NodeCacheKey(
+                node, NodeCatalog.IsOutputType(node.Type) || !IsBuiltInType(node.Type), cacheEntries);
 
             object result;
-            bool fromCache = false;
+            GraphEvaluationCache.Entry? entry = null;
+            bool fromCache = cache != null && cache.TryGet(key, out entry);
             double durationMs = 0;
 
-            if (cache != null && cache.TryGet(fingerprint, out var cached))
+            if (fromCache)
             {
-                result = cached;
-                fromCache = true;
+                result = entry!.Value;
             }
             else
             {
-                var sw = Stopwatch.StartNew();
-                result = ComputeNode(node, values, cancellationToken, Num, Bool, Str, Pt, Pt3, NumList, PtList, Pt3List, Any);
-                sw.Stop();
-                durationMs = sw.Elapsed.TotalMilliseconds;
+                long start = Stopwatch.GetTimestamp();
+                result = ComputeNode(node, values, cancellationToken);
+                durationMs = (Stopwatch.GetTimestamp() - start) * (1000.0 / Stopwatch.Frequency);
 
                 if (result is double number && !double.IsFinite(number))
                     throw new GraphException($"Переполнение в узле «{node.Id}».", "overflow", node.Id);
@@ -249,9 +279,14 @@ public static class GraphEngine
                 if (result is Segment3 line3 && line3.Start == line3.End)
                     throw new GraphException($"3D-отрезок «{node.Id}» имеет нулевую длину.", "zero_length", node.Id);
 
-                cache?.Set(fingerprint, result);
+                if (cache != null)
+                {
+                    entry = cache.GetOrAdd(key, result);
+                    result = entry.Value;
+                }
             }
 
+            cacheEntries?.Add(node.Id, entry!);
             visiting.Remove(node.Id);
             values.Add(node.Id, result);
 
@@ -289,17 +324,26 @@ public static class GraphEngine
     private static object ComputeNode(
         Node node,
         IReadOnlyDictionary<string, object> values,
-        CancellationToken cancellationToken,
-        Func<string, double> Num,
-        Func<string, bool> Bool,
-        Func<string, string> Str,
-        Func<string, Point2> Pt,
-        Func<string, Point3> Pt3,
-        Func<string, IReadOnlyList<double>> NumList,
-        Func<string, IReadOnlyList<Point2>> PtList,
-        Func<string, IReadOnlyList<Point3>> Pt3List,
-        Func<string, object> Any)
+        CancellationToken cancellationToken)
     {
+        T Input<T>(string port, string expectedRu)
+        {
+            string id = node.Inputs[port];
+            if (values[id] is T value) return value;
+            throw new GraphException($"Вход «{node.Id}.{port}» ожидает {expectedRu}. Проверьте узел «{id}».",
+                "type_mismatch", node.Id, port);
+        }
+
+        double Num(string port) => Input<double>(port, "число");
+        bool Bool(string port) => Input<bool>(port, "логическое значение");
+        string Str(string port) => Input<string>(port, "строку");
+        Point2 Pt(string port) => Input<Point2>(port, "точку");
+        Point3 Pt3(string port) => Input<Point3>(port, "3D-точку");
+        IReadOnlyList<double> NumList(string port) => Input<IReadOnlyList<double>>(port, "список чисел");
+        IReadOnlyList<Point2> PtList(string port) => Input<IReadOnlyList<Point2>>(port, "список точек");
+        IReadOnlyList<Point3> Pt3List(string port) => Input<IReadOnlyList<Point3>>(port, "список 3D-точек");
+        object Any(string port) => values[node.Inputs[port]];
+
         return node.Type switch
         {
             // Ввод

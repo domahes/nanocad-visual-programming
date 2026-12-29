@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Graph.Core/Graph.Core.csproj" />
+    <ProjectReference Include="../Graph.Editing/Graph.Editing.csproj" />
     <ProjectReference Include="../Graph.CadBridge/Graph.CadBridge.csproj" />
   </ItemGroup>
 </Project>

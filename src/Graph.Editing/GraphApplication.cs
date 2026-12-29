@@ -29,10 +29,10 @@ public sealed record ValidationReport(
 public sealed record PointDto(double X, double Y);
 public sealed record Point3Dto(double X, double Y, double Z);
 public sealed record BimDto(string Category, string Mark, string Material, string Level, string Layer);
-public sealed record SegmentDto(string Id, PointDto Start, PointDto End);
-public sealed record CircleDto(string Id, PointDto Center, double Radius);
-public sealed record ArcDto(string Id, PointDto Center, double Radius, double StartAngleDeg, double EndAngleDeg);
-public sealed record PolylineDto(string Id, IReadOnlyList<PointDto> Points, bool Closed);
+public sealed record SegmentDto(string Id, PointDto Start, PointDto End, BimDto? Bim = null);
+public sealed record CircleDto(string Id, PointDto Center, double Radius, BimDto? Bim = null);
+public sealed record ArcDto(string Id, PointDto Center, double Radius, double StartAngleDeg, double EndAngleDeg, BimDto? Bim = null);
+public sealed record PolylineDto(string Id, IReadOnlyList<PointDto> Points, bool Closed, BimDto? Bim = null);
 public sealed record Segment3Dto(string Id, Point3Dto Start, Point3Dto End, BimDto? Bim = null);
 public sealed record Polyline3Dto(string Id, IReadOnlyList<Point3Dto> Points, bool Closed, BimDto? Bim = null);
 public sealed record Box3Dto(string Id, Point3Dto Origin, double Width, double Depth, double Height, double Volume, BimDto? Bim = null);
@@ -319,10 +319,9 @@ public sealed class GraphApplication
             var nodes = result.Nodes.Select(n => new NodeEvaluationDto(
                 n.Id, n.Type, n.ValueType, n.Label, n.DurationMs, n.FromCache, n.Inputs)).ToArray();
             var lines = result.Lines.Select(ToDto).ToArray();
-            var circles = result.Circles.Select(c => new CircleDto(c.Id, new PointDto(c.Center.X, c.Center.Y), c.Radius)).ToArray();
-            var arcs = result.Arcs.Select(a => new ArcDto(a.Id, new PointDto(a.Center.X, a.Center.Y), a.Radius, a.StartAngleDeg, a.EndAngleDeg)).ToArray();
-            var polylines = result.Polylines.Select(p => new PolylineDto(p.Id, p.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToArray(), p.Closed)).ToArray();
-            static BimDto? ToBim(BimMetadata? b) => b == null ? null : new BimDto(b.Category, b.Mark, b.Material, b.Level, b.Layer);
+            var circles = result.Circles.Select(c => new CircleDto(c.Id, new PointDto(c.Center.X, c.Center.Y), c.Radius, ToBim(c.Bim))).ToArray();
+            var arcs = result.Arcs.Select(a => new ArcDto(a.Id, new PointDto(a.Center.X, a.Center.Y), a.Radius, a.StartAngleDeg, a.EndAngleDeg, ToBim(a.Bim))).ToArray();
+            var polylines = result.Polylines.Select(p => new PolylineDto(p.Id, p.Points.Select(pt => new PointDto(pt.X, pt.Y)).ToArray(), p.Closed, ToBim(p.Bim))).ToArray();
             var lines3 = result.Lines3D.Select(l => new Segment3Dto(l.Id,
                 new Point3Dto(l.Start.X, l.Start.Y, l.Start.Z),
                 new Point3Dto(l.End.X, l.End.Y, l.End.Z),
@@ -757,8 +756,11 @@ public sealed class GraphApplication
         return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
+    private static BimDto? ToBim(BimMetadata? b) =>
+        b == null ? null : new BimDto(b.Category, b.Mark, b.Material, b.Level, b.Layer);
+
     internal static SegmentDto ToDto(Segment s) =>
-        new(s.Id, new PointDto(s.Start.X, s.Start.Y), new PointDto(s.End.X, s.End.Y));
+        new(s.Id, new PointDto(s.Start.X, s.Start.Y), new PointDto(s.End.X, s.End.Y), ToBim(s.Bim));
 
     private static string Fmt(double value) => value.ToString("G7", CultureInfo.InvariantCulture);
 

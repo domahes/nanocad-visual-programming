@@ -78,6 +78,10 @@ public sealed class GraphDocument
         return Serialize(check);
     }
 
+    // The migrator has already checked the v1 structure. Keep editable values even
+    // when a runtime error (e.g. an unfixed zero length) prevents normal export.
+    internal string NormalizeJson() => Serialize(_current);
+
     internal static string Serialize(GraphPreview preview)
     {
         var nodes = preview.Nodes.Select(n => n.Type switch
@@ -91,7 +95,7 @@ public sealed class GraphDocument
         var json = JsonSerializer.Serialize(new { version = 1, nodes, outputs = preview.Outputs },
             new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         if (System.Text.Encoding.UTF8.GetByteCount(json) > GraphApplication.MaxFileBytes)
-            throw new GraphException("Экспортируемый граф больше 256 КиБ.", "file_too_large");
+            throw new GraphException($"Экспортируемый граф больше {GraphApplication.MaxFileBytes / (1024 * 1024)} МиБ.", "file_too_large");
         return json;
     }
 

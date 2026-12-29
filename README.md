@@ -1,6 +1,31 @@
 # Узловой граф для nanoCAD 26
 
-**v0.9 · надёжность и удалённый доступ.** Платформа поддерживает до **1024** узлов и **1 МиБ** JSON (`4 МиБ` `.nvp`), 56 встроенных узлов (2D, 3D, BIM, AI/MCP), подграфы `.nvpsub.json`, внешние библиотеки C# (`.dll`), **MCP Streamable HTTP** (`--http`, Bearer-токен, `Origin`-проверка, SSE, `Mcp-Session-Id`) наряду с `stdio`, и устойчивую связь с nanoCAD 26 по Named Pipes (`NVPSYNC`, `NVPAPPLY`, `NVPDIAG3D`, `NVPTESTROLLBACK`).
+**1.0.0 · локальная поставка.** Редактор WPF, CLI и MCP работают с графами до **1024** узлов, JSON до **1 МиБ** и проектами NVP до **4 МиБ**. Доступны 56 встроенных узлов, подграфы, модули C#, 2D, 3D и BIM. Подключение к nanoCAD 26 поддерживает чтение, временную геометрию и синхронизацию объектов DWG.
+
+## Запуск из комплекта 1.0.0
+
+Распакуйте `nvp-1.0.0-win-x64.zip` и запустите `Start-Editor.cmd` из полученной папки. Нужен x64 .NET 6 Desktop Runtime. Для работы с чертежом загрузите `Graph.NanoCad.dll` из той же папки через `NETLOAD` в nanoCAD 26. Комплект прошёл **175/175** автономных проверок и живую приёмку **`R01`–`R04` (4/4 PASS)** в nanoCAD `26.0.7714.4962` ([отчёт](artifacts/skydive-v10/report-v1.0.0.md)).
+
+Из папки комплекта выполните
+
+```powershell
+dotnet .\Graph.Cli.dll .\examples\truss.json
+dotnet .\Graph.Cli.dll migrate .\examples\truss.json --check
+dotnet .\Graph.Mcp.Server.dll --root .\examples
+```
+
+Консоль выводит три отрезка, сервер MCP принимает JSON-RPC по `stdio`. Подключая его в клиенте, задайте `dotnet` как программу, абсолютный путь к `Graph.Mcp.Server.dll` и пару аргументов `--root <каталог графов>`.
+
+[Сборка, ZIP и контрольные суммы](docs/release-v1.0.md) · [Матрица совместимости](docs/compatibility-matrix.md) · [Финальная проверка Skydive](docs/skydive-v1.0.md)
+
+### Миграция прежних проектов
+
+```powershell
+dotnet .\Graph.Cli.dll migrate .\example-old.nvp --check
+dotnet .\Graph.Cli.dll migrate .\example-old.nvp --out .\example-normalized.nvp
+```
+
+`migrate` проверяет JSON графа v1 и NVP v1, сохраняет координаты карточек, связи и порядок выходов. Запуск без флагов показывает статус формата. `--check` возвращает `0` для актуального файла или `3`, если нужна нормализация. `--out` пишет отдельный новый файл того же формата. `1` означает ошибку данных или ввода-вывода, `2` — ошибку аргументов. Диагностика вычисления сохранённого черновика выводится отдельно. При использовании расширений передайте те же `--ext` и `--subgraphs`, что при обычном расчёте.
 
 ![Редактор WPF с графом фермы, библиотекой узлов, свойствами и проекцией](docs/editor.png)
 
@@ -18,7 +43,7 @@
 
 ## Редактор WPF
 
-После сборки с `-Editor` откройте `Start-Editor.cmd` рядом с нужной `Graph.Editor.Wpf.dll`. Для v0.4.2 из инструкции ниже это `artifacts\v0.4.2\Start-Editor.cmd`. В заголовке окна проверьте версию. Запуск из [tools/Start-Editor.cmd](tools/Start-Editor.cmd) использует каталог `artifacts\local`. По умолчанию открывается ферма. Можно перетащить на ярлык файл `.nvp` или `.json`.
+Откройте `Start-Editor.cmd` рядом с `Graph.Editor.Wpf.dll`. В заголовке окна указана версия `1.0`. Запуск из [tools/Start-Editor.cmd](tools/Start-Editor.cmd) использует сборку из `artifacts\local`. По умолчанию открывается ферма. Можно перетащить файл `.nvp` или `.json` на `Start-Editor.cmd`.
 
 Для автономной сборки из корня репозитория нужны PowerShell 7.3+ с Roslyn и установленный x64 .NET 6 Desktop Runtime. Локальная проверка выполнена в PowerShell 7.6.9 с `Microsoft.WindowsDesktop.App 6.0.11`. Если текущая DLL занята, задайте новый каталог параметром `-OutDir` и используйте его во всех командах запуска и проверки.
 
@@ -75,7 +100,7 @@ dotnet "$PWD\artifacts\local\Graph.Mcp.Server.dll" --root "$PWD\examples"
 Сессии WPF и сервера по умолчанию раздельны. Для совместной работы нажмите кнопку **MCP** в панели инструментов редактора (доступ открывается только для текущего графа и отзывается при закрытии или открытии другого файла) и запустите сервер с флагом `--session-pipe`:
 
 ```powershell
-dotnet "$PWD\artifacts\v0.5B\Graph.Mcp.Server.dll" --root "$PWD\examples" --session-pipe nvp-editor-session-v1
+dotnet "$PWD\artifacts\v1.0-check\Graph.Mcp.Server.dll" --root "$PWD\examples" --session-pipe nvp-editor-session-v1
 ```
 
 В этом режиме `graph_get` с `path: "session"` (или без `path`) возвращает живой документ WPF, а `graph_propose_changes` передаёт предложение прямо в окно редактора с проверкой `documentId`, `baseRevision` и защитой от конкурирующих предложений (`competing_proposal`). Удалённое принятие предложений запрещено (`forbidden`). Для подключения внешних серверов предусмотрен `McpStdioClient` (allowlist, тайм-ауты, проверка схемы), а для моделей ИИ — интерфейс `IGraphModelAdapter` с полным сохранением офлайн-режима.
@@ -83,12 +108,12 @@ dotnet "$PWD\artifacts\v0.5B\Graph.Mcp.Server.dll" --root "$PWD\examples" --sess
 ### Расширения (v0.7): подграфы, внешние модули `.dll` и управляемые AI/MCP-узлы
 
 - **Подграфы (`.nvpsub.json`)** — сохраните текущий граф кнопкой **Подграф** в библиотеке WPF (или через `Subgraphs.Save`), импортируйте через **Импорт** либо передайте `--subgraphs <dir>` в `Graph.Cli`, `Graph.Mcp.Server` или `Graph.Editor.Wpf`. Внутренние ID геометрии изолируются (`{nodeId}.{port}.{index}`), рекурсия (`subgraph_cycle`) и несовместимые порты отклоняются до регистрации.
-- **Внешние библиотеки узлов C# (`.dll`)** — реализуйте `IGraphNodeModule` (`ContractVersion = 1`) и загрузите сборку без пересборки `Graph.Core` через кнопку **Модуль .dll** или флаги `--ext <module.dll>` / `--ext-dir <dir>`. Пример расширения: [SampleNodeLibrary](examples/extensions/SampleNodeLibrary) (`Sample.Rectangle`, `Sample.DiagonalLength`), собираемый в `artifacts/v0.7/extensions/SampleNodeLibrary.dll`.
+- **Внешние библиотеки узлов C# (`.dll`)** — реализуйте `IGraphNodeModule` (`ContractVersion = 1`) и загрузите сборку без пересборки `Graph.Core` через кнопку **Модуль .dll** или флаги `--ext <module.dll>` / `--ext-dir <dir>`. Пример расширения: [SampleNodeLibrary](examples/extensions/SampleNodeLibrary) (`Sample.Rectangle`, `Sample.DiagonalLength`), собираемый в `artifacts/v1.0-check/extensions/SampleNodeLibrary.dll`.
 - **Управляемые AI/MCP-узлы (`AiPromptNode`, `McpToolNode`)** — поддерживают только ручной запуск (`ManualOnly = true`), тайм-аут (`TimeoutMs`), сохранение прошлого ответа при ошибке/тайм-ауте и фиксацию результата в JSON v1 / `.nvp` без секретов (`sensitive_data`). Автопересчёт (`AutoRun`) использует зафиксированный ответ и не вызывает внешние источники.
 
 ```powershell
-dotnet .\artifacts\v0.7\Graph.Cli.dll --ext .\artifacts\v0.7\extensions\SampleNodeLibrary.dll --subgraphs .\subgraphs .\graph.json
-dotnet .\artifacts\v0.7\Graph.Mcp.Server.dll --root .\examples --ext .\artifacts\v0.7\extensions\SampleNodeLibrary.dll --subgraphs .\subgraphs
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll --ext .\artifacts\v1.0-check\extensions\SampleNodeLibrary.dll --subgraphs .\subgraphs .\graph.json
+dotnet .\artifacts\v1.0-check\Graph.Mcp.Server.dll --root .\examples --ext .\artifacts\v1.0-check\extensions\SampleNodeLibrary.dll --subgraphs .\subgraphs
 ```
 
 ### 3D и BIM (v0.8)
@@ -97,33 +122,23 @@ dotnet .\artifacts\v0.7\Graph.Mcp.Server.dll --root .\examples --ext .\artifacts
 - **Диагностика API в nanoCAD 26:** команда `NVPDIAG3D` проверяет создание, обновление и чтение `Line3D`, `Polyline3d`, `Solid3d`, `SubDMesh`, `PolyFaceMesh`, `BlockReference` + атрибуты/`Xrecord`, `Transient3D` и доступность `mapimgd`.
 - **Специализированные агенты:** `Structural3dAgent` и `BimAuditorAgent` ([отчёт сравнения](docs/v0.8-agents-report.md)).
 
-### MCP Streamable HTTP и производительность (v0.9)
+### MCP Streamable HTTP
 
-По умолчанию `Graph.Mcp.Server` работает по `stdio`. Для удалённого/локального HTTP-доступа задайте токен в переменной окружения и передайте `--http` (по умолчанию разрешён только loopback; для внешнего интерфейса требуется `--allow-remote`):
+Для HTTP задайте временный Bearer-токен в окружении сервера и клиента. Выполните из папки комплекта
 
 ```powershell
-$env:NVP_MCP_TOKEN = "замените-на-длинный-секретный-токен"
-dotnet .\artifacts\v0.9\Graph.Mcp.Server.dll --root .\examples --http http://127.0.0.1:8765/mcp/ --auth-token-env NVP_MCP_TOKEN --max-concurrency 16
+dotnet .\Graph.Mcp.Server.dll --root .\examples --http http://127.0.0.1:8765/mcp/ --auth-token-env NVP_MCP_TOKEN --max-concurrency 16
 ```
 
 - Поддерживаются `POST /mcp` (JSON-RPC 2.0 и SSE при `Accept: text/event-stream`), `GET /mcp` (SSE-поток сессии), `DELETE /mcp` (закрытие сессии), `Mcp-Session-Id`, проверка `Origin` (`403`), Bearer-авторизация (`401`), лимит тела (`413`) и конкурентности (`429`). Инвариант L0–L4 сохраняется.
-- Замеры на 100 / 500 / 1000 узлах и 16 параллельных HTTP-запросах — в [v0.9-perf-report.md](docs/v0.9-perf-report.md).
+- По умолчанию HTTP слушает только loopback. Для внешнего доступа ресурс требует явного `--allow-remote` и отдельной настройки защищённого канала. Проверки совместимости и ограничения описаны в [матрице](docs/compatibility-matrix.md).
 
 ### Автономные проверки
 
-Выполните из корня репозитория после сборки с `-Editor -Mcp`. Тест WPF работает в STA, вызывает обработчики элементов управления, сохраняет тестовые проекты, экспорт и снимки в отдельном подкаталоге `artifacts/editor/`. MCP-тест запускает дочерний сервер по `stdio`. Ни один из этих тестов не запускает nanoCAD.
+Выполните из корня репозитория после сборки с `-Editor -Mcp`. Доступны 11 наборов, включая тесты WPF в STA, MCP по `stdio` и loopback HTTP, миграцию и план CAD без запуска nanoCAD.
 
 ```powershell
-dotnet .\artifacts\v0.9\Graph.Tests.dll
-dotnet .\artifacts\v0.9\Graph.CadBridge.Tests.dll
-dotnet .\artifacts\v0.9\Graph.Cli.Tests.dll
-dotnet .\artifacts\v0.9\Graph.Editing.Tests.dll
-dotnet .\artifacts\v0.9\Graph.Editor.Wpf.Tests.dll
-dotnet .\artifacts\v0.9\Graph.Mcp.Server.Tests.dll
-dotnet .\artifacts\v0.9\Graph.Session.Tests.dll
-dotnet .\artifacts\v0.9\Graph.Extensions.Tests.dll
-dotnet .\artifacts\v0.9\Graph.3dBim.Tests.dll
-dotnet .\artifacts\v0.9\Graph.Reliability.Tests.dll
+pwsh -NoProfile -File .\tools\run-all-tests.ps1 -BuildDir artifacts/v1.0-check
 ```
 
 Код возврата каждого процесса должен быть 0. Проверки WPF проходят без видимого окна. Диалоги, реальные жесты мышью и масштабирование Windows требуют ручной проверки. Проверки плана CAD охватывают преобразование данных до транзакции. Фактическое поведение платформы и совместимость со сторонними MCP-клиентами требуют отдельной приёмки.
@@ -135,14 +150,14 @@ dotnet .\artifacts\v0.9\Graph.Reliability.Tests.dll
 ```powershell
 dotnet --list-runtimes
 $sdkZip = "$HOME\Downloads\Compressed\NC_SDK_RU_26.0.7714.4962.8915.zip"
-.\tools\build-local.ps1 -SdkZip $sdkZip -Editor -Mcp -OutDir artifacts/v0.4.2
-dotnet .\artifacts\v0.4.2\Graph.Tests.dll
-dotnet .\artifacts\v0.4.2\Graph.Cli.dll .\examples\truss.json
+.\tools\build-local.ps1 -SdkZip $sdkZip -Editor -Mcp -OutDir artifacts/v1.0-check
+dotnet .\artifacts\v1.0-check\Graph.Tests.dll
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll .\examples\truss.json
 ```
 
 Если нужна только консоль с тестами, используйте `.\tools\build-local.ps1` без параметров. Скрипт компилирует исходники напрямую, без MSBuild. При передаче `-SdkZip` он читает ссылки на DLL из архива в память. Копировать или распаковывать SDK в репозиторий не требуется.
 
-Параметр `-OutDir artifacts/v0.4.2` отделяет новую DLL от ранее загруженных сборок. По умолчанию каталог сборки — `artifacts/local`. Консоль для фермы должна вывести следующие координаты в единицах чертежа.
+Параметр `-OutDir artifacts/v1.0-check` отделяет новую DLL от ранее загруженных сборок. По умолчанию каталог сборки — `artifacts/local`. Консоль для фермы должна вывести следующие координаты в единицах чертежа.
 
 ```text
 Узлов 10, отрезков 3
@@ -154,9 +169,9 @@ base  (0, 0) → (120, 0)
 Чтобы сохранить схему, укажите новое имя файла. Каталог должен существовать, CLI не перезаписывает файлы.
 
 ```powershell
-dotnet .\artifacts\v0.4.2\Graph.Cli.dll .\examples\truss.json --svg .\artifacts\preview.svg
-dotnet .\artifacts\v0.4.2\Graph.Cli.dll .\examples\column-grid.json --svg .\artifacts\grid.svg
-dotnet .\artifacts\v0.4.2\Graph.Cli.dll .\examples\mixed-geometry.json --svg .\artifacts\mixed.svg
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll .\examples\truss.json --svg .\artifacts\preview.svg
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll .\examples\column-grid.json --svg .\artifacts\grid.svg
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll .\examples\mixed-geometry.json --svg .\artifacts\mixed.svg
 ```
 
 Для проверки пересчёта сделайте копию примера и измените в ней `value` узла `half` на `80`. Вершина переместится в `(80, 35)`, правый конец основания — в `(160, 0)`. Сохраните исходный пример без изменений, его используют тесты.
@@ -180,10 +195,10 @@ dotnet build .\src\Graph.NanoCad -c Release
 
 ## Проверка в nanoCAD
 
-Для ручной приёмки новых типов см. [пошаговый сценарий Skydive](docs/skydive-v0.4.2.md). Ранее в nanoCAD 26 через Skydive проверена только исходная ферма на версии v0.1.
+Для приёмки 1.0.0 используйте [сценарий Skydive](docs/skydive-v1.0.md). Ниже приведён самостоятельный сценарий для базовой фермы.
 
 1. Используйте отдельный пустой тестовый чертёж в nanoCAD 26 x64. Перейдите на вкладку модели. Пользовательские DWG не открывайте.
-2. Выполните `NETLOAD` и выберите **одну** сборку плагина. Для команды с `-OutDir` выше это `artifacts\v0.4.2\Graph.NanoCad.dll`, для штатной — `src\Graph.NanoCad\bin\Release\net6.0-windows\Graph.NanoCad.dll`.
+2. Выполните `NETLOAD` и выберите **одну** сборку плагина. Для команды с `-OutDir` выше это `artifacts\v1.0-check\Graph.NanoCad.dll`, для штатной — `src\Graph.NanoCad\bin\Release\net6.0-windows\Graph.NanoCad.dll`.
 3. Выполните `NVPPREVIEW` и выберите `examples\truss.json`. Сверьте координаты в командной строке с выводом консоли. В модели не должно появиться новых объектов.
 4. Выполните `NVPDRAW` и выберите тот же файл. Ожидаются три отрезка в пространстве модели, в мировой системе координат при `Z = 0`. Если они за пределами вида, покажите чертёж целиком.
 5. Проверьте, что отмена операции `NVPDRAW` убирает все три отрезка. Для проверки ошибки в копии примера задайте `half` равным нулю. При выборе этой копии команда должна сообщить о нулевой длине основания и не добавить геометрию.
@@ -200,9 +215,9 @@ dotnet build .\src\Graph.NanoCad -c Release
 - `NVPTESTROLLBACK` — проверяет атомарный откат внутри открытой транзакции при имитации сбоя.
 
 ```powershell
-dotnet .\artifacts\v0.6\Graph.Cli.dll cad-bindings --doc <documentId>
-dotnet .\artifacts\v0.6\Graph.Cli.dll cad-plan .\examples\truss.json --key truss --doc <documentId>
-dotnet .\artifacts\v0.6\Graph.Cli.dll cad-request-apply .\examples\truss.json --request-id req-1 --key truss --doc <documentId>
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll cad-bindings --doc <documentId>
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll cad-plan .\examples\truss.json --key truss --doc <documentId>
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll cad-request-apply .\examples\truss.json --request-id req-1 --key truss --doc <documentId>
 ```
 
 Повторный `requestId` возвращает `duplicate_ignored`. Прямая удалённая запись (`cad/draw`, `cad/apply`) по-прежнему отклоняется с кодом `read_only_violation`.
@@ -216,8 +231,8 @@ dotnet .\artifacts\v0.6\Graph.Cli.dll cad-request-apply .\examples\truss.json --
 - `NVPBRIDGESTOP` — останавливает мост.
 
 ```powershell
-dotnet .\artifacts\v0.5A\Graph.Cli.dll cad-inspect --pipe nvp-cad-bridge-v1 --model
-dotnet .\artifacts\v0.5A\Graph.Cli.dll cad-inspect --pipe nvp-cad-bridge-v1 --doc <documentId> --model --json
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll cad-inspect --pipe nvp-cad-bridge-v1 --model
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll cad-inspect --pipe nvp-cad-bridge-v1 --doc <documentId> --model --json
 ```
 
 Запросы на запись (`cad/draw`, `cad/apply`, `cad/delete` и др.) отклоняются с кодом `read_only_violation`, а смена активного документа — с кодом `document_mismatch`.
@@ -230,8 +245,8 @@ dotnet .\artifacts\v0.5A\Graph.Cli.dll cad-inspect --pipe nvp-cad-bridge-v1 --do
 - `NVPCLEAR` — очищает активную временную геометрию.
 
 ```powershell
-dotnet .\artifacts\v0.5C\Graph.Cli.dll cad-preview .\examples\parametric-truss.json --doc <documentId>
-dotnet .\artifacts\v0.5C\Graph.Cli.dll cad-preview --clear --doc <documentId>
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll cad-preview .\examples\parametric-truss.json --doc <documentId>
+dotnet .\artifacts\v1.0-check\Graph.Cli.dll cad-preview --clear --doc <documentId>
 ```
 
 Оверлей автоматически очищается при смене или закрытии документа, остановке моста (`NVPBRIDGESTOP`) и истечении таймера аренды (`--lease-ms`).

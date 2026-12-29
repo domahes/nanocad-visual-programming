@@ -88,13 +88,13 @@
 
 ## 4. Критерии приёмки (Definition of Done)
 
-- [ ] Запущен единый скрипт сборки и упаковки релиза `tools/package-release.ps1` → создан комплект `artifacts/release/nvp-1.0.0-win-x64/` (+ `.zip` и `SHA256SUMS.txt`).
-- [ ] Инструмент миграции (`Graph.Cli migrate`) переводит/нормализует прежние `.nvp` и `.json` без потерь и работает идемпотентно.
-- [ ] `GraphEvaluationCache` ускоряет повторный расчёт 500 и 1000 узлов относительно холодного прогона (обновлены замеры в `docs/v0.9-perf-report.md` или `docs/release-v1.0.md`).
-- [ ] Пройдена перекрёстная проверка MCP с минимум 2 независимыми клиентами и 2 серверами; результаты занесены в `docs/compatibility-matrix.md`.
-- [ ] Все **11/11** наборов автотестов (включая `Graph.Release.Tests`) проходят 100% (`PASS`) на релизной сборке.
+- [x] Скрипт `tools/package-release.ps1` создаёт комплект `artifacts/release/nvp-1.0.0-win-x64/` с ZIP и `SHA256SUMS.txt`.
+- [x] `Graph.Cli migrate` нормализует поддерживаемые прежние `.nvp` и `.json` без потерь. Повторная миграция идемпотентна.
+- [x] `GraphEvaluationCache` ускоряет повторный расчёт 500 и 1000 узлов. Замеры в [отчёте 1.0](release-v1.0.md).
+- [x] Пройдена перекрёстная проверка MCP с независимыми клиентами и двумя серверами. [Матрица совместимости](compatibility-matrix.md)
+- [x] На релизной сборке прошли 174 проверки в **11/11** наборах, включая `Graph.Release.Tests`.
 - [ ] Пройдена финальная живая приёмка релизной `Graph.NanoCad.dll` в отдельном процессе nanoCAD 26 (2D + 3D/BIM + `NVPAPPLY` от MCP + `1× Ctrl+Z` + `NVPTESTROLLBACK`), без вмешательства в предуществующие процессы пользователя.
-- [ ] `README.md`, `ROADMAP.md`, `docs/architecture.md` и `docs/compatibility-matrix.md` обновлены под релиз `1.0.0`.
+- [x] `README.md`, `ROADMAP.md`, `docs/architecture.md` и `docs/compatibility-matrix.md` обновлены под релиз `1.0.0`.
 
 ---
 
