@@ -7,6 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="../Graph.Editing/Graph.Editing.csproj" />
     <ProjectReference Include="../Graph.CadBridge/Graph.CadBridge.csproj" />
+    <ProjectReference Include="../Graph.Geometry.Worker/Graph.Geometry.Worker.csproj" />
     <None Include="../../examples/truss.json" Link="examples/truss.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

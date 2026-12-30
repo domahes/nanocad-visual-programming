@@ -345,7 +345,7 @@ public static class CodeBlockEngine
             if (Match(TokenKind.Caret))
             {
                 Tick();
-                double exp = AsNum(ParsePower()); // Right-associative
+                double exp = AsNum(ParseRecursive(ParsePower)); // Right-associative, bounded depth
                 left = Math.Pow(AsNum(left), exp);
             }
             return left;
@@ -353,10 +353,18 @@ public static class CodeBlockEngine
 
         private object ParseUnary()
         {
-            if (Match(TokenKind.Minus)) { Tick(); return -AsNum(ParseUnary()); }
-            if (Match(TokenKind.Plus)) { Tick(); return AsNum(ParseUnary()); }
-            if (Match(TokenKind.Bang)) { Tick(); return !AsBool(ParseUnary()); }
+            if (Match(TokenKind.Minus)) { Tick(); return -AsNum(ParseRecursive(ParseUnary)); }
+            if (Match(TokenKind.Plus)) { Tick(); return AsNum(ParseRecursive(ParseUnary)); }
+            if (Match(TokenKind.Bang)) { Tick(); return !AsBool(ParseRecursive(ParseUnary)); }
             return ParsePrimary();
+        }
+
+        private object ParseRecursive(Func<object> parse)
+        {
+            if (++_depth > MaxDepth)
+                throw new GraphException($"Превышена глубина выражения ({MaxDepth}) в узле «{_nodeId}».", "code_block_limit", _nodeId);
+            try { return parse(); }
+            finally { _depth--; }
         }
 
         private object ParsePrimary()

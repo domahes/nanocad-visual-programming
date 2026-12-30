@@ -13,6 +13,7 @@ public sealed record SetNumber(string Id, double Value) : GraphCommand;
 public sealed record SetBoolean(string Id, bool Value) : GraphCommand;
 public sealed record SetString(string Id, string Value) : GraphCommand;
 public sealed record SetManualSettings(string Id, ManualNodeSettings Settings) : GraphCommand;
+public sealed record SetFrozen(string Id, bool Frozen) : GraphCommand;
 public sealed record SetLacing(string Id, LacingMode Lacing) : GraphCommand;
 public sealed record SetInputLevel(string Id, string Port, InputLevelSpec? Level) : GraphCommand;
 public sealed record Connect(string Source, string Target, string Port) : GraphCommand;
@@ -36,7 +37,8 @@ public sealed record EditorNode(
     string StringValue = "",
     ManualNodeSettings? Manual = null,
     LacingMode Lacing = LacingMode.Auto,
-    IReadOnlyDictionary<string, InputLevelSpec>? InputLevels = null);
+    IReadOnlyDictionary<string, InputLevelSpec>? InputLevels = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool Frozen = false);
 public sealed record Diagnostic(string Code, string Message, string? NodeId = null, string? Port = null);
 public sealed record GraphPreview(
     IReadOnlyList<EditorNode> Nodes,

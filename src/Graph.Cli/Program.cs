@@ -63,6 +63,11 @@ internal static class Program
         }
 
         args = remaining.ToArray();
+        if (args.Length > 0 && args[0] is "graph-sweep" or "graph-diagnose")
+            return SweepCommand.Run(args);
+        if (args.Length > 0 && args[0] == "geometry-compare") return GeometryCommand.Compare(args);
+        if (args.Length > 0 && args[0] is "geometry-evaluate" or "geometry-export" or "geometry-import")
+            return GeometryCommand.Run(args);
         if (args.Length > 0 && string.Equals(args[0], "migrate", StringComparison.OrdinalIgnoreCase))
             return MigrateCommand.Run(args);
         if (args.Length > 0 && string.Equals(args[0], "cad-inspect", StringComparison.OrdinalIgnoreCase))
@@ -99,6 +104,13 @@ internal static class Program
         try
         {
             var graph = GraphEngine.Load(args[0]);
+            if(graph.IsPartial)
+            {
+                Console.Error.WriteLine($"PARTIAL: Freeze={string.Join(",",graph.FrozenNodes)}; blocked={string.Join(",",graph.BlockedNodes)}; omitted outputs={string.Join(",",graph.SuppressedOutputs)}");
+                if(args.Length==3)graph.RequireComplete("Экспорт SVG");
+            }
+            if (graph.HasUnmaterializedGeometry)
+                throw new GraphException("Точный рецепт требует geometry-evaluate/geometry-export, наследуемый SVG не показывает его геометрию.", "geometry_kernel_required");
             Console.WriteLine($"Узлов {graph.Nodes.Count}, отрезков {graph.Lines.Count}");
             if (graph.Circles.Count > 0) Console.WriteLine($"Окружностей {graph.Circles.Count}");
             if (graph.Arcs.Count > 0) Console.WriteLine($"Дуг {graph.Arcs.Count}");
@@ -141,7 +153,7 @@ internal static class Program
                 using var writer = new StreamWriter(file);
                 writer.Write(svg);
             }
-            return 0;
+            return graph.IsPartial ? 3 : 0;
         }
         catch (Exception e) when (e is GraphException or JsonException or IOException
                                   or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -284,6 +296,8 @@ internal static class Program
             else
             {
                 var graph = GraphEngine.Load(graphPath!);
+                graph.RequireComplete("CAD preview");
+                EnsureLegacyCadSupported(graph);
                 var entities = new System.Collections.Generic.List<CadPreviewEntity>();
                 foreach (var l in graph.Lines)
                     entities.Add(new CadPreviewEntity("Line",
@@ -428,6 +442,8 @@ internal static class Program
         try
         {
             var graph = GraphEngine.Load(graphPath);
+            graph.RequireComplete("CAD sync");
+            EnsureLegacyCadSupported(graph);
             string key = string.IsNullOrWhiteSpace(graphKey) ? Path.GetFileNameWithoutExtension(graphPath) : graphKey;
             var entities = new System.Collections.Generic.List<CadSyncEntity>();
             static string LayerOf(BimMetadata? b) => b != null && !string.IsNullOrWhiteSpace(b.Layer) ? b.Layer : "0";
@@ -493,6 +509,13 @@ internal static class Program
             return 0;
         }
         catch (CadBridgeException ex) { Console.Error.WriteLine($"[{ex.Code}] {ex.Message}"); return 1; }
+        catch (GraphException ex) { Console.Error.WriteLine($"[{ex.Code}] {ex.Message}"); return 1; }
+    }
+
+    private static void EnsureLegacyCadSupported(GraphResult graph)
+    {
+        if (graph.HasUnmaterializedGeometry || graph.Solids3D.Count + graph.Splines.Count + graph.Arcs3D.Count + graph.Texts.Count + graph.Dimensions.Count + graph.Hatches.Count + graph.Blocks.Count != 0)
+            throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable, "Этот CLI-мост не поддерживает все выходы графа; частичная запись запрещена.");
     }
 
     private static int RunTableExport(string[] args)
@@ -526,6 +549,8 @@ internal static class Program
         try
         {
             var result = GraphEngine.Load(graphPath);
+            result.RequireComplete("табличный экспорт");
+            if (result.HasUnmaterializedGeometry) throw new GraphException("Рецепт требует вычисления ядром до формирования спецификации.", "geometry_kernel_required");
             var table = TableExchange.FromGraphResult(result);
             TableExchange.Export(table, outPath, new[] { rootDir }, userApprovedPath: approve);
             Console.WriteLine($"Экспортировано строк: {table.Rows.Count} -> {outPath}");

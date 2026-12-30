@@ -21,27 +21,32 @@ public sealed class NvpProject
         IReadOnlyDictionary<string, string> Inputs, double X, double Y,
         bool BoolValue = false, string StringValue = "", ManualNodeSettings? Manual = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Lacing = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, InputLevelSpec>? InputLevels = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, InputLevelSpec>? InputLevels = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Frozen = false);
 
     private sealed record ProjectData(int Version, PlacedNode[] Nodes, string[] Outputs,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasGroup[]? Groups = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasNote[]? Notes = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasNote[]? Notes = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? HiddenPreviewNodes = null);
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
     private NvpProject(GraphDocument graph, Dictionary<string, (double X, double Y)> positions,
-        IReadOnlyList<CanvasGroup>? groups = null, IReadOnlyList<CanvasNote>? notes = null)
+        IReadOnlyList<CanvasGroup>? groups = null, IReadOnlyList<CanvasNote>? notes = null,
+        IReadOnlyList<string>? hiddenPreviewNodes = null)
     {
         Graph = graph;
         Positions = new ReadOnlyDictionary<string, (double X, double Y)>(positions);
         Groups = groups ?? Array.Empty<CanvasGroup>();
         Notes = notes ?? Array.Empty<CanvasNote>();
+        HiddenPreviewNodes = hiddenPreviewNodes ?? Array.Empty<string>();
     }
 
     public GraphDocument Graph { get; }
     public IReadOnlyDictionary<string, (double X, double Y)> Positions { get; }
     public IReadOnlyList<CanvasGroup> Groups { get; }
     public IReadOnlyList<CanvasNote> Notes { get; }
+    public IReadOnlyList<string> HiddenPreviewNodes { get; }
 
     public static NvpProject Parse(string json) => Parse(json, strict: false);
 
@@ -50,7 +55,7 @@ public sealed class NvpProject
         if (strict)
         {
             using var parsed = JsonDocument.Parse(json);
-            ValidateFields(parsed.RootElement, "NVP", new[] { "Version", "Nodes", "Outputs" }, "Groups", "Notes");
+            ValidateFields(parsed.RootElement, "NVP", new[] { "Version", "Nodes", "Outputs" }, "Groups", "Notes", "HiddenPreviewNodes");
             if (parsed.RootElement.GetProperty("Nodes").ValueKind == JsonValueKind.Array)
             {
                 int index = 0;
@@ -58,7 +63,7 @@ public sealed class NvpProject
                 {
                     string path = $"Nodes[{index++}]";
                     ValidateFields(node, path, new[] { "Id", "Type", "Value", "Inputs", "X", "Y" },
-                        "BoolValue", "StringValue", "Manual", "Lacing", "InputLevels");
+                        "BoolValue", "StringValue", "Manual", "Lacing", "InputLevels", "Frozen");
                     ValidateFields(node.GetProperty("Inputs"), path + ".Inputs", Array.Empty<string>(),
                         extrasPermitted: true);
                 }
@@ -80,6 +85,7 @@ public sealed class NvpProject
                 !positions.TryAdd(n.Id, (n.X, n.Y)))
                 throw new GraphException("Проверьте идентификаторы узлов и координаты проекта.", "invalid_project", n?.Id);
             commands.Add(new AddNode(n.Id, n.Type, n.Value, n.BoolValue, n.StringValue ?? "", n.Manual));
+            if (n.Frozen) commands.Add(new SetFrozen(n.Id,true));
             if (n.Lacing != null)
             {
                 if (!LacingCodec.TryParse(n.Lacing, out var lacing))
@@ -102,22 +108,30 @@ public sealed class NvpProject
             ?? Array.Empty<CanvasGroup>();
         var notes = data.Notes?.Where(n => n != null && !string.IsNullOrWhiteSpace(n.Id) && double.IsFinite(n.X) && double.IsFinite(n.Y)).ToArray()
             ?? Array.Empty<CanvasNote>();
-        return new NvpProject(GraphDocument.FromDraft(commands), positions, groups, notes);
+        var hidden = data.HiddenPreviewNodes ?? Array.Empty<string>();
+        if (hidden.Length > GraphEngine.MaxNodes || hidden.Any(id => id == null || !positions.ContainsKey(id)) ||
+            hidden.Distinct(StringComparer.Ordinal).Count() != hidden.Length)
+            throw new GraphException("Недопустимый список скрытых узлов предпросмотра.", "invalid_preview_nodes");
+        return new NvpProject(GraphDocument.FromDraft(commands), positions, groups, notes, Array.AsReadOnly(hidden));
     }
 
     public static string Serialize(GraphDocument graph, Func<string, (double X, double Y)> position,
-        IReadOnlyList<CanvasGroup>? groups = null, IReadOnlyList<CanvasNote>? notes = null)
+        IReadOnlyList<CanvasGroup>? groups = null, IReadOnlyList<CanvasNote>? notes = null,
+        IEnumerable<string>? hiddenPreviewNodes = null)
     {
         var nodes = graph.Nodes.Select(n =>
         {
             var (x, y) = position(n.Id);
             return new PlacedNode(n.Id, n.Type, n.Value, n.Inputs, x, y, n.BoolValue, n.StringValue, n.Manual,
                 n.Lacing == LacingMode.Auto ? null : LacingCodec.Format(n.Lacing),
-                n.InputLevels is { Count: > 0 } lvls ? new Dictionary<string, InputLevelSpec>(lvls, StringComparer.Ordinal) : null);
+                n.InputLevels is { Count: > 0 } lvls ? new Dictionary<string, InputLevelSpec>(lvls, StringComparer.Ordinal) : null, n.Frozen);
         }).ToArray();
         var groupArr = groups is { Count: > 0 } ? groups.ToArray() : null;
         var noteArr = notes is { Count: > 0 } ? notes.ToArray() : null;
-        string json = JsonSerializer.Serialize(new ProjectData(1, nodes, graph.Outputs.ToArray(), groupArr, noteArr), Options);
+        var hidden = hiddenPreviewNodes?.Where(id => graph.Nodes.Any(n => n.Id == id)).Distinct(StringComparer.Ordinal)
+            .OrderBy(id => id, StringComparer.Ordinal).ToArray();
+        string json = JsonSerializer.Serialize(new ProjectData(1, nodes, graph.Outputs.ToArray(), groupArr, noteArr,
+            hidden is { Length: > 0 } ? hidden : null), Options);
         if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
             throw new GraphException("Проект NVP больше 4 МиБ.", "file_too_large");
         return json;

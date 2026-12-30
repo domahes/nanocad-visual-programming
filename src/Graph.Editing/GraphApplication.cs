@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using Graph.Core;
 
@@ -24,7 +25,13 @@ public sealed record ValidationReport(
     bool Valid,
     int NodeCount,
     int OutputCount,
-    IReadOnlyList<Diagnostic> Diagnostics);
+    IReadOnlyList<Diagnostic> Diagnostics)
+{
+    public bool IsPartial { get; init; }
+    public IReadOnlyList<string> FrozenNodes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> BlockedNodes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> SuppressedOutputs { get; init; } = Array.Empty<string>();
+}
 
 public sealed record PointDto(double X, double Y);
 public sealed record Point3Dto(double X, double Y, double Z);
@@ -37,6 +44,20 @@ public sealed record Segment3Dto(string Id, Point3Dto Start, Point3Dto End, BimD
 public sealed record Polyline3Dto(string Id, IReadOnlyList<Point3Dto> Points, bool Closed, BimDto? Bim = null);
 public sealed record Box3Dto(string Id, Point3Dto Origin, double Width, double Depth, double Height, double Volume, BimDto? Bim = null);
 public sealed record Extrusion3Dto(string Id, IReadOnlyList<PointDto> Profile, double Elevation, double Height, double Volume, BimDto? Bim = null);
+// Keep wire-level solid results bounded: a shared operand DAG must not expand into
+// an exponential JSON tree. The CAD planning path retains the in-memory recipe and
+// checks explicit expansion budgets when creating the bridge message.
+public sealed record GeometryRecipeDescriptor(string Id, string Operation, string SourceFidelity,
+    int ParameterCount, IReadOnlyList<double> ParameterPreview, IReadOnlyList<string> OperandOperations,
+    bool RequiresNativeEvaluation = true);
+public sealed record GeometryMeshDescriptor(string Id, int VertexCount, int TriangleCount, string Fidelity = "Approximate");
+public sealed record NativeGeometryMetrics(string Id, GeometryKernelFingerprint Kernel, string Fidelity,
+    GeometryMass Mass, GeometryBounds? Bounds, bool? IsValid, GeometryInertia? Inertia, int? TriangleCount);
+public sealed record SolidOperandRef(string Id, string Type);
+public sealed record SolidEvaluationDto(string Id, string Operation, double EstimatedVolume,
+    Point3 BoundsMin, Point3 BoundsMax, IReadOnlyList<SolidOperandRef> Operands,
+    IReadOnlyList<Point2>? ProfileA, IReadOnlyList<Point2>? ProfileB, double ElevationA,
+    double ElevationB, IReadOnlyList<Point3>? Spine, BimMetadata? Bim);
 public sealed record NodeEvaluationDto(
     string Id,
     string Type,
@@ -63,7 +84,35 @@ public sealed record EvaluationReport(
     public IReadOnlyList<Polyline3Dto> Polylines3D { get; init; } = Array.Empty<Polyline3Dto>();
     public IReadOnlyList<Box3Dto> Boxes3D { get; init; } = Array.Empty<Box3Dto>();
     public IReadOnlyList<Extrusion3Dto> Extrusions3D { get; init; } = Array.Empty<Extrusion3Dto>();
+    public IReadOnlyList<Spline2> Splines { get; init; } = Array.Empty<Spline2>();
+    public IReadOnlyList<Arc3> Arcs3D { get; init; } = Array.Empty<Arc3>();
+    public IReadOnlyList<SolidEvaluationDto> Solids3D { get; init; } = Array.Empty<SolidEvaluationDto>();
+    [JsonIgnore]
+    public IReadOnlyList<SolidOp3> SolidOperations { get; init; } = Array.Empty<SolidOp3>();
+    public IReadOnlyList<TextNote2> Texts { get; init; } = Array.Empty<TextNote2>();
+    public IReadOnlyList<Dimension2> Dimensions { get; init; } = Array.Empty<Dimension2>();
+    public IReadOnlyList<Hatch2> Hatches { get; init; } = Array.Empty<Hatch2>();
+    public IReadOnlyList<BlockInsert2> Blocks { get; init; } = Array.Empty<BlockInsert2>();
+    public bool IsPartial { get; init; }
+    public IReadOnlyList<string> FrozenNodes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> BlockedNodes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> SuppressedOutputs { get; init; } = Array.Empty<string>();
     public double TotalVolume { get; init; }
+    // TotalVolume is the legacy/basic subtotal. Native recipe volumes are separate until evaluated.
+    public IReadOnlyList<GeometryRecipeDescriptor> GeometryRecipes { get; init; } = Array.Empty<GeometryRecipeDescriptor>();
+    [JsonIgnore]
+    public IReadOnlyList<GeometryRecipeOutput> NativeRecipeOutputs { get; init; } = Array.Empty<GeometryRecipeOutput>();
+    public IReadOnlyList<GeometryMeshDescriptor> GeometryMeshes { get; init; } = Array.Empty<GeometryMeshDescriptor>();
+    [JsonIgnore] public IReadOnlyList<GeometryMeshOutput> MeshOutputs { get; init; } = Array.Empty<GeometryMeshOutput>();
+    public bool HasUnmaterializedGeometry => NativeRecipeOutputs.Count != 0 || MeshOutputs.Count != 0;
+    public IReadOnlyList<NativeGeometryMetrics> NativeGeometry { get; init; } = Array.Empty<NativeGeometryMetrics>();
+    public string NativeEvaluationStatus { get; init; } = "not_requested";
+    public double? NativeSceneVolume { get; init; }
+    public bool VolumeComplete => !IsPartial && GeometryRecipes.Count == 0 && GeometryMeshes.Count == 0 && !HasEstimatedVolumes;
+    // SolidOp3 estimates are deliberately distinguished from exact B-Rep mass properties.
+    public bool HasEstimatedVolumes => Solids3D.Count != 0;
+    public int ComputedNodeCount => Nodes.Count(n => !n.FromCache);
+    public int CachedNodeCount => Nodes.Count(n => n.FromCache);
 }
 
 public sealed record BoundsDto(double MinX, double MinY, double MaxX, double MaxY, double Width, double Height);
@@ -83,6 +132,20 @@ public sealed record PreviewReport(
     public IReadOnlyList<CircleDto> Circles { get; init; } = Circles ?? Array.Empty<CircleDto>();
     public IReadOnlyList<ArcDto> Arcs { get; init; } = Arcs ?? Array.Empty<ArcDto>();
     public IReadOnlyList<PolylineDto> Polylines { get; init; } = Polylines ?? Array.Empty<PolylineDto>();
+    public bool IsPartial { get; init; }
+    public IReadOnlyList<string> FrozenNodes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> BlockedNodes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> SuppressedOutputs { get; init; } = Array.Empty<string>();
+    public string? PngRenderMode { get; init; }
+    public IReadOnlyList<string> NativePreviewIds { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> ManagedMeshPreviewIds { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<GeometryMeshDescriptor> GeometryMeshes { get; init; } = Array.Empty<GeometryMeshDescriptor>();
+    public IReadOnlyList<GeometryRecipeDescriptor> GeometryRecipes { get; init; } = Array.Empty<GeometryRecipeDescriptor>();
+    public IReadOnlyList<NativeGeometryMetrics> NativeGeometry { get; init; } = Array.Empty<NativeGeometryMetrics>();
+    public string NativeEvaluationStatus { get; init; } = "not_requested";
+    public double? NativeSceneVolume { get; init; }
+    [JsonIgnore]
+    public EvaluationReport? Evaluation { get; init; }
 }
 
 public sealed record GraphDiff(
@@ -181,6 +244,7 @@ public sealed class GraphApplication
                     additionalProperties = false
                 };
                 var requiredKeys = properties.Keys.ToArray();
+                properties["frozen"] = new { type = "boolean" };
                 properties["lacing"] = new
                 {
                     type = "string",
@@ -204,7 +268,9 @@ public sealed class GraphApplication
                 };
                 return new { type = "object", required = requiredKeys, properties, additionalProperties = false };
             }
-            return new { type = "object", required = properties.Keys.ToArray(), properties, additionalProperties = false };
+            var literalRequired = properties.Keys.ToArray();
+            properties["frozen"] = new { type = "boolean" };
+            return new { type = "object", required = literalRequired, properties, additionalProperties = false };
         }
 
         return JsonSerializer.Serialize(new Dictionary<string, object>
@@ -245,6 +311,8 @@ public sealed class GraphApplication
     }
 
     private readonly string[] _allowedRoots;
+    private GraphEvaluationCache _evaluationCache = new();
+    private const int MaxCachedNodeEntries = 1024;
     private readonly ConcurrentDictionary<Guid, (string? Path, GraphDocument Doc)> _documents = new();
     private readonly ConcurrentDictionary<Guid, StoredProposal> _proposals = new();
 
@@ -253,7 +321,7 @@ public sealed class GraphApplication
         var roots = (allowedRoots ?? Array.Empty<string>())
             .Where(r => !string.IsNullOrWhiteSpace(r))
             .Select(NormalizeDirectory)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .ToArray();
         _allowedRoots = roots.Length > 0 ? roots : new[] { NormalizeDirectory(Directory.GetCurrentDirectory()) };
     }
@@ -282,9 +350,10 @@ public sealed class GraphApplication
             throw new GraphException($"Недопустимый путь «{path}».", "invalid_arguments");
         }
 
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         bool allowed = _allowedRoots.Any(root =>
-            candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(candidate, root, StringComparison.OrdinalIgnoreCase));
+            candidate.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar, comparison) ||
+            string.Equals(candidate, root, comparison));
         if (!allowed)
             throw new GraphException("Доступ к пути запрещён политикой безопасности.", "access_denied");
 
@@ -313,7 +382,13 @@ public sealed class GraphApplication
         {
             string source = LoadJsonInput(path, json);
             var doc = GraphDocument.Parse(source);
-            return new ValidationReport(doc.Diagnostics.Count == 0, doc.Nodes.Count, doc.Outputs.Count, doc.Diagnostics);
+            return new ValidationReport(doc.Diagnostics.Count == 0, doc.Nodes.Count, doc.Outputs.Count, doc.Diagnostics)
+            {
+                IsPartial = doc.Result?.IsPartial == true,
+                FrozenNodes = doc.Result?.FrozenNodes ?? Array.Empty<string>(),
+                BlockedNodes = doc.Result?.BlockedNodes ?? Array.Empty<string>(),
+                SuppressedOutputs = doc.Result?.SuppressedOutputs ?? Array.Empty<string>()
+            };
         }
         catch (GraphException ex) when (ex.Code is "access_denied" or "file_not_found" or "file_too_large" or "invalid_arguments")
         {
@@ -333,12 +408,12 @@ public sealed class GraphApplication
         string? path = null,
         string? json = null,
         CancellationToken cancellationToken = default,
-        Action<int, int, string>? onProgress = null)
+        Action<int, int, string>? onProgress = null,
+        bool useCache = false)
     {
         try
         {
-            string source = LoadJsonInput(path, json);
-            var result = GraphEngine.Evaluate(source, cache: null, cancellationToken, onProgress);
+            var result = EvaluateResult(path, json, cancellationToken, onProgress, useCache);
             var nodes = result.Nodes.Select(n => new NodeEvaluationDto(
                 n.Id, n.Type, n.ValueType, n.Label, n.DurationMs, n.FromCache, n.Inputs)).ToArray();
             var lines = result.Lines.Select(ToDto).ToArray();
@@ -364,6 +439,25 @@ public sealed class GraphApplication
                 Polylines3D = polylines3,
                 Boxes3D = boxes3,
                 Extrusions3D = extrusions3,
+                Splines = result.Splines,
+                Arcs3D = result.Arcs3D,
+                SolidOperations = result.Solids3D,
+                Solids3D = result.Solids3D.Select(SolidToDto).ToArray(),
+                Texts = result.Texts,
+                Dimensions = result.Dimensions,
+                Hatches = result.Hatches,
+                Blocks = result.Blocks,
+                GeometryRecipes = result.GeometryRecipes.Select(r => new GeometryRecipeDescriptor(r.Id,
+                    r.Recipe.Operation.ToString(), r.Recipe.SourceFidelity.ToString(), r.Recipe.Parameters.Count,
+                    r.Recipe.Parameters.Take(64).ToArray(), r.Recipe.Operands.Select(o => o.Operation.ToString()).ToArray())).ToArray(),
+                NativeRecipeOutputs = result.GeometryRecipes,
+                GeometryMeshes = result.GeometryMeshes.Select(m=>new GeometryMeshDescriptor(m.Id,m.Mesh.Positions.Count/3,m.Mesh.TriangleCount)).ToArray(),
+                MeshOutputs = result.GeometryMeshes,
+                NativeEvaluationStatus = result.GeometryRecipes.Count > 0 ? "native_required" : "not_requested",
+                IsPartial = result.IsPartial,
+                FrozenNodes = result.FrozenNodes,
+                BlockedNodes = result.BlockedNodes,
+                SuppressedOutputs = result.SuppressedOutputs,
                 TotalVolume = result.TotalVolume
             };
         }
@@ -387,6 +481,41 @@ public sealed class GraphApplication
         }
     }
 
+    private static SolidEvaluationDto SolidToDto(SolidOp3 solid) =>
+        new(solid.Id, solid.Operation.ToString(), solid.EstimatedVolume, solid.BoundsMin, solid.BoundsMax,
+            solid.Operands.Select(o => o switch
+            {
+                Box3 b => new SolidOperandRef(b.Id, "Box3D"),
+                Extrusion3 e => new SolidOperandRef(e.Id, "Extrusion3D"),
+                SolidOp3 so => new SolidOperandRef(so.Id, "SolidOp3D"),
+                _ => new SolidOperandRef("", "unsupported")
+            }).ToArray(), solid.ProfileA, solid.ProfileB, solid.ElevationA, solid.ElevationB, solid.Spine, solid.Bim);
+
+    private GraphResult EvaluateResult(string? path, string? json, CancellationToken cancellationToken,
+        Action<int, int, string>? onProgress = null, bool useCache = false)
+    {
+        string source = LoadJsonInput(path, json);
+        // Opt-in cache for repeat/incremental MCP evaluation; keep only a bounded generation.
+        // An in-flight call retains its own cache object if another call retires the generation.
+        var cache = useCache ? Volatile.Read(ref _evaluationCache) : null;
+        try { return GraphEngine.Evaluate(source, cache, cancellationToken, onProgress); }
+        finally
+        {
+            if (cache != null && cache.Count >= MaxCachedNodeEntries)
+                Interlocked.CompareExchange(ref _evaluationCache, new GraphEvaluationCache(), cache);
+        }
+    }
+
+    public TabularData TableFromBim(string? path = null, string? json = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = EvaluateResult(path, json, cancellationToken);
+        result.RequireComplete("BIM table");
+        if (result.HasUnmaterializedGeometry)
+            throw new GraphException("Спецификация содержит нативные рецепты или сетки без рассчитанных BIM-метаданных; неполная таблица запрещена.", "geometry_kernel_required");
+        return TableExchange.FromGraphResult(result);
+    }
+
     public PreviewReport PreviewGraph(
         string? path = null,
         string? json = null,
@@ -400,12 +529,15 @@ public sealed class GraphApplication
                 eval.Diagnostics.FirstOrDefault()?.Message ?? "Ошибка графа.", null, eval.Diagnostics);
 
         var bounds = ComputeBounds(eval.Lines, eval.Circles, eval.Arcs, eval.Polylines);
-        int count3d = eval.Lines3D.Count + eval.Polylines3D.Count + eval.Boxes3D.Count + eval.Extrusions3D.Count;
-        int totalObjects = eval.Lines.Count + eval.Circles.Count + eval.Arcs.Count + eval.Polylines.Count + count3d;
-        if (bounds == null && count3d == 0)
+        int count3d = eval.Lines3D.Count + eval.Polylines3D.Count + eval.Boxes3D.Count + eval.Extrusions3D.Count
+            + eval.Arcs3D.Count + eval.Solids3D.Count;
+        int totalObjects = eval.Lines.Count + eval.Circles.Count + eval.Arcs.Count + eval.Polylines.Count + count3d
+            + eval.Splines.Count + eval.Texts.Count + eval.Dimensions.Count + eval.Hatches.Count + eval.Blocks.Count + eval.GeometryRecipes.Count + eval.GeometryMeshes.Count;
+        if (totalObjects == 0)
             return new PreviewReport(true, eval.Nodes.Count, eval.Lines, null,
-                $"Узлов {eval.Nodes.Count}, объектов 0", null, Array.Empty<Diagnostic>(),
-                eval.Circles, eval.Arcs, eval.Polylines);
+                $"Узлов {eval.Nodes.Count}, объектов 0{(eval.IsPartial ? " (частичный результат Freeze)" : "")}", null, Array.Empty<Diagnostic>(),
+                eval.Circles, eval.Arcs, eval.Polylines) { Evaluation = eval, GeometryRecipes = eval.GeometryRecipes, GeometryMeshes = eval.GeometryMeshes, NativeEvaluationStatus = eval.NativeEvaluationStatus,
+                IsPartial = eval.IsPartial, FrozenNodes = eval.FrozenNodes, BlockedNodes = eval.BlockedNodes, SuppressedOutputs = eval.SuppressedOutputs };
 
         var parts = new List<string>();
         if (eval.Lines.Count > 0) parts.Add($"отрезков {eval.Lines.Count}");
@@ -416,12 +548,22 @@ public sealed class GraphApplication
         if (eval.Polylines3D.Count > 0) parts.Add($"полилиний 3D {eval.Polylines3D.Count}");
         if (eval.Boxes3D.Count > 0) parts.Add($"Box3D {eval.Boxes3D.Count}");
         if (eval.Extrusions3D.Count > 0) parts.Add($"Extrude3D {eval.Extrusions3D.Count}");
+        if (eval.Splines.Count > 0) parts.Add($"сплайнов {eval.Splines.Count}");
+        if (eval.Arcs3D.Count > 0) parts.Add($"дуг 3D {eval.Arcs3D.Count}");
+        if (eval.Solids3D.Count > 0) parts.Add($"операций над телами {eval.Solids3D.Count} (приблизительно)");
+        if (eval.Texts.Count > 0) parts.Add($"текстов {eval.Texts.Count}");
+        if (eval.Dimensions.Count > 0) parts.Add($"размеров {eval.Dimensions.Count}");
+        if (eval.Hatches.Count > 0) parts.Add($"штриховок {eval.Hatches.Count}");
+        if (eval.Blocks.Count > 0) parts.Add($"блоков {eval.Blocks.Count}");
+        if (eval.GeometryRecipes.Count > 0) parts.Add($"рецептов B-Rep {eval.GeometryRecipes.Count} (ожидают нативную геометрию)");
+        if (eval.GeometryMeshes.Count > 0) parts.Add($"сеток {eval.GeometryMeshes.Count} (тесселированная геометрия)");
         string dims = bounds != null ? $" ({Fmt(bounds.Width)} × {Fmt(bounds.Height)})" : "";
-        string vol = eval.TotalVolume > 0 ? $", объём {Fmt(eval.TotalVolume)}" : "";
-        var summary = $"Узлов {eval.Nodes.Count}, {(parts.Count > 0 ? string.Join(", ", parts) : $"объектов {totalObjects}")}{dims}{vol}";
+        string vol = eval.TotalVolume > 0 ? $", {(eval.HasEstimatedVolumes ? "оценка объёма" : "объём")} {Fmt(eval.TotalVolume)}" : "";
+        var summary = $"Узлов {eval.Nodes.Count}, {(parts.Count > 0 ? string.Join(", ", parts) : $"объектов {totalObjects}")}{dims}{vol}{(eval.IsPartial ? " (частичный результат Freeze)" : "")}";
         string? svg = includeSvg && bounds != null ? RenderSvg(eval.Lines, eval.Circles, eval.Arcs, eval.Polylines, bounds) : null;
         return new PreviewReport(true, eval.Nodes.Count, eval.Lines, bounds, summary, svg, Array.Empty<Diagnostic>(),
-            eval.Circles, eval.Arcs, eval.Polylines);
+            eval.Circles, eval.Arcs, eval.Polylines) { Evaluation = eval, GeometryRecipes = eval.GeometryRecipes, GeometryMeshes = eval.GeometryMeshes, NativeEvaluationStatus = eval.NativeEvaluationStatus,
+                IsPartial = eval.IsPartial, FrozenNodes = eval.FrozenNodes, BlockedNodes = eval.BlockedNodes, SuppressedOutputs = eval.SuppressedOutputs };
     }
 
     public ProposalReport ProposeChanges(
@@ -776,7 +918,7 @@ public sealed class GraphApplication
     private static string NormalizeDirectory(string dir)
     {
         string full = Path.GetFullPath(dir);
-        return full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return Path.TrimEndingDirectorySeparator(full);
     }
 
     private static BimDto? ToBim(BimMetadata? b) =>

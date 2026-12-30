@@ -173,7 +173,8 @@ public sealed record CadPreviewEntity(
     double? PatternScale = null,
     string? BlockName = null,
     CadPoint3? BoundsMin3 = null,
-    CadPoint3? BoundsMax3 = null);
+    CadPoint3? BoundsMax3 = null,
+    CadSyncEntity? SolidRecipe = null);
 
 public sealed record CadPreviewShowParams(
     string? ExpectedDocumentId,

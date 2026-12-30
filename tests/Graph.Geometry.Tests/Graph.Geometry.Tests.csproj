@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../src/Graph.Geometry.Basic/Graph.Geometry.Basic.csproj" /><ProjectReference Include="../../src/Graph.Geometry.Worker/Graph.Geometry.Worker.csproj" /></ItemGroup>
+</Project>

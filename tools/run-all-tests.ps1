@@ -14,7 +14,7 @@ $suites = @(
     'Graph.Tests', 'Graph.CadBridge.Tests', 'Graph.Cli.Tests',
     'Graph.Editing.Tests', 'Graph.Editor.Wpf.Tests', 'Graph.Mcp.Server.Tests',
     'Graph.Session.Tests', 'Graph.Extensions.Tests', 'Graph.3dBim.Tests',
-    'Graph.Reliability.Tests', 'Graph.Release.Tests'
+    'Graph.Reliability.Tests', 'Graph.Release.Tests', 'Graph.Geometry.Tests', 'Graph.Preview.Tests'
 )
 $results = @(Push-Location -LiteralPath $repo
     try {

@@ -41,6 +41,7 @@ internal sealed class Draft
                 case SetBoolean sb: touched.Add(sb.Id); break;
                 case SetString ss: touched.Add(ss.Id); break;
                 case SetManualSettings sm: touched.Add(sm.Id); break;
+                case SetFrozen sf: touched.Add(sf.Id); break;
                 case SetLacing sl: touched.Add(sl.Id); break;
                 case SetInputLevel sil: touched.Add(sil.Id); break;
                 case Connect c: touched.Add(c.Target); break;
@@ -108,7 +109,7 @@ internal sealed class Draft
         if (diagnostics.Count > 0)
             return new(nodes, outputs, null, diagnostics.AsReadOnly(), IsStale: false, Watch: null);
 
-        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs, n.BoolValue, n.StringValue, n.Manual, n.Lacing, n.InputLevels));
+        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs, n.BoolValue, n.StringValue, n.Manual, n.Lacing, n.InputLevels, n.Frozen));
         var trace = new Dictionary<string, EvaluatedNode>(StringComparer.Ordinal);
         try
         {
@@ -200,6 +201,10 @@ internal sealed class Draft
                     throw new GraphException("Требуются параметры ручного запуска.", "invalid_manual_node", setManual.Id);
                 setManual.Settings.Validate(manualNode.Type, manualNode.Id);
                 _nodes[setManual.Id] = manualNode with { Manual = setManual.Settings };
+                break;
+
+            case SetFrozen setFrozen:
+                _nodes[setFrozen.Id] = Get(setFrozen.Id) with { Frozen = setFrozen.Frozen };
                 break;
 
             case SetLacing setLacing:

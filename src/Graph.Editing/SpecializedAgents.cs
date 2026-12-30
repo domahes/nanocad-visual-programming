@@ -139,6 +139,8 @@ public static class BimAuditorAgent
 {
     public static BimAuditReport Audit(GraphResult result)
     {
+        result.RequireComplete("Аудит BIM");
+        if (result.HasUnmaterializedGeometry) throw new GraphException("Требуется материализация точной геометрии; неполная BIM-таблица запрещена.","geometry_kernel_required");
         var all = new List<(string Id, double Length, double Volume, BimMetadata? Bim)>();
         foreach (var l in result.Lines) all.Add((l.Id, GeometryOps.Length(l), 0, l.Bim));
         foreach (var c in result.Circles) all.Add((c.Id, GeometryOps.Length(c), 0, c.Bim));

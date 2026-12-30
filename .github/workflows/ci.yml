@@ -18,8 +18,9 @@ jobs:
         with:
           dotnet-version: 6.0.x
 
-      - name: Build solution (Release)
-        run: dotnet build NanoCadVisualProgramming.sln -c Release --nologo
+      - name: Build managed solution (Release)
+        shell: pwsh
+        run: ./tools/build-sdk.ps1 -OutDir artifacts/ci
 
       - name: Run all test suites
         shell: pwsh

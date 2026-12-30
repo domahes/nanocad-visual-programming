@@ -5,9 +5,12 @@ using Graph.Core;
 
 namespace Graph.Editing;
 
-public sealed record GeometryCount(int Lines, int Circles, int Arcs, int Polylines, int Solids3D = 0, int Lines3D = 0)
+public sealed record GeometryCount(int Lines, int Circles, int Arcs, int Polylines, int Solids3D = 0, int Lines3D = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int Recipes = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int Meshes = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int OtherGeometry = 0)
 {
-    public int Total => Lines + Circles + Arcs + Polylines + Solids3D + Lines3D;
+    public int Total => Lines + Circles + Arcs + Polylines + Solids3D + Lines3D + Recipes + Meshes + OtherGeometry;
 }
 
 public sealed record GeometryDiff(
@@ -61,8 +64,17 @@ public static class GraphDiffBuilder
              b.Value != afterMap[id].Value ||
              b.BoolValue != afterMap[id].BoolValue ||
              b.StringValue != afterMap[id].StringValue ||
-             b.Manual != afterMap[id].Manual))
+             b.Manual != afterMap[id].Manual ||
+             b.Lacing != afterMap[id].Lacing ||
+             b.Frozen != afterMap[id].Frozen ||
+             !LevelsEqual(b.InputLevels, afterMap[id].InputLevels)))
             .OrderBy(x => x, StringComparer.Ordinal).ToArray();
+
+        static bool LevelsEqual(IReadOnlyDictionary<string, InputLevelSpec>? a, IReadOnlyDictionary<string, InputLevelSpec>? b)
+        {
+            if ((a?.Count ?? 0) != (b?.Count ?? 0)) return false;
+            return a == null || a.All(kv => b != null && b.TryGetValue(kv.Key,out var other) && other == kv.Value);
+        }
 
         static HashSet<string> LinksOf(IReadOnlyList<EditorNode> list) =>
             list.SelectMany(n => n.Inputs.Select(kv => $"{kv.Value}->{n.Id}.{kv.Key}"))
@@ -88,8 +100,9 @@ public static class GraphDiffBuilder
             ? new GeometryCount(0, 0, 0, 0)
             : new GeometryCount(
                 r.Lines.Count, r.Circles.Count, r.Arcs.Count, r.Polylines.Count,
-                r.Boxes3D.Count + r.Extrusions3D.Count,
-                r.Lines3D.Count + r.Polylines3D.Count);
+                r.Boxes3D.Count + r.Extrusions3D.Count + r.Solids3D.Count,
+                r.Lines3D.Count + r.Polylines3D.Count + r.Arcs3D.Count, r.GeometryRecipes.Count,r.GeometryMeshes.Count,
+                r.Splines.Count+r.Texts.Count+r.Dimensions.Count+r.Hatches.Count+r.Blocks.Count);
 
         static BoundsDto? BoundsOf(GraphResult? r) => r == null
             ? null
@@ -129,6 +142,10 @@ public static class GraphDiffBuilder
         foreach (var node in target.Nodes.Values)
         {
             commands.Add(new AddNode(node.Id, node.Type, node.Value, node.BoolValue, node.StringValue, node.Manual));
+            if (node.Lacing != LacingMode.Auto) commands.Add(new SetLacing(node.Id, node.Lacing));
+            if (node.InputLevels != null)
+                foreach (var (port,spec) in node.InputLevels) commands.Add(new SetInputLevel(node.Id,port,spec));
+            if (node.Frozen) commands.Add(new SetFrozen(node.Id,true));
             if (NodeCatalog.IsOutputType(node.Type))
                 commands.Add(new SetOutput(node.Id, false));
         }

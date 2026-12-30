@@ -33,10 +33,10 @@ internal sealed class GraphCanvas : Surface
     private const double W = Workspace.Width, H = Workspace.Height;
     private const double SocketY = 79, FirstY = 63, Gap = 32;
     private static readonly Brush Body = Ink("222732"), Frame = Ink("424B5A"), InputFill = Ink("181D26");
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Geometry> Symbols = new(StringComparer.Ordinal);
-    private static Geometry SymbolOf(string type) => Symbols.GetOrAdd(type, t =>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Windows.Media.Geometry> Symbols = new(StringComparer.Ordinal);
+    private static System.Windows.Media.Geometry SymbolOf(string type) => Symbols.GetOrAdd(type, t =>
     {
-        var g = Geometry.Parse(Glyph(t));
+        var g = System.Windows.Media.Geometry.Parse(Glyph(t));
         if (g.CanFreeze) g.Freeze();
         return g;
     });
@@ -47,6 +47,13 @@ internal sealed class GraphCanvas : Surface
     private IReadOnlyList<string> outputs = Array.Empty<string>();
     internal bool Reviewing { get; private set; }
     private Dictionary<string, string> values = new();
+    private Dictionary<string, double> durations = new(StringComparer.Ordinal);
+    private HashSet<string> addedNodes = new(StringComparer.Ordinal), modifiedNodes = new(StringComparer.Ordinal), addedLinks = new(StringComparer.Ordinal);
+    private string[] removedNodes = Array.Empty<string>();
+    private bool heatmap, hideRelayWires;
+    private HashSet<string> blockedNodes = new(StringComparer.Ordinal);
+    internal bool Heatmap { get => heatmap; set { heatmap = value; InvalidateVisual(); } }
+    internal bool HideRelayWires { get => hideRelayWires; set { hideRelayWires = value; InvalidateVisual(); } }
     private string? selected;
     private readonly HashSet<string> selectedNodes = new(StringComparer.Ordinal);
     public IReadOnlyCollection<string> SelectedNodes => selectedNodes;
@@ -77,6 +84,11 @@ internal sealed class GraphCanvas : Surface
         bool reviewing = preview != null && preview == workspace.PendingProposal?.Preview;
         if (state != workspace || reviewing != Reviewing) CancelDrag();
         Reviewing = reviewing;
+        var diff = reviewing ? workspace.PendingProposal?.Diff : null;
+        addedNodes = new HashSet<string>(diff?.AddedNodes ?? Array.Empty<string>(), StringComparer.Ordinal);
+        modifiedNodes = new HashSet<string>(diff?.ModifiedNodes ?? Array.Empty<string>(), StringComparer.Ordinal);
+        addedLinks = new HashSet<string>(diff?.AddedLinks ?? Array.Empty<string>(), StringComparer.Ordinal);
+        removedNodes = diff?.RemovedNodes.ToArray() ?? Array.Empty<string>();
         state = workspace;
         selected = selection;
         selectedNodes.RemoveWhere(id => !workspace.Positions.ContainsKey(id));
@@ -97,6 +109,9 @@ internal sealed class GraphCanvas : Surface
         diagnostics = preview == null ? state.Graph.Diagnostics : preview.Diagnostics;
         var result = preview == null ? state.Graph.Result : preview.Result;
         var watch = preview?.Watch ?? state.Graph.Watch;
+        blockedNodes = new HashSet<string>(result?.BlockedNodes ?? Array.Empty<string>(),StringComparer.Ordinal);
+        durations = result?.Nodes.ToDictionary(n=>n.Id,n=>n.DurationMs,StringComparer.Ordinal)
+            ?? watch?.ToDictionary(kv=>kv.Key,kv=>kv.Value.DurationMs,StringComparer.Ordinal) ?? new Dictionary<string,double>(StringComparer.Ordinal);
         if (result != null)
             values = result.Nodes.ToDictionary(n => n.Id, n => n.Label);
         else if (watch != null && watch.Count > 0)
@@ -390,8 +405,9 @@ internal sealed class GraphCanvas : Surface
                 var end = Input(target.Id, port, i++).Position;
                 if (!target.Inputs.TryGetValue(port, out var source)) continue;
                 bool active = source == selected || target.Id == selected;
+                if (hideRelayWires && !Reviewing && !active && (target.Type == "Relay" || types[source] == "Relay")) continue;
                 dc.PushOpacity(active ? .98 : .6);
-                Wire(dc, Output(source).Position, end, Accent(types[source]), active ? 2.5 : 1.9);
+                Wire(dc, Output(source).Position, end, addedLinks.Contains($"{source}->{target.Id}.{port}") ? Green : Accent(types[source]), active ? 2.5 : 1.9);
                 dc.Pop();
             }
         }
@@ -403,6 +419,12 @@ internal sealed class GraphCanvas : Surface
             else Wire(dc, mouse, a, Text, 2);
         }
         dc.Pop();
+        if (Reviewing)
+        {
+            Caption(dc, "DIFF: зелёный + · фиолетовый ~ · красный -", 8, 42, 12, Purple, ActualWidth - 16, bold: true);
+            if (removedNodes.Length > 0)
+                Caption(dc, "Удалены: " + string.Join(", ", removedNodes), 8, 59, 11, Red, ActualWidth - 16);
+        }
     }
 
     private void Wire(DrawingContext dc, Point a, Point b, Brush color, double thickness)
@@ -435,7 +457,11 @@ internal sealed class GraphCanvas : Surface
         dc.PushTransform(new TranslateTransform(p.X, p.Y));
         bool chosen = selected == node.Id || selectedNodes.Contains(node.Id);
         var color = Accent(node.Type);
-        var edge = diagnostics.Any(d => d.NodeId == node.Id) ? Red : chosen ? Gold : Frame;
+        var edge = diagnostics.Any(d => d.NodeId == node.Id) ? Red : chosen ? Gold
+            : addedNodes.Contains(node.Id) ? Green : modifiedNodes.Contains(node.Id) ? Purple : Frame;
+        if (heatmap && !Reviewing && !chosen && !diagnostics.Any(d => d.NodeId == node.Id)
+            && durations.TryGetValue(node.Id,out double ms) && ms > 0)
+            edge = ms >= 10 ? Red : ms >= 1 ? Gold : Green;
         var rect = new Rect(0, 0, W, cardH);
         dc.DrawRoundedRectangle(Shadow, null, new Rect(0, 4, W, cardH), 9, 9);
         dc.DrawRoundedRectangle(Body, new Pen(edge, chosen ? 2 : 1.1), rect, 9, 9);
@@ -443,6 +469,11 @@ internal sealed class GraphCanvas : Surface
         dc.DrawGeometry(null, new Pen(color, 1.9), SymbolOf(node.Type));
         dc.Pop();
         Caption(dc, node.Id, 37, 20, 14, Text, 82, true);
+        if (node.Frozen || blockedNodes.Contains(node.Id)) Caption(dc, node.Frozen ? "FREEZE" : "BLOCK", 38, 36, 8.5, Blue, 54, bold:true);
+        if (state.HiddenPreviewNodes.Contains(node.Id))
+            Caption(dc, "◉×", 4, 36, 8.5, Muted, 22, bold:true);
+        if (heatmap && durations.TryGetValue(node.Id, out double elapsed))
+            Caption(dc, elapsed.ToString("0.###", CultureInfo.InvariantCulture) + "ms", 133, 36, 8.5, edge, 66, align: TextAlignment.Right);
         Caption(dc, node.Type, 118, 21, 11, color, 84, align: TextAlignment.Right);
         dc.DrawLine(new Pen(Line, 1), new Point(1, 41), new Point(W - 1, 41));
 

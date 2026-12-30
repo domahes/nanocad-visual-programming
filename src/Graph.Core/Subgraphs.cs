@@ -30,6 +30,17 @@ public static class Subgraphs
         lock (Loaded) return Loaded.TryGetValue(type, out var plan) ? plan.Defaults : NoDefaults;
     }
 
+    /// <summary>Return an immutable source snapshot for editing a new version.
+    /// The loaded definition itself remains unchanged and process-local.</summary>
+    public static bool TryGetBodyJson(string type, out string? json)
+    {
+        lock (Loaded)
+        {
+            if (Loaded.TryGetValue(type, out var plan)) { json = plan.Definition.Body; return true; }
+            json = null; return false;
+        }
+    }
+
     /// <summary>Expose literal nodes as parameters. The host decides when to import the saved file.</summary>
     public static void Save(string path, string id, string name, string graphJson)
     {
@@ -274,6 +285,7 @@ public static class Subgraphs
         {
             throw new GraphException($"Подграф «{ctx.Id}» — {e.Message}", e.Code, ctx.Id);
         }
+        if (result.IsPartial) throw new GraphException($"Подграф «{ctx.Id}» содержит Freeze; его выход неполон.", "graph_partial", ctx.Id);
         var values = result.Nodes.ToDictionary(n => n.Id, n => n.Value!);
         var geometry = new List<object>();
         foreach (var port in plan.Definition.Outputs)

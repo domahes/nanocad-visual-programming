@@ -1,0 +1,20 @@
+{
+  "parameters": [
+    {
+      "nodeId": "half",
+      "values": [
+        40,
+        60,
+        80
+      ]
+    }
+  ],
+  "objectives": [
+    {
+      "nodeId": "span",
+      "maximize": false
+    }
+  ],
+  "method": "grid",
+  "samples": 3
+}

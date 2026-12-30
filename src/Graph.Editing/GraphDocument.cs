@@ -49,6 +49,7 @@ public sealed class GraphDocument
         foreach (var node in graph.Nodes.Values)
         {
             commands.Add(new AddNode(node.Id, node.Type, node.Value, node.BoolValue, node.StringValue, node.Manual));
+            if (node.Frozen) commands.Add(new SetFrozen(node.Id, true));
             if (node.Lacing != LacingMode.Auto) commands.Add(new SetLacing(node.Id, node.Lacing));
             if (node.InputLevels != null)
                 foreach (var (port, spec) in node.InputLevels)
@@ -100,11 +101,11 @@ public sealed class GraphDocument
         var nodes = preview.Nodes.Select(n =>
         {
             var desc = NodeCatalog.Describe(n.Type);
-            if (desc.HasNumericValue) return (object)new { id = n.Id, type = n.Type, value = n.Value };
-            if (desc.HasBooleanValue) return new { id = n.Id, type = n.Type, value = n.BoolValue };
-            if (desc.HasStringValue) return new { id = n.Id, type = n.Type, value = n.StringValue };
-            if (ManualNodeSettings.IsManual(n.Type)) return new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() };
-            if (n.Lacing == LacingMode.Auto && (n.InputLevels == null || n.InputLevels.Count == 0))
+            if (desc.HasNumericValue) return n.Frozen ? (object)new { id = n.Id, type = n.Type, value = n.Value, frozen = true } : new { id = n.Id, type = n.Type, value = n.Value };
+            if (desc.HasBooleanValue) return n.Frozen ? (object)new { id = n.Id, type = n.Type, value = n.BoolValue, frozen = true } : new { id = n.Id, type = n.Type, value = n.BoolValue };
+            if (desc.HasStringValue) return n.Frozen ? (object)new { id = n.Id, type = n.Type, value = n.StringValue, frozen = true } : new { id = n.Id, type = n.Type, value = n.StringValue };
+            if (ManualNodeSettings.IsManual(n.Type)) return n.Frozen ? (object)new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings(), frozen = true } : new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() };
+            if (!n.Frozen && n.Lacing == LacingMode.Auto && (n.InputLevels == null || n.InputLevels.Count == 0))
                 return new { id = n.Id, type = n.Type, inputs = n.Inputs };
             var obj = new Dictionary<string, object>
             {
@@ -112,6 +113,7 @@ public sealed class GraphDocument
                 ["type"] = n.Type,
                 ["inputs"] = n.Inputs
             };
+            if (n.Frozen) obj["frozen"] = true;
             if (n.Lacing != LacingMode.Auto)
                 obj["lacing"] = LacingCodec.Format(n.Lacing);
             if (n.InputLevels is { Count: > 0 } lvls)

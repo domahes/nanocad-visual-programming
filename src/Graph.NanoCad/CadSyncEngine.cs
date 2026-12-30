@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Graph.CadBridge;
@@ -190,7 +191,11 @@ internal static class CadSyncEngine
             SolidOp: so.Operation.ToString(),
             BoundsMin3: new CadPoint3(so.BoundsMin.X, so.BoundsMin.Y, so.BoundsMin.Z),
             BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z),
-            Operands: ops.Count > 0 ? ops : null);
+            Operands: ops.Count > 0 ? ops : null,
+            ProfileB: so.ProfileB?.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+            ElevationB: so.ElevationB,
+            Spine: so.Spine?.Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray(),
+            GeometryQuality: "estimated_preview_only");
     }
 
     public static CadChangePlan Plan(
@@ -628,36 +633,121 @@ internal static class CadSyncEngine
         }
     }
 
+    // Never convert an unsupported solid or a failed native boolean to a bounding box.
+    // The caller is inside a transaction: throwing preserves the drawing and its bindings.
     internal static Solid3d CreateSolidOp(Database? db, CadSyncEntity target)
     {
-        if (target.Operands is { Count: 2 } ops &&
-            target.SolidOp is "Union" or "Subtract" or "Intersect")
+        Solid3d? solid = null;
+        try
         {
-            try
+            if (target.Operands is { Count: 2 } ops && target.SolidOp is "Union" or "Subtract" or "Intersect")
             {
-                var sa = BuildOperandSolid(db, ops[0]);
-                using var sb = BuildOperandSolid(db, ops[1]);
-                var opType = target.SolidOp switch
+                solid = BuildOperandSolid(db, ops[0]);
+                using var rhs = BuildOperandSolid(db, ops[1]);
+                var operation = target.SolidOp switch
                 {
                     "Union" => BooleanOperationType.BoolUnite,
                     "Subtract" => BooleanOperationType.BoolSubtract,
                     _ => BooleanOperationType.BoolIntersect
                 };
-                sa.BooleanOperation(opType, sb);
-                return sa;
+                solid.BooleanOperation(operation, rhs);
             }
-            catch
+            else if (target.SolidOp is "Loft" or "Sweep")
             {
-                // Fallback to exact AABB solid if host solid kernel rejects degenerate operand.
+                solid = new Solid3d();
+                if (db != null) solid.SetDatabaseDefaults(db);
+                if (target.SolidOp == "Loft") BuildLoftIntoSolid(solid, target);
+                else BuildSweepIntoSolid(solid, target);
             }
+            else
+                throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest,
+                    $"Неподдерживаемая операция над телом '{target.OutputId}': {target.SolidOp}.");
+            double volume = solid.MassProperties.Volume;
+            if (!double.IsFinite(volume) || volume <= 0)
+                throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest,
+                    $"Нативное ядро не вернуло объёмное тело '{target.OutputId}'.");
+            return solid;
         }
-        var min = target.BoundsMin3 ?? new CadPoint3(0, 0, 0);
-        var max = target.BoundsMax3 ?? new CadPoint3(min.X + 1, min.Y + 1, min.Z + 1);
-        return CreateBoxSolid(db, new CadSyncEntity(target.OutputId, "Box3D", target.Layer,
-            Origin3: min,
-            Width: Math.Max(0.01, max.X - min.X),
-            Depth: Math.Max(0.01, max.Y - min.Y),
-            Height: Math.Max(0.01, max.Z - min.Z)));
+        catch (CadBridgeException) { solid?.Dispose(); throw; }
+        catch (Exception ex)
+        {
+            solid?.Dispose();
+            throw new CadBridgeException(CadBridgeErrorCodes.TransactionFailed,
+                $"Нативное построение '{target.OutputId}' ({target.SolidOp}) не выполнено; AABB-подмена запрещена.", ex);
+        }
+    }
+
+    private static Teigha.DatabaseServices.Polyline BuildClosedProfile(IReadOnlyList<CadPoint2> points, double elevation)
+    {
+        if (points.Count < 3 || !double.IsFinite(elevation) || points.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y)))
+            throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest, "Недопустимый контур тела.");
+        var profile = new Teigha.DatabaseServices.Polyline(points.Count) { Normal = Vector3d.ZAxis, Elevation = elevation };
+        try
+        {
+            for (int i = 0; i < points.Count; i++) profile.AddVertexAt(i, new Point2d(points[i].X, points[i].Y), 0, 0, 0);
+            profile.Closed = true;
+            return profile;
+        }
+        catch { profile.Dispose(); throw; }
+    }
+
+    // nanoCAD editions/SDK revisions differ in optional Spatial modelling APIs.
+    // Match only the documented Entity[]/Entity overload; if absent refuse rather than guessing.
+    private static void BuildLoftIntoSolid(Solid3d solid, CadSyncEntity target)
+    {
+        if (target.Points is not { Count: >= 3 } a || target.ProfileB is not { Count: >= 3 } b ||
+            target.Elevation is not double za || target.ElevationB is not double zb || Math.Abs(za - zb) <= 1e-9)
+            throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest, "Loft требует два замкнутых контура на разных отметках.");
+        using var p1 = BuildClosedProfile(a, za);
+        using var p2 = BuildClosedProfile(b, zb);
+        var method = FindSolidMethod("CreateLoftedSolid", "LoftOptions", typeof(Entity[]), typeof(Entity[]), typeof(Entity));
+        object? options = Activator.CreateInstance(method.GetParameters()[3].ParameterType);
+        if (options == null) throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable, "LoftOptions недоступен.");
+        try { method.Invoke(solid, new object?[] { new Entity[] { p1, p2 }, Array.Empty<Entity>(), null, options }); }
+        finally { (options as IDisposable)?.Dispose(); }
+    }
+
+    private static void BuildSweepIntoSolid(Solid3d solid, CadSyncEntity target)
+    {
+        if (target.Points is not { Count: >= 3 } points || target.Spine is not { Count: >= 2 } spine ||
+            spine.Any(p => !double.IsFinite(p.X) || !double.IsFinite(p.Y) || !double.IsFinite(p.Z)))
+            throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest, "Sweep требует замкнутый контур и непустой 3D-путь.");
+        using var profile = BuildClosedProfile(points, target.Elevation ?? 0);
+        using var path = BuildPolyline3d(new CadSyncEntity(target.OutputId, "Polyline3D", target.Layer, Points3: spine));
+        var method = FindSolidMethod("CreateSweptSolid", "SweepOptions", typeof(Entity), typeof(Entity));
+        Type optionsType = method.GetParameters()[2].ParameterType;
+        Type? builderType = optionsType.Assembly.GetType(optionsType.Namespace + ".SweepOptionsBuilder");
+        if (builderType == null) throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable, "SweepOptionsBuilder недоступен.");
+        object builder = Activator.CreateInstance(builderType) ?? throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable, "SweepOptionsBuilder недоступен.");
+        object? options = null;
+        try
+        {
+            var align = builderType.GetProperty("Align");
+            var convert = builderType.GetMethod("ToSweepOptions", Type.EmptyTypes);
+            if (align == null || !align.CanWrite || !align.PropertyType.IsEnum || convert == null)
+                throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable, "Нативное выравнивание Sweep недоступно.");
+            var alignment = Enum.GetNames(align.PropertyType).FirstOrDefault(n => n is "AlignSweepEntityToPath" or "kAlignSweepEntityToPath");
+            if (alignment == null) throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable, "Режим выравнивания Sweep недоступен.");
+            align.SetValue(builder, Enum.Parse(align.PropertyType, alignment));
+            options = convert.Invoke(builder, null);
+            if (options == null || !optionsType.IsInstanceOfType(options))
+                throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable, "SweepOptions недоступен.");
+            method.Invoke(solid, new object?[] { profile, path, options });
+        }
+        finally { (options as IDisposable)?.Dispose(); (builder as IDisposable)?.Dispose(); }
+    }
+
+    private static MethodInfo FindSolidMethod(string name, string optionType, params Type[] inputTypes)
+    {
+        var method = typeof(Solid3d).GetMethods(BindingFlags.Instance | BindingFlags.Public).FirstOrDefault(candidate =>
+        {
+            var parameters = candidate.GetParameters();
+            return candidate.Name == name && parameters.Length == inputTypes.Length + 1 &&
+                parameters[^1].ParameterType.Name == optionType &&
+                inputTypes.Select((type, i) => type == parameters[i].ParameterType).All(match => match);
+        });
+        return method ?? throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable,
+            $"Хост не поддерживает {name}; геометрия не изменена.");
     }
 
     private static Solid3d BuildOperandSolid(Database? db, CadSyncEntity op) => op.Type switch
@@ -671,9 +761,13 @@ internal static class CadSyncEngine
     internal static Solid3d CreateBoxSolid(Database? db, CadSyncEntity target)
     {
         var solid = new Solid3d();
-        if (db != null) solid.SetDatabaseDefaults(db);
-        BuildBoxIntoSolid(solid, target);
-        return solid;
+        try
+        {
+            if (db != null) solid.SetDatabaseDefaults(db);
+            BuildBoxIntoSolid(solid, target);
+            return solid;
+        }
+        catch { solid.Dispose(); throw; }
     }
 
     private static void BuildBoxIntoSolid(Solid3d solid, CadSyncEntity target)
@@ -704,9 +798,13 @@ internal static class CadSyncEngine
     internal static Solid3d CreateExtrusionSolid(Database? db, CadSyncEntity target)
     {
         var solid = new Solid3d();
-        if (db != null) solid.SetDatabaseDefaults(db);
-        BuildExtrusionIntoSolid(solid, target);
-        return solid;
+        try
+        {
+            if (db != null) solid.SetDatabaseDefaults(db);
+            BuildExtrusionIntoSolid(solid, target);
+            return solid;
+        }
+        catch { solid.Dispose(); throw; }
     }
 
     private static void BuildExtrusionIntoSolid(Solid3d solid, CadSyncEntity target)

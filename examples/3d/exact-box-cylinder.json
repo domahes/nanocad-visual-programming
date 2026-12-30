@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "nodes": [
+    {
+      "id": "zero",
+      "type": "Number",
+      "value": 0
+    },
+    {
+      "id": "side",
+      "type": "Number",
+      "value": 10
+    },
+    {
+      "id": "five",
+      "type": "Number",
+      "value": 5
+    },
+    {
+      "id": "minusOne",
+      "type": "Number",
+      "value": -1
+    },
+    {
+      "id": "radius",
+      "type": "Number",
+      "value": 2
+    },
+    {
+      "id": "cylinderHeight",
+      "type": "Number",
+      "value": 12
+    },
+    {
+      "id": "boxOrigin",
+      "type": "Point3D",
+      "inputs": {
+        "x": "zero",
+        "y": "zero",
+        "z": "zero"
+      }
+    },
+    {
+      "id": "cylinderOrigin",
+      "type": "Point3D",
+      "inputs": {
+        "x": "five",
+        "y": "five",
+        "z": "minusOne"
+      }
+    },
+    {
+      "id": "box",
+      "type": "Solid.Box",
+      "inputs": {
+        "origin": "boxOrigin",
+        "width": "side",
+        "depth": "side",
+        "height": "side"
+      }
+    },
+    {
+      "id": "cylinder",
+      "type": "Solid.Cylinder",
+      "inputs": {
+        "origin": "cylinderOrigin",
+        "radius": "radius",
+        "height": "cylinderHeight"
+      }
+    },
+    {
+      "id": "cut",
+      "type": "Solid.Subtract",
+      "inputs": {
+        "a": "box",
+        "b": "cylinder"
+      }
+    }
+  ],
+  "outputs": [
+    "cut"
+  ]
+}

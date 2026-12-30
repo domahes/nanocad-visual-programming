@@ -32,6 +32,7 @@ Write-Host "Release build and test logs: $run"
 
 $files = @(
     'Graph.Core.dll', 'Graph.Editing.dll', 'Graph.CadBridge.dll', 'Graph.Cli.dll',
+    'Graph.Geometry.Basic.dll', 'Graph.Geometry.Occt.dll', 'Graph.Geometry.Worker.dll', 'Graph.Geometry.Worker.runtimeconfig.json',
     'Graph.Cli.runtimeconfig.json', 'Graph.Mcp.Server.dll', 'Graph.Mcp.Server.runtimeconfig.json',
     'Graph.Editor.Wpf.dll', 'Graph.Editor.Wpf.runtimeconfig.json', 'Graph.NanoCad.dll',
     'Graph.NanoCad.Bim.dll', 'Start-Editor.cmd', 'extensions/SampleNodeLibrary.dll', 'extensions/nvp-package.json'
@@ -43,7 +44,7 @@ foreach ($file in $files) {
 }
 
 $docs = @('README.md', 'ROADMAP.md', 'docs/architecture.md', 'docs/compatibility-matrix.md',
-    'docs/roadmap-v2.0.md', 'docs/v2.0-benchmarks.md',
+    'docs/roadmap-v3.0.md', 'docs/roadmap-v3.0-acceptance-2026-12-30.md', 'docs/geometry-kernel.md', 'docs/ifc-tessellated-import.md', 'docs/data-tree-sweep-trust.md', 'docs/freeze-semantics.md', 'docs/roadmap-v2.0.md', 'docs/v2.0-benchmarks.md',
     'docs/release-v1.0.md', 'docs/skydive-v1.0.md', 'docs/editor.png', 'docs/truss.svg',
     'docs/task-v1.0.md', 'docs/v0.9-perf-report.md', 'docs/v0.8-agents-report.md',
     'docs/skydive-v0.2.1.md', 'docs/skydive-v0.4.2.md',

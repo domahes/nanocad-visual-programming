@@ -17,6 +17,10 @@ internal sealed partial class EditorView : DockPanel
 {
     private readonly GraphCanvas canvas = new();
     private readonly Projection projection = new();
+    private readonly ShadedViewport shaded;
+    private readonly IGeometryKernel? geometryKernel;
+    private bool showShaded;
+    private FrameworkElement shadeControls = null!;
     private readonly StackPanel properties = new();
     private readonly StackPanel watchPanel = new();
     private readonly StackPanel reviewDetails = new() { Visibility = Visibility.Collapsed };
@@ -57,9 +61,19 @@ internal sealed partial class EditorView : DockPanel
     private TextBox? idInput;
     private GraphDocument Document => workspace.Graph;
 
-    public EditorView(Workspace initial)
+    public EditorView(Workspace initial, IGeometryKernel? geometryKernel = null)
     {
         workspace = initial;
+        this.geometryKernel = geometryKernel;
+        shaded = new ShadedViewport(geometryKernel) { Visibility = Visibility.Collapsed };
+        shaded.NodePicked += id =>
+        {
+            if (!canvas.Reviewing && CommitNumber() && CommitRename())
+            {
+                Select(id, reveal: true);
+                cadLive.HighlightNodeInCad(Document.Result, id);
+            }
+        };
         Background = Ui.Panel;
         TextElement.SetFontFamily(this, Sans);
         UseLayoutRounding = true;
@@ -145,6 +159,7 @@ internal sealed partial class EditorView : DockPanel
         DockItem(bar, liveCadButton, Dock.Left);
         DockItem(bar, autoSyncButton, Dock.Left);
         DockItem(bar, Tool("module", "Менеджер пакетов расширений NVP (nvp-package.json)", OpenPackageManager, "Пакеты", Blue), Dock.Left);
+        DockItem(bar, Tool("play", "Открыть параметрическую форму NVP Player", OpenPlayer, "Player", Green), Dock.Left);
         export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
             "Экспорт JSON", Gold, Ink("413627"));
         export.Padding = new Thickness(14, 9, 14, 9);
@@ -285,7 +300,9 @@ internal sealed partial class EditorView : DockPanel
             }), Rule(true),
             Tool("subgraph", "Сгруппировать выбранные узлы (Ctrl+клик)", AddGroupFromSelection, "Группа", Blue),
             Tool("spark", "Добавить заметку на канву", AddNoteOnCanvas, "Заметка", Gold),
-            Tool("fit", "Выровнять выбранные узлы по вертикали", AlignSelection, "Выровнять", Muted));
+            Tool("fit", "Выровнять выбранные узлы по вертикали", AlignSelection, "Выровнять", Muted),
+            Tool("auto", "Heatmap: подсветить время вычисления карточек", () => canvas.Heatmap = !canvas.Heatmap, "мс", Gold),
+            Tool("subgraph", "Именованные реле: скрывать неактивные линии к/от Relay (связи сохраняются)", () => canvas.HideRelayWires = !canvas.HideRelayWires, "Шины", Purple));
         var controls = Box(buttons, Ui.Panel, 7, 3);
         controls.BorderThickness = new Thickness(1);
         controls.BorderBrush = Line;
@@ -412,20 +429,31 @@ internal sealed partial class EditorView : DockPanel
         var view = new StackPanel { Margin = new Thickness(14, 18, 14, 16) };
         var projHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         var modeSwitch = Row(
-            Action(Label("XY", 10.5, Muted, true), "Проекция XY", () => projection.Mode = ProjectionMode.XY),
-            Action(Label("XZ", 10.5, Muted, true), "Проекция XZ", () => projection.Mode = ProjectionMode.XZ),
-            Action(Label("3D", 10.5, Muted, true), "Интерактивная 3D-проекция (ЛКМ орбита, ПКМ панорама, колесо зум)", () => projection.Mode = ProjectionMode.Iso),
-            Action(Label("Персп", 10.5, Muted, true), "Перспектива в 3D-вьюпорте", () => { projection.Mode = ProjectionMode.Iso; projection.IsPerspective = !projection.IsPerspective; }),
-            Action(Label("Изол", 10.5, Muted, true), "Изолировать выбранный узел", () => { projection.IsolateSelected = !projection.IsolateSelected; if (projection.IsolateSelected) cadLive.HighlightNodeInCad(Document.Result, selected); }),
-            Action(Label("Сброс", 10.5, Muted, true), "Сбросить 3D-камеру", () => projection.ResetCamera()));
+            Action(Label("XY", 10.5, Muted, true), "Проекция XY", () => ShowWireframe(ProjectionMode.XY)),
+            Action(Label("XZ", 10.5, Muted, true), "Проекция XZ", () => ShowWireframe(ProjectionMode.XZ)),
+            Action(Label("3D", 10.5, Muted, true), "Интерактивная 3D-проекция (ЛКМ орбита, ПКМ панорама, колесо зум)", () => ShowWireframe(ProjectionMode.Iso)),
+            Action(Label("Персп", 10.5, Muted, true), "Перспектива в 3D-вьюпорте", () => { if (showShaded) shaded.IsPerspective = !shaded.IsPerspective; else { ShowWireframe(ProjectionMode.Iso); projection.IsPerspective = !projection.IsPerspective; } }),
+            Action(Label("Изол", 10.5, Muted, true), "Изолировать выбранный узел", () => { if (showShaded) shaded.IsolateSelected = !shaded.IsolateSelected; else projection.IsolateSelected = !projection.IsolateSelected; if (showShaded ? shaded.IsolateSelected : projection.IsolateSelected) cadLive.HighlightNodeInCad(Document.Result, selected); }),
+            Action(Label("Сброс", 10.5, Muted, true), "Сбросить 3D-камеру", () => { if(showShaded) shaded.ResetCamera(); else projection.ResetCamera(); }));
         DockItem(projHeader, modeSwitch, Dock.Right);
         var projTitle = Label("Проекция", 16, Text, true);
         projTitle.Margin = new Thickness(3, 0, 0, 0);
         projHeader.Children.Add(projTitle);
         view.Children.Add(projHeader);
-        SizeChanged += (_, _) => projection.Height = Math.Clamp(ActualHeight - 484, 112, 186);
-        projection.Height = 186;
-        view.Children.Add(new Border { Child = projection, BorderBrush = Line, BorderThickness = new Thickness(1) });
+        var modes = Row(
+            Action(Label("Тени", 11, Blue, true), "Затенённый 3D-вьюпорт (Basic или подключённое ядро)", ToggleShaded),
+            Action(Label("Вписать", 10.5, Muted, true), "Вписать выбранное тело", () => { if (showShaded) shaded.ZoomToSelection(); else projection.ResetCamera(); }),
+            Action(Label("Прозр.", 10.5, Muted, true), "Прозрачность затенённой сцены", () => { shaded.Transparent = !shaded.Transparent; }));
+        view.Children.Add(modes);
+        shadeControls = BuildShadeControls();
+        shadeControls.Visibility = Visibility.Collapsed;
+        view.Children.Add(shadeControls);
+        var viewportHost = new Grid();
+        viewportHost.Children.Add(projection);
+        viewportHost.Children.Add(shaded);
+        SizeChanged += (_, _) => viewportHost.Height = Math.Clamp(ActualHeight - 510, 112, 235);
+        viewportHost.Height = 186;
+        view.Children.Add(new Border { Child = viewportHost, BorderBrush = Line, BorderThickness = new Thickness(1) });
         DockItem(panel, view, Dock.Top);
         DockItem(panel, Rule(), Dock.Top);
         properties.Margin = new Thickness(17, 16, 17, 16);
@@ -435,6 +463,83 @@ internal sealed partial class EditorView : DockPanel
         inspector.Children.Add(reviewDetails);
         panel.Children.Add(Scroll(inspector));
         return new Border { BorderBrush = Line, BorderThickness = new Thickness(1, 0, 0, 0), Child = panel };
+    }
+
+    private FrameworkElement BuildShadeControls()
+    {
+        var row = new StackPanel();
+        var native = new CheckBox
+        {
+            Content = "Ядро (без подмены Basic)", Foreground = Text,
+            IsEnabled = shaded.NativeAvailable, IsChecked = shaded.NativeMode,
+            ToolTip = shaded.NativeAvailable ? "Использовать подключённое автономное ядро" : "Нативное ядро не установлено/не подключено",
+            FontSize = 11, Margin = new Thickness(0, 3, 0, 3)
+        };
+        native.Click += (_, _) => shaded.NativeMode = native.IsChecked == true;
+        row.Children.Add(native);
+        var section = new ComboBox { FontSize = 11, Margin = new Thickness(0, 3, 0, 3) };
+        foreach (string axis in new[] { "Нет сечения", "X", "Y", "Z" }) section.Items.Add(axis);
+        section.SelectedIndex = 0;
+        var fraction = new Slider { Minimum = 0, Maximum = 1, Value = .5, IsEnabled = false, Width = 90,
+            ToolTip = "Положение секущей плоскости; отсечение сетки предпросмотра, не CAD-тела" };
+        void Section()
+        {
+            string axis = section.SelectedIndex > 0 ? (string)section.SelectedItem : "";
+            fraction.IsEnabled = axis.Length != 0;
+            shaded.SetSection(axis, fraction.Value);
+        }
+        section.SelectionChanged += (_, _) => Section();
+        fraction.ValueChanged += (_, _) => Section();
+        row.Children.Add(Row(section, fraction));
+        row.Children.Add(Action(Label("Произвольная плоскость…", 10.5, Muted, true), "Сечение по нормали и расстоянию в единицах графа", CustomSection));
+        return row;
+    }
+
+    private void CustomSection()
+    {
+        var fields = new TextBox[4];
+        var form = new StackPanel { Margin = new Thickness(14) };
+        var names = new[] { "Нормаль X", "Нормаль Y", "Нормаль Z", "Расстояние от начала" };
+        for (int i=0;i<4;i++)
+        {
+            form.Children.Add(Label(names[i],12,Text));
+            fields[i]=new TextBox { Text=i==2?"1":"0", Margin=new Thickness(0,2,0,8) };
+            form.Children.Add(fields[i]);
+        }
+        var dialog = new Window{Owner=Host,Title="Секущая плоскость", Content=form, SizeToContent=SizeToContent.WidthAndHeight,
+            MinWidth=270, Background=Ui.Panel, WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        form.Children.Add(Tool("check","Применить плоскость предпросмотра",()=>
+        {
+            double Read(int i)
+            {
+                if (double.TryParse(fields[i].Text,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.CurrentCulture,out double v)
+                    || double.TryParse(fields[i].Text,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out v)) return v;
+                throw new ArgumentException("Введите конечные числа.");
+            }
+            try { shaded.SetCustomSection(new Point3(Read(0),Read(1),Read(2)),Read(3)); dialog.Close(); }
+            catch (ArgumentException ex) { MessageBox.Show(dialog,ex.Message,"Сечение",MessageBoxButton.OK,MessageBoxImage.Warning); }
+        },"Применить",Green));
+        dialog.ShowDialog();
+    }
+
+    private void ShowWireframe(ProjectionMode mode)
+    {
+        showShaded = false;
+        shaded.Visibility = Visibility.Collapsed;
+        shaded.Deactivate();
+        shadeControls.Visibility = Visibility.Collapsed;
+        projection.Visibility = Visibility.Visible;
+        projection.Mode = mode;
+    }
+
+    private void ToggleShaded()
+    {
+        if (showShaded) { ShowWireframe(ProjectionMode.Iso); return; }
+        showShaded = true;
+        projection.Visibility = Visibility.Collapsed;
+        shadeControls.Visibility = Visibility.Visible;
+        shaded.Visibility = Visibility.Visible;
+        Refresh();
     }
 
     private static ScrollViewer Scroll(UIElement child) => new()

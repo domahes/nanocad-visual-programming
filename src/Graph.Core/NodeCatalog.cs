@@ -49,6 +49,9 @@ public static class NodeCatalog
         new("String", "Текст", "Ввод", "Строковое значение.", "String",
             PortsOf(), HasStringValue: true),
 
+        new("Relay", "Реле", "Граф", "Именованное подключение: передаёт входное значение без изменений.", "Any",
+            PortsOf(P("value", "Any", "Входное значение"))),
+
         // Only the previously captured value is available to the evaluator.
         new("AiPromptNode", "Запрос к ИИ", "AI / MCP", "Текстовый ответ модели. Обновляется вручную.", "String", PortsOf()),
         new("McpToolNode", "Инструмент MCP", "AI / MCP", "Ответ разрешённого инструмента MCP. Обновляется вручную.", "String", PortsOf()),
@@ -459,7 +462,7 @@ public static class NodeCatalog
     }
 
     private static readonly object RegistrationLock = new();
-    private static volatile Snapshot _catalog = new(Descriptors, new(StringComparer.Ordinal));
+    private static volatile Snapshot _catalog = new(Descriptors.Concat(SpatialMathNodes.Descriptors).Concat(GeometryRecipeNodes.Descriptors).Concat(DataTreeNodes.Descriptors).Concat(CurveNodes.Descriptors).Concat(MeshNodes.Descriptors).Concat(SurfaceNodes.Descriptors).ToArray(), new(StringComparer.Ordinal));
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -527,14 +530,16 @@ public static class NodeCatalog
         if (targetType == "CadEntityList")
             return sourceType is "CadEntity" or "CadEntityList" or "List";
         if (targetType == "List")
-            return sourceType is "NumberList" or "PointList" or "Point3List" or "GeometryList" or "CadEntityList" or "List";
+            return sourceType is "NumberList" or "PointList" or "Point3List" or "GeometryList" or "CadEntityList" or "CurveList" or "List";
         // Allow list types to connect to scalar/list ports for Dynamo-style Lacing.
         if (sourceType == "NumberList" && targetType == "Number") return true;
         if (sourceType == "PointList" && targetType == "Point") return true;
         if (sourceType == "Point3List" && targetType == "Point3") return true;
         if (sourceType == "CadEntityList" && targetType == "CadEntity") return true;
+        if (sourceType == "CurveList" && targetType == "Curve3D") return true;
         if (sourceType == "List" && targetType is "Number" or "Boolean" or "String" or "Point" or "Point3"
-            or "Geometry" or "CadEntity" or "NumberList" or "PointList" or "Point3List" or "GeometryList" or "CadEntityList")
+            or "Geometry" or "CadEntity" or "NumberList" or "PointList" or "Point3List" or "GeometryList" or "CadEntityList"
+            or "Vector3" or "Quaternion" or "Matrix4x4" or "Plane" or "CoordinateSystem" or "Curve3D" or "CurveList" or "Surface3D")
             return true;
         return false;
     }

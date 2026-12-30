@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -252,8 +253,9 @@ internal sealed partial class EditorView
         if (Dispatcher.HasShutdownStarted) return;
         void Apply()
         {
-            if (Document.Nodes.Any(n => string.Equals(n.Id, nodeId, StringComparison.Ordinal)))
-                Select(nodeId, reveal: true);
+            var ids = new HashSet<string>(Document.Nodes.Select(n => n.Id), StringComparer.Ordinal);
+            if (PreviewVisibility.Owner(nodeId,ids) is string owner)
+                Select(owner, reveal: true);
         }
         if (Dispatcher.CheckAccess()) Apply();
         else _ = Dispatcher.BeginInvoke(new Action(Apply));
@@ -416,10 +418,12 @@ internal sealed partial class EditorView
         {
             case CadLiveState.Connected:
                 liveCadButton.Opacity = 1.0;
-                liveCadButton.ToolTip = $"Live-предпросмотр в nanoCAD: {snap.DocumentName} ({snap.EntityCount} об., {snap.LastLatencyMs:0.#} мс)";
+                liveCadButton.ToolTip = snap.ErrorMessage ?? $"Live-предпросмотр в nanoCAD: {snap.DocumentName} ({snap.EntityCount} об., {snap.LastLatencyMs:0.#} мс)";
                 string syncTag = snap.AutoSyncEnabled ? " · AutoSync" : "";
                 cadLiveBadge.Text = $"CAD Live: {snap.DocumentName} · {snap.EntityCount} об. · {snap.LastLatencyMs:0.#} мс{syncTag}";
-                cadLiveBadge.Foreground = Green;
+                if (!string.IsNullOrWhiteSpace(snap.ErrorMessage)) cadLiveBadge.Text += " · проверка";
+                cadLiveBadge.Foreground = string.IsNullOrWhiteSpace(snap.ErrorMessage) ? Green : Gold;
+                cadLiveBadge.ToolTip = snap.ErrorMessage;
                 cadLiveBadge.Visibility = Visibility.Visible;
                 break;
             case CadLiveState.Connecting:
@@ -439,7 +443,8 @@ internal sealed partial class EditorView
             case CadLiveState.Disconnected:
                 liveCadButton.Opacity = 0.6;
                 liveCadButton.ToolTip = snap.ErrorMessage ?? "Мост nanoCAD недоступен";
-                cadLiveBadge.Text = "CAD: мост недоступен";
+                cadLiveBadge.Text = string.IsNullOrWhiteSpace(snap.ErrorMessage) ? "CAD: мост недоступен" : "CAD: " + snap.ErrorMessage;
+                cadLiveBadge.ToolTip = snap.ErrorMessage;
                 cadLiveBadge.Foreground = Red;
                 cadLiveBadge.Visibility = Visibility.Visible;
                 break;
@@ -461,7 +466,8 @@ internal sealed partial class EditorView
         var result = activePreview == null ? Document.Result : activePreview.Result;
         var diags = activePreview == null ? Document.Diagnostics : activePreview.Diagnostics;
         canvas.Update(workspace, selected, activePreview);
-        projection.Show(result, selected);
+        projection.Show(PreviewVisibility.Visible(result, workspace.HiddenPreviewNodes), selected);
+        if (showShaded) shaded.Show(result, selected, workspace.HiddenPreviewNodes);
         cadLive.Schedule(result);
         if (preview == null && Document.Result != null && workspace.PendingProposal == null)
             cadLive.ScheduleLiveSync(CurrentGraphKey(), Document.Revision, Document.Result);
@@ -521,6 +527,7 @@ internal sealed partial class EditorView
             statusLight.Background = Gold;
             status.Foreground = Gold;
         }
+        else if (result?.IsPartial == true) Message("Частичный расчёт · Freeze: экспорт геометрии и DWG недоступны", false);
         else Message(preview == null ? "Граф вычислен" : "Предпросмотр   ·   Enter для применения", false);
     }
 
@@ -528,6 +535,7 @@ internal sealed partial class EditorView
     {
         if (result == null) return "Отрезки  0";
         var parts = new System.Collections.Generic.List<string>();
+        if (result.IsPartial) parts.Add($"Freeze  {result.FrozenNodes.Count} · блокировано {result.BlockedNodes.Count} · выходов скрыто {result.SuppressedOutputs.Count}");
         if (result.Lines.Count > 0) parts.Add($"Отрезки  {result.Lines.Count}");
         if (result.Circles.Count > 0) parts.Add($"Окружности  {result.Circles.Count}");
         if (result.Arcs.Count > 0) parts.Add($"Дуги  {result.Arcs.Count}");
@@ -535,8 +543,11 @@ internal sealed partial class EditorView
         if (result.Lines3D.Count > 0) parts.Add($"Линии 3D  {result.Lines3D.Count}");
         if (result.Polylines3D.Count > 0) parts.Add($"Полилинии 3D  {result.Polylines3D.Count}");
         int solids = result.Boxes3D.Count + result.Extrusions3D.Count;
+        if (result.GeometryRecipes.Count > 0) parts.Add($"B-Rep рецепты  {result.GeometryRecipes.Count}");
+        if (result.GeometryMeshes.Count > 0) parts.Add($"Mesh  {result.GeometryMeshes.Count}");
+        if (result.Solids3D.Count > 0) parts.Add($"Приближённые тела  {result.Solids3D.Count}");
         if (solids > 0) parts.Add($"Твёрдые 3D  {solids}");
-        if (result.TotalVolume > 0) parts.Add($"Объём  {Number(result.TotalVolume)}");
+        if (result.TotalVolume > 0) parts.Add($"Объём Basic  {Number(result.TotalVolume)}" + (result.Solids3D.Count > 0 ? " (оценка)" : ""));
         return parts.Count > 0 ? string.Join("  ·  ", parts) : "Отрезки  0";
     }
 
@@ -559,7 +570,7 @@ internal sealed partial class EditorView
         acceptProposalButton.IsEnabled = !stale && p.Preview.Error == null;
         string nodeDiff = $"+{p.Diff.AddedNodes.Count} / -{p.Diff.RemovedNodes.Count} / ~{p.Diff.ModifiedNodes.Count} узлов" +
             $"  ·  +{p.Diff.AddedLinks.Count} / -{p.Diff.RemovedLinks.Count} связей";
-        string geomDiff = $"{p.Geometry.Before.Total} → {p.Geometry.After.Total} объектов";
+        string geomDiff = $"{p.Geometry.Before.Total} → {p.Geometry.After.Total} объектов/рецептов";
         if (p.Geometry.BoundsAfter is { } b)
             geomDiff += $" ({Number(b.Width)} × {Number(b.Height)})";
         proposalSummary.Foreground = stale ? Red : Text;
@@ -593,6 +604,36 @@ internal sealed partial class EditorView
         Detail("Выходы предложения", string.Join(", ", p.Preview.Outputs));
         Detail("Добавлены связи", string.Join(Environment.NewLine, p.Diff.AddedLinks));
         Detail("Удалены связи", string.Join(Environment.NewLine, p.Diff.RemovedLinks));
+    }
+
+    private void OpenSubgraphCopy(string type, string json)
+    {
+        try
+        {
+            // Loaded definitions are immutable and may be used by other open
+            // documents. Edit a detached copy; register a new version explicitly.
+            var child = new EditorView(new Workspace(GraphDocument.Parse(json)), geometryKernel);
+            var window = new Window
+            {
+                Owner = Host, Content = child, Title = workspace.Title + "  /  " + type + "  /  копия",
+                Width = 1200, Height = 760, Background = Ui.Panel,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner
+            };
+            window.Closing += (_, e) => e.Cancel = !child.MayClose();
+            window.Show();
+        }
+        catch (Exception ex) when (Program.FileError(ex)) { Message(ex.Message, true); }
+    }
+
+    private void OpenPlayer()
+    {
+        if (!CommitNumber() || !CommitRename()) return;
+        try
+        {
+            var player = new PlayerWindow(Document, geometryKernel) { Owner = Host };
+            player.Show();
+        }
+        catch (Exception ex) when (Program.FileError(ex)) { Message(ex.Message, true); }
     }
 
     private void ToggleAssistant()
@@ -742,6 +783,36 @@ internal sealed partial class EditorView
         description.Margin = new Thickness(30, 0, 0, 10);
         properties.Children.Add(description);
         NameField(node.Id);
+        if (Subgraphs.TryGetBodyJson(node.Type, out string? bodyJson))
+        {
+            var editSub = Tool("subgraph", "Открыть независимую копию подграфа; сохранение только как новый файл/определение",
+                () => OpenSubgraphCopy(node.Type, bodyJson!), "Подграф → копия", Blue);
+            properties.Children.Add(editSub);
+        }
+        var freeze = new CheckBox
+        {
+            Content = "Freeze · остановить ветку", Foreground = Text,
+            IsChecked = node.Frozen, Margin = new Thickness(0,2,0,9),
+            ToolTip = "Останавливает вычисление узла и зависимых узлов. Частичный результат нельзя передать в DWG или экспортировать как геометрию."
+        };
+        freeze.Click += (_, _) => Apply(new SetFrozen(node.Id,freeze.IsChecked==true));
+        properties.Children.Add(freeze);
+        if (desc.IsOutputCandidate)
+        {
+            var visible = new CheckBox
+            {
+                Content = "Предпросмотр узла", Foreground = Text,
+                IsChecked = !workspace.HiddenPreviewNodes.Contains(node.Id),
+                ToolTip = "Только локальная видимость. Не меняет результаты расчёта, JSON, MCP или DWG.",
+                Margin = new Thickness(0, 2, 0, 9)
+            };
+            visible.Click += (_, _) =>
+            {
+                workspace.SetPreviewVisible(node.Id, visible.IsChecked == true);
+                Refresh();
+            };
+            properties.Children.Add(visible);
+        }
         if (desc.HasNumericValue) NumberField(node.Value, isInteger: node.Type == "IntegerSlider");
         else if (desc.HasBooleanValue)
         {
@@ -975,6 +1046,12 @@ internal sealed partial class EditorView
         if (activePreview == null && Document.IsEvaluationStale)
         {
             watchPanel.Children.Add(Label("Ожидает запуска (F5)", 12, Gold));
+            return;
+        }
+        var shownResult = activePreview?.Result ?? Document.Result;
+        if (node.Frozen || shownResult?.FrozenNodes.Contains(node.Id) == true || shownResult?.BlockedNodes.Contains(node.Id) == true)
+        {
+            watchPanel.Children.Add(Label(node.Frozen ? "Freeze · расчёт остановлен" : "Блокирован замороженной веткой",12,Gold));
             return;
         }
         var watch = activePreview?.Watch ?? Document.Watch;
@@ -1549,7 +1626,7 @@ internal sealed partial class EditorView
         var actions = new StackPanel { Margin = new Thickness(0, 8, 0, 4) };
         var runBtn = Tool("play", "Выполнить внешний запрос вручную и зафиксировать ответ",
             () => _ = RunManualNodeAsync(node.Id), "Обновить вручную", Green, Ink("1E2B2A"));
-        runBtn.IsEnabled = !running;
+        runBtn.IsEnabled = !running && !node.Frozen && Document.Result?.BlockedNodes.Contains(node.Id) != true;
         runBtn.Margin = new Thickness(0, 0, 0, 6);
         actions.Children.Add(runBtn);
 
@@ -1565,6 +1642,8 @@ internal sealed partial class EditorView
         if (runningManualNodes.Contains(nodeId)) return;
         var target = Document.Nodes.FirstOrDefault(n => n.Id == nodeId);
         if (target == null || !ManualNodeSettings.IsManual(target.Type)) return;
+        if (target.Frozen || Document.Result?.BlockedNodes.Contains(nodeId) == true)
+        { Message("Нельзя запускать замороженный узел.", true); return; }
         Guid docId = Document.Id;
         long baseRev = Document.Revision;
         var settings = target.Manual ?? new ManualNodeSettings();

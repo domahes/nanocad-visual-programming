@@ -53,6 +53,12 @@ function Build-GraphAssembly(
             [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($file.FullName), $parse, $file.FullName)
         }
     })
+    if ($name -eq 'Graph.Preview.Tests') {
+        foreach ($file in 'PreviewGeometry.cs','KernelPreviewGeometry.cs') {
+            $source = Join-Path $root "src/Graph.Editor.Wpf/$file"
+            $trees += [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($source), $parse, $source)
+        }
+    }
     if ($name -in 'Graph.Tests', 'Graph.Release.Tests') {
         $plan = Join-Path $root 'src/Graph.NanoCad/CadPlan.cs'
         $trees += [CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText($plan), $parse, $plan)
@@ -91,10 +97,16 @@ Add-RuntimeReferences 'Microsoft.NETCore.App'
 Build-GraphAssembly 'src/Graph.Core' 'DynamicallyLinkedLibrary'
 Build-GraphAssembly 'src/Graph.Editing' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core'
 Build-GraphAssembly 'src/Graph.CadBridge' 'DynamicallyLinkedLibrary'
+# Managed geometry modules are built offline; the OCCT native library is a separate optional package.
+Build-GraphAssembly 'src/Graph.Geometry.Basic' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core'
+Build-GraphAssembly 'src/Graph.Geometry.Occt' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core'
+Build-GraphAssembly 'src/Graph.Geometry.Worker' 'ConsoleApplication' -ProjectReferences 'Graph.Core', 'Graph.Geometry.Occt'
 Build-GraphAssembly 'tests/Graph.CadBridge.Tests' -ProjectReferences 'Graph.CadBridge'
+Build-GraphAssembly 'tests/Graph.Geometry.Tests' -ProjectReferences 'Graph.Core', 'Graph.Geometry.Basic', 'Graph.Geometry.Occt', 'Graph.Geometry.Worker'
+Build-GraphAssembly 'tests/Graph.Preview.Tests' -ProjectReferences 'Graph.Core', 'Graph.Editing'
 Build-GraphAssembly 'tests/Graph.Tests' -LinkCore
-Build-GraphAssembly 'src/Graph.Cli' -ProjectReferences 'Graph.Core', 'Graph.Editing', 'Graph.CadBridge'
-Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Core', 'Graph.Editing', 'Graph.Cli', 'Graph.CadBridge'
+Build-GraphAssembly 'src/Graph.Cli' -ProjectReferences 'Graph.Core', 'Graph.Editing', 'Graph.CadBridge', 'Graph.Geometry.Basic', 'Graph.Geometry.Occt', 'Graph.Geometry.Worker'
+Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Core', 'Graph.Editing', 'Graph.Cli', 'Graph.CadBridge', 'Graph.Geometry.Basic', 'Graph.Geometry.Worker'
 
 # Build sample external C# node module into <OutDir>/extensions/SampleNodeLibrary.dll
 $extOut = Join-Path $output 'extensions'
@@ -116,11 +128,9 @@ $sampleHash = (Get-FileHash -LiteralPath $sampleDll -Algorithm SHA256).Hash.ToLo
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $extOut 'nvp-package.json') -Encoding utf8
 
 $sharedRefs = 'Graph.Core', 'Graph.Editing'
-if ($Editor) {
-    Build-GraphAssembly 'tests/Graph.Editing.Tests' -ProjectReferences $sharedRefs
-}
+Build-GraphAssembly 'tests/Graph.Editing.Tests' -ProjectReferences $sharedRefs
 if ($Mcp) {
-    Build-GraphAssembly 'src/Graph.Mcp.Server' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.CadBridge')
+    Build-GraphAssembly 'src/Graph.Mcp.Server' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.CadBridge' + 'Graph.Geometry.Worker' + 'Graph.Geometry.Occt')
     Build-GraphAssembly 'tests/Graph.Mcp.Server.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.CadBridge')
 }
 
@@ -128,7 +138,7 @@ if ($Editor -or $SdkZip) {
     Add-RuntimeReferences 'Microsoft.WindowsDesktop.App'
 }
 if ($Editor) {
-    Build-GraphAssembly 'src/Graph.Editor.Wpf' 'WindowsApplication' -ProjectReferences ($sharedRefs + 'Graph.CadBridge')
+    Build-GraphAssembly 'src/Graph.Editor.Wpf' 'WindowsApplication' -ProjectReferences ($sharedRefs + 'Graph.CadBridge' + 'Graph.Geometry.Worker' + 'Graph.Geometry.Occt')
     Build-GraphAssembly 'tests/Graph.Editor.Wpf.Tests' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge')
     if ($Mcp) {
         Build-GraphAssembly 'tests/Graph.Session.Tests' 'ConsoleApplication' -ProjectReferences ($sharedRefs + 'Graph.Editor.Wpf', 'Graph.CadBridge')

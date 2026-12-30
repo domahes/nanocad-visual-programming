@@ -39,6 +39,8 @@ public static class TableExchange
 
     public static TabularData FromGraphResult(GraphResult result)
     {
+        result.RequireComplete("Спецификация BIM");
+        if (result.HasUnmaterializedGeometry) throw new GraphException("Требуется материализация точной геометрии; неполная BIM-таблица запрещена.","geometry_kernel_required");
         var all = new List<object>();
         all.AddRange(result.Lines);
         all.AddRange(result.Circles);

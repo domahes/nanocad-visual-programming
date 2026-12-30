@@ -19,6 +19,11 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         var tests = new (string Name, Action Run)[]
         {
+            ("Tree exact geometry interoperability", TreeGeometryInteropTests.ImmutableGeometry),
+            ("Freeze: omit blocked cone, validate structure and CAD guard", FreezeTests.OmittedBranches),
+            ("Data Trees: пути, неизменяемость и лимиты", DataTreeTests.PathsAndSnapshots),
+            ("Data Trees: детерминированные операции", DataTreeTests.Transforms),
+            ("Data Trees и SafeScriptMap через GraphEngine", DataTreeTests.GraphAndScript),
             ("Координаты и порядок выходов", ExampleGeometry),
             ("Обратный порядок узлов и общий вход", ReverseOrder),
             ("Пересчёт и выбор одного выхода", Recalculate),
@@ -58,6 +63,17 @@ internal static class Program
             ("CodeBlock, Formula и узлы-контролы v1.4", CodeBlockAndControls),
             ("Вложенные списки, Lacing (Auto/Shortest/Longest/CrossProduct), List@Level и узлы списков v1.5", NestedListsAndLacing),
             ("Инженерная геометрия, 3D-операции, оформление и таблицы v1.6", EngineeringAndDraftingV16),
+            ("v2.1: векторы, кватернионы, аффинные матрицы и инверсия", SpatialMathTests.VectorQuaternionMatrix),
+            ("v2.1: плоскости, системы координат, лучи, границы и единицы", SpatialMathTests.PlaneCoordinateSystemRayAndBounds),
+            ("v2.1: точные представления преобразованных примитивов", SpatialMathTests.ExactTransformRepresentations),
+            ("v2.1: все математические узлы через GraphEngine и кэш", SpatialMathTests.GraphEntryPoint),
+            ("v2.3: аналитические кривые и длина/репер/кривизна", CurveTests.AnalyticCurves),
+            ("v2.3: рациональная NURBS четверть окружности и производные", CurveTests.RationalNurbs),
+            ("v2.3: точные поддержанные пересечения, офсет, скругление и проверки", CurveTests.Operations),
+            ("v2.3: NURBS через GraphEngine и явный preview", CurveTests.GraphEntry),
+            ("v2.4: тензорная NURBS, производные, изокривые, кривизна", SurfaceTests.TensorMath),
+            ("v2.4: точные поверхности вращения, loft, sweep", SurfaceTests.FactoryMath),
+            ("v2.4: NURBS поверхность через GraphEngine и UV-панели", SurfaceTests.GraphEntry),
         };
 
         int failed = 0;
@@ -108,7 +124,7 @@ internal static class Program
 
     private static void CatalogMetadata()
     {
-        Check(NodeCatalog.All.Count == 94);
+        Check(NodeCatalog.All.Count == 200);
         var point = NodeCatalog.Describe("Point");
         Check(point.Category == "Геометрия" && point.DisplayName == "Точка");
         Check(NodeCatalog.InputType("Point", "x") == "Number");
@@ -122,7 +138,7 @@ internal static class Program
         var root = doc.RootElement;
         Check(root.GetProperty("schemaVersion").GetInt32() == 1);
         var nodes = root.GetProperty("nodes");
-        Check(nodes.GetArrayLength() == 94);
+        Check(nodes.GetArrayLength() == 200);
         var line = nodes.EnumerateArray().Single(n => n.GetProperty("type").GetString() == "Line");
         var inputs = line.GetProperty("inputs").EnumerateArray().ToList();
         Check(inputs.Count == 2 &&

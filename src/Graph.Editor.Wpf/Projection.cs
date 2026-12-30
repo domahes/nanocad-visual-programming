@@ -29,6 +29,8 @@ internal sealed class Projection : Surface
     private IReadOnlyList<Hatch2> hatches = Array.Empty<Hatch2>();
     private IReadOnlyList<BlockInsert2> blocks = Array.Empty<BlockInsert2>();
     private string? selection;
+    private int unmaterializedRecipes;
+    private IReadOnlySet<string> nodeIds = new HashSet<string>(StringComparer.Ordinal);
     private ProjectionMode mode = ProjectionMode.Auto;
     private double yawDeg = 45.0;
     private double pitchDeg = 35.264;
@@ -121,6 +123,8 @@ internal sealed class Projection : Surface
         hatches = result?.Hatches ?? Array.Empty<Hatch2>();
         blocks = result?.Blocks ?? Array.Empty<BlockInsert2>();
         selection = selected;
+        unmaterializedRecipes = (result?.GeometryRecipes.Count ?? 0) + (result?.GeometryMeshes.Count ?? 0);
+        nodeIds = new HashSet<string>(result?.Nodes.Select(n => n.Id) ?? Array.Empty<string>(), StringComparer.Ordinal);
         InvalidateVisual();
     }
 
@@ -182,9 +186,8 @@ internal sealed class Projection : Surface
         e.Handled = true;
     }
 
-    private static bool MatchesSelection(string id, string? sel) =>
-        sel != null && (string.Equals(id, sel, StringComparison.Ordinal) ||
-            id.StartsWith(sel + "_", StringComparison.Ordinal));
+    private bool MatchesSelection(string id, string? sel) =>
+        sel != null && (id == sel || PreviewVisibility.Owner(id, nodeIds) == sel);
 
     private (double X, double Y, double Z) Rotate3(Point3 p, ProjectionMode active)
     {
@@ -233,26 +236,26 @@ internal sealed class Projection : Surface
         var visBoxes3 = filter ? boxes3.Where(b => MatchesSelection(b.Id, selection)).ToArray() : boxes3;
         var visExts3 = filter ? extrusions3.Where(e => MatchesSelection(e.Id, selection)).ToArray() : extrusions3;
 
-        if (filter && visSegs.Count == 0 && visCircles.Count == 0 && visArcs.Count == 0 && visPolys.Count == 0 &&
-            visLines3.Count == 0 && visPolys3.Count == 0 && visBoxes3.Count == 0 && visExts3.Count == 0)
-        {
-            filter = false;
-            visSegs = segments; visCircles = circles; visArcs = arcs; visPolys = polylines;
-            visLines3 = lines3; visPolys3 = polylines3; visBoxes3 = boxes3; visExts3 = extrusions3;
-        }
-
+        var visSplines = filter ? splines.Where(x => MatchesSelection(x.Id, selection)).ToArray() : splines;
+        var visArcs3 = filter ? arcs3.Where(x => MatchesSelection(x.Id, selection)).ToArray() : arcs3;
+        var visSolids3 = filter ? solids3.Where(x => MatchesSelection(x.Id, selection)).ToArray() : solids3;
+        var visTexts = filter ? texts.Where(x => MatchesSelection(x.Id, selection)).ToArray() : texts;
+        var visDimensions = filter ? dimensions.Where(x => MatchesSelection(x.Id, selection)).ToArray() : dimensions;
+        var visHatches = filter ? hatches.Where(x => MatchesSelection(x.Id, selection)).ToArray() : hatches;
+        var visBlocks = filter ? blocks.Where(x => MatchesSelection(x.Id, selection)).ToArray() : blocks;
         bool has2d = visSegs.Count > 0 || visCircles.Count > 0 || visArcs.Count > 0 || visPolys.Count > 0
-            || splines.Count > 0 || texts.Count > 0 || dimensions.Count > 0 || hatches.Count > 0 || blocks.Count > 0;
+            || visSplines.Count > 0 || visTexts.Count > 0 || visDimensions.Count > 0 || visHatches.Count > 0 || visBlocks.Count > 0;
         bool has3d = visLines3.Count > 0 || visPolys3.Count > 0 || visBoxes3.Count > 0 || visExts3.Count > 0
-            || arcs3.Count > 0 || solids3.Count > 0;
+            || visArcs3.Count > 0 || visSolids3.Count > 0;
         if (!has2d && !has3d)
         {
-            Caption(dc, "Нет геометрии", 0, h / 2, 13, Muted, w, align: TextAlignment.Center);
+            Caption(dc, unmaterializedRecipes > 0 ? "B-Rep / Mesh: переключите на «Тени»" : filter ? "У выбранного узла нет геометрии" : "Нет геометрии", 0, h / 2, 13, Muted, w, align: TextAlignment.Center);
             return;
         }
 
         var active = mode == ProjectionMode.Auto ? (has3d ? ProjectionMode.Iso : ProjectionMode.XY) : mode;
         var edges3 = new List<(string Id, Point3 A, Point3 B, Brush Stroke)>();
+        var boundsIds = new HashSet<string>(visSolids3.Select(s => s.Id), StringComparer.Ordinal);
         foreach (var l3 in visLines3)
             edges3.Add((l3.Id, l3.Start, l3.End, MatchesSelection(l3.Id, selection) ? Gold : Green));
         foreach (var p3 in visPolys3)
@@ -287,15 +290,15 @@ internal sealed class Projection : Surface
                 edges3.Add((e.Id, new Point3(p0.X, p0.Y, e.Elevation), new Point3(p0.X, p0.Y, e.Elevation + e.Height), st));
             }
         }
-        foreach (var a3 in arcs3)
+        foreach (var a3 in visArcs3)
         {
             var st = MatchesSelection(a3.Id, selection) ? Gold : Purple;
             var pts = a3.SamplePoints(20);
             for (int i = 1; i < pts.Count; i++) edges3.Add((a3.Id, pts[i - 1], pts[i], st));
         }
-        foreach (var so in solids3)
+        foreach (var so in visSolids3)
         {
-            var st = MatchesSelection(so.Id, selection) ? Gold : Blue;
+            var st = MatchesSelection(so.Id, selection) ? Gold : Muted;
             double x0 = so.BoundsMin.X, y0 = so.BoundsMin.Y, z0 = so.BoundsMin.Z;
             double x1 = so.BoundsMax.X, y1 = so.BoundsMax.Y, z1 = so.BoundsMax.Z;
             var c = new[]
@@ -324,11 +327,11 @@ internal sealed class Projection : Surface
         foreach (var c in visCircles) { Inc3(c.Center.X - c.Radius, c.Center.Y - c.Radius, 0); Inc3(c.Center.X + c.Radius, c.Center.Y + c.Radius, 0); }
         foreach (var a in visArcs) foreach (var pt in GeometryOps.ArcExtents(a)) Inc3(pt.X, pt.Y, 0);
         foreach (var p in visPolys) foreach (var pt in p.Points) Inc3(pt.X, pt.Y, 0);
-        foreach (var sp in splines) foreach (var pt in sp.ControlPoints) Inc3(pt.X, pt.Y, 0);
-        foreach (var tn in texts) Inc3(tn.Position.X, tn.Position.Y, 0);
-        foreach (var dm in dimensions) { Inc3(dm.Start.X, dm.Start.Y, 0); Inc3(dm.End.X, dm.End.Y, 0); }
-        foreach (var ha in hatches) foreach (var pt in ha.Boundary) Inc3(pt.X, pt.Y, 0);
-        foreach (var bi in blocks) Inc3(bi.Position.X, bi.Position.Y, 0);
+        foreach (var sp in visSplines) foreach (var pt in sp.ControlPoints) Inc3(pt.X, pt.Y, 0);
+        foreach (var tn in visTexts) Inc3(tn.Position.X, tn.Position.Y, 0);
+        foreach (var dm in visDimensions) { Inc3(dm.Start.X, dm.Start.Y, 0); Inc3(dm.End.X, dm.End.Y, 0); }
+        foreach (var ha in visHatches) foreach (var pt in ha.Boundary) Inc3(pt.X, pt.Y, 0);
+        foreach (var bi in visBlocks) Inc3(bi.Position.X, bi.Position.Y, 0);
         foreach (var (_, a, b, _) in edges3) { Inc3(a.X, a.Y, a.Z); Inc3(b.X, b.Y, b.Z); }
         var center3 = new Point3((mnx + mxx) / 2, (mny + mxy) / 2, (mnz + mxz) / 2);
         double diag = Math.Sqrt(Math.Pow(mxx - mnx, 2) + Math.Pow(mxy - mny, 2) + Math.Pow(mxz - mnz, 2));
@@ -381,6 +384,21 @@ internal sealed class Projection : Surface
             Include(pa.X, pa.Y); Include(pb.X, pb.Y);
         }
 
+        void IncludePoint2(Point2 point)
+        {
+            var pp = Project3(new Point3(point.X,point.Y,0),active,center3,perspDist);
+            Include(pp.X,pp.Y);
+        }
+        foreach (var sp in visSplines) foreach (var pt in sp.SamplePoints(6)) IncludePoint2(pt);
+        foreach (var tn in visTexts) IncludePoint2(tn.Position);
+        foreach (var dm in visDimensions) { IncludePoint2(dm.Start); IncludePoint2(dm.End); }
+        foreach (var ha in visHatches) foreach (var pt in ha.Boundary) IncludePoint2(pt);
+        foreach (var bi in visBlocks) IncludePoint2(bi.Position);
+        if (!double.IsFinite(x1b) || !double.IsFinite(x2b) || !double.IsFinite(y1b) || !double.IsFinite(y2b))
+        {
+            Caption(dc, "Предпросмотр вне числового диапазона", 0, h / 2, 12, Muted, w, align: TextAlignment.Center);
+            return;
+        }
         double cx = x1b / 2 + x2b / 2, cy = y1b / 2 + y2b / 2;
         double dx = Math.Max(cx - x1b, x2b - cx), dy = Math.Max(cy - y1b, y2b - cy);
         double extent = Math.Max(1e-9, Math.Max(dx, dy));
@@ -442,10 +460,14 @@ internal sealed class Projection : Surface
             }
             dc.DrawGeometry(null, new Pen(stroke, 2.0), geom);
         }
-        foreach (var (_, a, b, stroke) in edges3)
-            dc.DrawLine(new Pen(stroke, 1.4), Map(Project3(a, active, center3, perspDist)), Map(Project3(b, active, center3, perspDist)));
+        foreach (var (id, a, b, stroke) in edges3)
+        {
+            var pen = new Pen(stroke, 1.4);
+            if (boundsIds.Contains(id)) pen.DashStyle = DashStyles.Dash;
+            dc.DrawLine(pen, Map(Project3(a, active, center3, perspDist)), Map(Project3(b, active, center3, perspDist)));
+        }
 
-        foreach (var sp in splines)
+        foreach (var sp in visSplines)
         {
             var pts = sp.SamplePoints(6);
             if (pts.Count < 2) continue;
@@ -458,7 +480,7 @@ internal sealed class Projection : Surface
             }
             dc.DrawGeometry(null, new Pen(MatchesSelection(sp.Id, selection) ? Gold : Blue, 1.8), geom);
         }
-        foreach (var ha in hatches)
+        foreach (var ha in visHatches)
         {
             if (ha.Boundary.Count < 3) continue;
             var geom = new StreamGeometry();
@@ -471,19 +493,19 @@ internal sealed class Projection : Surface
             dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(40, 193, 157, 255)),
                 new Pen(MatchesSelection(ha.Id, selection) ? Gold : Purple, 1.2), geom);
         }
-        foreach (var dm in dimensions)
+        foreach (var dm in visDimensions)
         {
             var pa = Map(Project3(new Point3(dm.Start.X, dm.Start.Y, 0), active, center3, perspDist));
             var pb = Map(Project3(new Point3(dm.End.X, dm.End.Y, 0), active, center3, perspDist));
             dc.DrawLine(new Pen(Muted, 1.0), pa, pb);
             Caption(dc, dm.TextOverride ?? Number(dm.MeasuredLength), (pa.X + pb.X) / 2 - 36, (pa.Y + pb.Y) / 2 - 10, 9.5, Muted, 72, mono: true, align: TextAlignment.Center);
         }
-        foreach (var tn in texts)
+        foreach (var tn in visTexts)
         {
             var pt = Map(Project3(new Point3(tn.Position.X, tn.Position.Y, 0), active, center3, perspDist));
             Caption(dc, tn.Content, pt.X, pt.Y, 10.5, Text, 120, mono: false);
         }
-        foreach (var bi in blocks)
+        foreach (var bi in visBlocks)
         {
             var pt = Map(Project3(new Point3(bi.Position.X, bi.Position.Y, 0), active, center3, perspDist));
             dc.DrawEllipse(null, new Pen(Gold, 1.5), pt, 5, 5);
@@ -502,7 +524,9 @@ internal sealed class Projection : Surface
                 _ => "XY"
             };
             if (filter) modeLabel += " · ИЗОЛ";
-            Caption(dc, modeLabel, 8, 13, 10, Muted, 140, bold: true, mono: true);
+            if (visSolids3.Count > 0) modeLabel += " · AABB (границы)";
+            if (unmaterializedRecipes > 0) modeLabel += " · B-Rep/Mesh: " + unmaterializedRecipes;
+            Caption(dc, modeLabel, 8, 13, 10, Muted, Math.Max(40, w - 16), bold: true, mono: true);
 
             // Compact XYZ axis gizmo in bottom-right corner.
             var origin = new Point(w - 28, h - 26);

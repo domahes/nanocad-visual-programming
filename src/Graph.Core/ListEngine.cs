@@ -185,6 +185,13 @@ public static class ListEngine
             }
             if (ok) return Array.AsReadOnly(arr);
         }
+        else if (first is Curve3D)
+        {
+            var arr=new Curve3D[items.Count];
+            bool ok=true;
+            for(int i=0;i<items.Count;i++){if(items[i] is Curve3D c)arr[i]=c;else{ok=false;break;}}
+            if(ok)return Array.AsReadOnly(arr);
+        }
         else if (first is CadEntityData)
         {
             var arr = new CadEntityData[items.Count];
@@ -225,8 +232,9 @@ public static class ListEngine
         string inputType = NodeCatalog.InputType(nodeType, portName);
         return inputType switch
         {
-            "Number" or "Boolean" or "String" or "Point" or "Point3" or "CadEntity" => 0,
-            "NumberList" or "PointList" or "Point3List" => 1,
+            "Number" or "Boolean" or "String" or "Point" or "Point3" or "CadEntity"
+                or "GeometryRecipe" or "GeometryMesh" or "Vector3" or "Quaternion" or "Matrix4x4" or "Plane" or "CoordinateSystem" or "Curve3D" or "Surface3D" => 0,
+            "NumberList" or "PointList" or "Point3List" or "CurveList" => 1,
             _ => -1
         };
     }
@@ -594,6 +602,8 @@ public static class ListEngine
             case Point2 p: return $"p2:{p.X:R},{p.Y:R}";
             case Point3 p3: return $"p3:{p3.X:R},{p3.Y:R},{p3.Z:R}";
             case CadEntityData ce: return "cad:" + ce.Handle;
+            case Curve3D c: return "curve:" + c.ContentKey();
+            case NurbsSurface3D s: return "surface:" + s.ContentKey();
             case IReadOnlyList<double> dl: return "ld:[" + string.Join(",", dl.Select(v => CanonicalKey(v))) + "]";
             case IReadOnlyList<object> ol: return "lo:[" + string.Join(",", ol.Select(CanonicalKey)) + "]";
             default:

@@ -184,6 +184,7 @@ internal sealed class CadLivePreviewController : IDisposable
     public static IReadOnlyList<CadSyncEntity> ToSyncEntities(GraphResult? result)
     {
         if (result == null) return Array.Empty<CadSyncEntity>();
+        EnsureNoNewRecipes(result);
         static string LayerOf(BimMetadata? b) => b != null && !string.IsNullOrWhiteSpace(b.Layer) ? b.Layer : "0";
         static CadBimMetadata? ToCadBim(BimMetadata? b) => b == null ? null : new CadBimMetadata(b.Category, b.Mark, b.Material, b.Level);
 
@@ -219,11 +220,14 @@ internal sealed class CadLivePreviewController : IDisposable
         foreach (var sp in result.Splines)
             list.Add(new CadSyncEntity(sp.Id, "Spline", LayerOf(sp.Bim),
                 Points: sp.ControlPoints.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
-                Closed: sp.Closed, Bim: ToCadBim(sp.Bim)));
+                Closed: sp.Closed, Bim: ToCadBim(sp.Bim), SplineDegree: sp.Degree, GeometryQuality: "interpolated_curve"));
         foreach (var a3 in result.Arcs3D)
             list.Add(new CadSyncEntity(a3.Id, "Arc3D", LayerOf(a3.Bim),
                 Points3: a3.SamplePoints(24).Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray(),
-                Closed: false, Bim: ToCadBim(a3.Bim)));
+                Closed: false, Bim: ToCadBim(a3.Bim),
+                Start3: new CadPoint3(a3.Start.X,a3.Start.Y,a3.Start.Z),
+                End3: new CadPoint3(a3.End.X,a3.End.Y,a3.End.Z),
+                Mid3: new CadPoint3(a3.Mid.X,a3.Mid.Y,a3.Mid.Z), GeometryQuality: "sampled_curve"));
         foreach (var so in result.Solids3D)
             list.Add(ToSyncSolid(so, LayerOf(so.Bim)));
         foreach (var tn in result.Texts)
@@ -264,6 +268,8 @@ internal sealed class CadLivePreviewController : IDisposable
                     Closed: true, Elevation: e.Elevation, Height: e.Height));
             else if (op is SolidOp3 sub)
                 ops.Add(ToSyncSolid(sub, layer));
+            else if (so.Operation is SolidOpKind.Union or SolidOpKind.Subtract or SolidOpKind.Intersect)
+                throw new GraphException("Неподдерживаемый операнд булевой операции.", "unsupported_cad_geometry", so.Id);
         }
         return new CadSyncEntity(so.Id, "SolidOp3D", layer,
             Points: so.ProfileA?.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
@@ -272,12 +278,17 @@ internal sealed class CadLivePreviewController : IDisposable
             SolidOp: so.Operation.ToString(),
             BoundsMin3: new CadPoint3(so.BoundsMin.X, so.BoundsMin.Y, so.BoundsMin.Z),
             BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z),
-            Operands: ops.Count > 0 ? ops : null);
+            Operands: ops.Count > 0 ? ops : null,
+            ProfileB: so.ProfileB?.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+            ElevationB: so.ElevationB,
+            Spine: so.Spine?.Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray(),
+            GeometryQuality: "estimated_preview_only");
     }
 
     public static IReadOnlyList<CadPreviewEntity> ToPreviewEntities(GraphResult? result)
     {
         if (result == null) return Array.Empty<CadPreviewEntity>();
+        EnsureNoNewRecipes(result);
         int total = result.Lines.Count + result.Circles.Count + result.Arcs.Count + result.Polylines.Count +
                     result.Lines3D.Count + result.Polylines3D.Count + result.Boxes3D.Count + result.Extrusions3D.Count +
                     result.Splines.Count + result.Arcs3D.Count + result.Solids3D.Count +
@@ -327,8 +338,9 @@ internal sealed class CadLivePreviewController : IDisposable
                 Points3: a3.SamplePoints(24).Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray()));
         foreach (var so in result.Solids3D)
             list.Add(new CadPreviewEntity("SolidOp3D",
-                BoundsMin3: new CadPoint3(so.BoundsMin.X, so.BoundsMin.Y, so.BoundsMin.Z),
-                BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z)));
+                // Do not send AABB extents: a legacy bridge would otherwise
+                // draw a misleading substitute. Updated hosts use SolidRecipe.
+                SolidRecipe: ToSyncSolid(so, "0")));
         foreach (var tn in result.Texts)
             list.Add(new CadPreviewEntity("Text",
                 Start: new CadPoint2(tn.Position.X, tn.Position.Y),
@@ -449,9 +461,36 @@ internal sealed class CadLivePreviewController : IDisposable
         }
     }
 
+    private static void EnsureNoNewRecipes(GraphResult result)
+    {
+        if (result.IsPartial)
+            throw new GraphException("Частичный результат (Freeze): передача в DWG запрещена.", "partial_graph_cad_forbidden");
+        if (result.HasUnmaterializedGeometry)
+            throw new GraphException("Передача B-Rep/mesh в nanoCAD ещё не подтверждена. Используйте автономный 3D-вьюпорт.",
+                "unsupported_cad_recipe_exchange");
+    }
+
+    private static void EnsureLiveSyncSupported(GraphResult result)
+    {
+        EnsureNoNewRecipes(result);
+        // Until the installed host capability has been negotiated and validated,
+        // a previous plugin could silently replace SolidOp3D by an AABB.
+        if (result.Solids3D.Count > 0)
+            throw new GraphException("Автозапись SolidOp отключена до подтверждения точного обмена с установленным nanoCAD.",
+                "unsupported_cad_solid_exchange");
+    }
+
     public void Schedule(GraphResult? result)
     {
-        IReadOnlyList<CadPreviewEntity> entities = ToPreviewEntities(result);
+        lock (_sync)
+            if (_disposed || _snapshot.State != CadLiveState.Connected || _boundDocId == null) return;
+        IReadOnlyList<CadPreviewEntity> entities;
+        try { entities = ToPreviewEntities(result); }
+        catch (GraphException ex)
+        {
+            StopWithState(CadLiveState.Disconnected, ex.Message);
+            return;
+        }
         lock (_sync)
         {
             if (_disposed || _snapshot.State != CadLiveState.Connected || _boundDocId == null)
@@ -588,18 +627,32 @@ internal sealed class CadLivePreviewController : IDisposable
     {
         if (result == null || string.IsNullOrEmpty(nodeId)) return;
         if (Snapshot.State != CadLiveState.Connected) return;
-        var all = ToPreviewEntities(result);
-        if (all.Count == 0) return;
-        // Highlight only geometry belonging to nodeId in yellow (ACI 2) when present.
-        var matching = new List<CadPreviewEntity>();
-        foreach (var l in result.Lines.Where(x => x.Id == nodeId || x.Id.StartsWith(nodeId + "_", StringComparison.Ordinal)))
-            matching.Add(new CadPreviewEntity("Line", Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y)));
-        foreach (var c in result.Circles.Where(x => x.Id == nodeId || x.Id.StartsWith(nodeId + "_", StringComparison.Ordinal)))
-            matching.Add(new CadPreviewEntity("Circle", Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius));
-        foreach (var b in result.Boxes3D.Where(x => x.Id == nodeId || x.Id.StartsWith(nodeId + "_", StringComparison.Ordinal)))
-            matching.Add(new CadPreviewEntity("Box3D", Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z), Width: b.Width, Depth: b.Depth, Height: b.Height));
-        foreach (var l3 in result.Lines3D.Where(x => x.Id == nodeId || x.Id.StartsWith(nodeId + "_", StringComparison.Ordinal)))
-            matching.Add(new CadPreviewEntity("Line3D", Start3: new CadPoint3(l3.Start.X, l3.Start.Y, l3.Start.Z), End3: new CadPoint3(l3.End.X, l3.End.Y, l3.End.Z)));
+        IReadOnlyList<CadPreviewEntity> matching;
+        try
+        {
+            EnsureNoNewRecipes(result);
+            var ids = new HashSet<string>(result.Nodes.Select(n => n.Id),StringComparer.Ordinal);
+            bool Match(string id) => PreviewVisibility.Owner(id,ids)==nodeId || id==nodeId;
+            matching = ToPreviewEntities(result with
+            {
+                Lines=result.Lines.Where(x=>Match(x.Id)).ToArray(),
+                Circles=result.Circles.Where(x=>Match(x.Id)).ToArray(),
+                Arcs=result.Arcs.Where(x=>Match(x.Id)).ToArray(),
+                Polylines=result.Polylines.Where(x=>Match(x.Id)).ToArray(),
+                Lines3D=result.Lines3D.Where(x=>Match(x.Id)).ToArray(),
+                Polylines3D=result.Polylines3D.Where(x=>Match(x.Id)).ToArray(),
+                Boxes3D=result.Boxes3D.Where(x=>Match(x.Id)).ToArray(),
+                Extrusions3D=result.Extrusions3D.Where(x=>Match(x.Id)).ToArray(),
+                Splines=result.Splines.Where(x=>Match(x.Id)).ToArray(),
+                Arcs3D=result.Arcs3D.Where(x=>Match(x.Id)).ToArray(),
+                Solids3D=result.Solids3D.Where(x=>Match(x.Id)).ToArray(),
+                Texts=result.Texts.Where(x=>Match(x.Id)).ToArray(),
+                Dimensions=result.Dimensions.Where(x=>Match(x.Id)).ToArray(),
+                Hatches=result.Hatches.Where(x=>Match(x.Id)).ToArray(),
+                Blocks=result.Blocks.Where(x=>Match(x.Id)).ToArray(),
+            });
+        }
+        catch (GraphException) { return; }
         if (matching.Count == 0) return;
         string? docId;
         lock (_sync) docId = _boundDocId;
@@ -631,7 +684,9 @@ internal sealed class CadLivePreviewController : IDisposable
                     var binding = store.Bindings.FirstOrDefault(b =>
                         string.Equals(b.Handle, selectedHandle, StringComparison.OrdinalIgnoreCase));
                     if (binding != null)
-                        DwgNodeSelected?.Invoke(BaseNodeIdFromOutputId(binding.OutputId));
+                        // The editor maps the full output id against actual node names.
+                        // Trimming at the first underscore corrupts legitimate ids.
+                        DwgNodeSelected?.Invoke(binding.OutputId);
                 }
                 catch { /* Best-effort reverse lookup. */ }
             }
@@ -807,6 +862,7 @@ internal sealed class CadLivePreviewController : IDisposable
         }
         try
         {
+            if (currentResult != null) EnsureLiveSyncSupported(currentResult);
             var st = await _client.GetLiveSyncStatusAsync(docId, ct).ConfigureAwait(false);
             if (!st.Enabled)
                 return (false, "Выполните NVPLIVESYNC в nanoCAD для разрешения автозаписи");
@@ -827,6 +883,10 @@ internal sealed class CadLivePreviewController : IDisposable
                     overwriteConflicts: false, ct).ConfigureAwait(false);
             }
             return (true, null);
+        }
+        catch (GraphException ex)
+        {
+            return (false, ex.Message);
         }
         catch (CadBridgeException ex) when (ex.Code == CadBridgeErrorCodes.UnknownMethod)
         {
@@ -855,7 +915,16 @@ internal sealed class CadLivePreviewController : IDisposable
     public void ScheduleLiveSync(string graphKey, long graphRevision, GraphResult? result, bool overwriteConflicts = false)
     {
         if (result == null) return;
-        IReadOnlyList<CadSyncEntity> entities = ToSyncEntities(result);
+        lock (_sync)
+            if (_disposed || _snapshot.State != CadLiveState.Connected || !_autoSyncEnabled || _boundDocId == null) return;
+        IReadOnlyList<CadSyncEntity> entities;
+        try { EnsureLiveSyncSupported(result); entities = ToSyncEntities(result); }
+        catch (GraphException ex)
+        {
+            DisableAutoSync();
+            PublishWithSync(ex.Message);
+            return;
+        }
         lock (_sync)
         {
             if (_disposed || _snapshot.State != CadLiveState.Connected || !_autoSyncEnabled || _boundDocId == null)
@@ -898,6 +967,8 @@ internal sealed class CadLivePreviewController : IDisposable
             docId = _boundDocId;
         }
         if (result == null) return;
+        try { EnsureLiveSyncSupported(result); }
+        catch (GraphException ex) { DisableAutoSync(); PublishWithSync(ex.Message); return; }
         await ExecuteLiveSyncAsync(docId, graphKey, graphRevision, ToSyncEntities(result), overwriteConflicts: true, ct).ConfigureAwait(false);
     }
 

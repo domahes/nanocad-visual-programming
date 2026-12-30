@@ -173,7 +173,8 @@ internal static class Program
 
         using var client = await McpStdioClient.ConnectAsync(allowed, new[] { allowed });
         var tools = await client.ListToolsAsync();
-        Check(tools.Count == 10 && tools.Any(t => t.Name == "graph_evaluate"));
+        var expected = new[] { "node_search", "node_describe", "graph_get", "graph_validate", "graph_evaluate", "graph_preview", "graph_propose_changes", "graph_compare", "graph_reject_proposal", "graph_generate_proposal", "table_from_bim", "table_export_proposal", "packages_list", "packages_discover", "graph_sweep", "graph_diagnose_fix", "geometry_export_proposal", "geometry_clash" };
+        Check(tools.Count == expected.Length && expected.All(name => tools.Any(t => t.Name == name)));
 
         var eval = await client.CallToolAsync("graph_evaluate", new { path = "examples/truss.json" },
             new McpToolResponseSchema(new[]

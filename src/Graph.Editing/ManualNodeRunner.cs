@@ -86,7 +86,7 @@ public static class ManualNodeRunner
         try
         {
             // IGraphModelAdapter promises an executable graph, not arbitrary prose.
-            GraphEngine.Evaluate(json, cache: null, cancellationToken: token);
+            GraphEngine.Evaluate(json, cache: null, cancellationToken: token).RequireComplete("Проверка AI-ответа");
         }
         catch (Exception ex) when (ex is JsonException or GraphException)
         {

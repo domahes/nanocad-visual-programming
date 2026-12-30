@@ -14,7 +14,7 @@ using Graph.Editing;
 
 namespace Graph.Mcp.Server;
 
-public sealed class McpServer
+public sealed partial class McpServer
 {
     private static readonly string[] SupportedProtocols =
     {
@@ -31,6 +31,7 @@ public sealed class McpServer
     private readonly GraphApplication _app;
     private readonly GraphSessionClient? _sessionClient;
     private readonly CadBridgeClient? _cadClient;
+    private readonly IGeometryKernel? _geometryKernel;
     private readonly TextReader _input;
     private readonly TextWriter _output;
     private readonly int _testDelayMs;
@@ -38,6 +39,7 @@ public sealed class McpServer
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _inFlight = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, Task> _activeTasks = new();
     private int _nextTaskId;
+    private readonly McpConnectionContext _stdioContext;
 
     public McpServer(
         GraphApplication app,
@@ -45,14 +47,17 @@ public sealed class McpServer
         TextWriter output,
         int testDelayMs = 0,
         GraphSessionClient? sessionClient = null,
-        CadBridgeClient? cadClient = null)
+        CadBridgeClient? cadClient = null,
+        IGeometryKernel? geometryKernel = null)
     {
         _app = app;
         _sessionClient = sessionClient;
         _cadClient = cadClient;
+        _geometryKernel = geometryKernel;
         _input = input;
         _output = output;
         _testDelayMs = testDelayMs;
+        _stdioContext = new McpConnectionContext(WriteLine);
     }
 
     public void Run()
@@ -65,6 +70,7 @@ public sealed class McpServer
             if (response != null) WriteLine(response);
         }
 
+        _stdioContext.Dispose();
         var remaining = _activeTasks.Values.ToArray();
         if (remaining.Length > 0)
         {
@@ -83,10 +89,12 @@ public sealed class McpServer
     }
 
     /// <summary>Concurrency-safe entry point for Streamable HTTP requests and tests.</summary>
-    public async Task<string?> HandleRequestAsync(
-        string json,
-        Action<string>? onNotification = null,
-        CancellationToken cancellationToken = default)
+    public Task<string?> HandleRequestAsync(
+        string json, Action<string>? onNotification = null, CancellationToken cancellationToken = default) =>
+        HandleRequestAsync(json, onNotification, cancellationToken, context: null);
+
+    internal async Task<string?> HandleRequestAsync(
+        string json, Action<string>? onNotification, CancellationToken cancellationToken, McpConnectionContext? context)
     {
         JsonNode? node;
         try { node = JsonNode.Parse(json); }
@@ -103,9 +111,12 @@ public sealed class McpServer
         if (!hasId)
         {
             if (method == "notifications/cancelled")
-                HandleCancel(@params);
+                HandleCancel(@params, context);
+            else if (method == "notifications/initialized") context?.Initialized();
+            else if (method == "notifications/roots/list_changed") context?.RootsChanged();
             return null;
         }
+        if (string.IsNullOrEmpty(method) && context?.HandleClientResponse(obj) == true) return null;
         if (string.IsNullOrEmpty(method))
             return ErrorResponse(id, -32600, "Invalid Request: missing method.");
 
@@ -117,14 +128,15 @@ public sealed class McpServer
                 if (string.IsNullOrEmpty(name))
                     return ErrorResponse(id, -32602, "Invalid params: missing tool name.");
 
-                string idKey = id?.ToJsonString() ?? "";
+                string idKey = RequestKey(id, context);
                 var args = @params?["arguments"] as JsonObject;
                 JsonNode? progressToken = (@params?["_meta"] as JsonObject)?["progressToken"] is JsonNode rawToken
                     ? CloneNode(rawToken)
                     : null;
 
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                if (idKey.Length > 0) _inFlight[idKey] = linkedCts;
+                if (idKey.Length > 0 && !_inFlight.TryAdd(idKey, linkedCts))
+                    return ErrorResponse(id, -32600, "Duplicate in-flight request ID.");
                 try
                 {
                     return await Task.Run(
@@ -143,12 +155,14 @@ public sealed class McpServer
 
             return method switch
             {
-                "initialize" => ResultResponse(id, HandleInitialize(@params)),
+                "initialize" => ResultResponse(id, HandleInitialize(@params, context)),
                 "ping" => ResultResponse(id, new JsonObject()),
                 "tools/list" => ResultResponse(id, HandleToolsList()),
                 "resources/list" => ResultResponse(id, new { resources = _app.ListResources() }),
-                "resources/templates/list" => ResultResponse(id, new { resourceTemplates = _app.ListResourceTemplates() }),
-                "resources/read" => HandleResourceRead(id, @params),
+                "resources/templates/list" => ResultResponse(id, new { resourceTemplates = ListTemplates() }),
+                "resources/read" => HandleResourceRead(id, @params, cancellationToken),
+                "resources/subscribe" => HandleSubscription(id, @params, context, true, cancellationToken),
+                "resources/unsubscribe" => HandleSubscription(id, @params, context, false, cancellationToken),
                 "prompts/list" => ResultResponse(id, new { prompts = _app.ListPrompts() }),
                 "prompts/get" => HandlePromptGet(id, @params),
                 _ => ErrorResponse(id, -32601, $"Method not found: {method}")
@@ -166,6 +180,8 @@ public sealed class McpServer
 
     private string? HandleMessage(string json)
     {
+        var context = _stdioContext;
+        var cancellationToken = CancellationToken.None;
         JsonNode? node;
         try
         {
@@ -188,9 +204,12 @@ public sealed class McpServer
         if (!hasId)
         {
             if (method == "notifications/cancelled")
-                HandleCancel(@params);
+                HandleCancel(@params, context);
+            else if (method == "notifications/initialized") context?.Initialized();
+            else if (method == "notifications/roots/list_changed") context?.RootsChanged();
             return null;
         }
+        if (string.IsNullOrEmpty(method) && context?.HandleClientResponse(obj) == true) return null;
         if (string.IsNullOrEmpty(method))
             return ErrorResponse(id, -32600, "Invalid Request: missing method.");
 
@@ -198,18 +217,20 @@ public sealed class McpServer
         {
             if (method == "tools/call")
             {
-                DispatchToolCall(id, @params);
+                DispatchToolCall(id, @params, _stdioContext);
                 return null;
             }
 
             return method switch
             {
-                "initialize" => ResultResponse(id, HandleInitialize(@params)),
+                "initialize" => ResultResponse(id, HandleInitialize(@params, context)),
                 "ping" => ResultResponse(id, new JsonObject()),
                 "tools/list" => ResultResponse(id, HandleToolsList()),
                 "resources/list" => ResultResponse(id, new { resources = _app.ListResources() }),
-                "resources/templates/list" => ResultResponse(id, new { resourceTemplates = _app.ListResourceTemplates() }),
-                "resources/read" => HandleResourceRead(id, @params),
+                "resources/templates/list" => ResultResponse(id, new { resourceTemplates = ListTemplates() }),
+                "resources/read" => HandleResourceRead(id, @params, cancellationToken),
+                "resources/subscribe" => HandleSubscription(id, @params, context, true, cancellationToken),
+                "resources/unsubscribe" => HandleSubscription(id, @params, context, false, cancellationToken),
                 "prompts/list" => ResultResponse(id, new { prompts = _app.ListPrompts() }),
                 "prompts/get" => HandlePromptGet(id, @params),
                 _ => ErrorResponse(id, -32601, $"Method not found: {method}")
@@ -225,10 +246,13 @@ public sealed class McpServer
         }
     }
 
-    private void HandleCancel(JsonObject? @params)
+    private static string RequestKey(JsonNode? id, McpConnectionContext? context) =>
+        id == null ? "" : (context?.Id ?? "direct") + ":" + id.ToJsonString();
+
+    private void HandleCancel(JsonObject? @params, McpConnectionContext? context)
     {
         if (@params == null || !@params.TryGetPropertyValue("requestId", out var reqId) || reqId == null) return;
-        string key = reqId.ToJsonString();
+        string key = RequestKey(reqId, context);
         if (_inFlight.TryGetValue(key, out var cts))
         {
             try { cts.Cancel(); }
@@ -236,8 +260,9 @@ public sealed class McpServer
         }
     }
 
-    private static object HandleInitialize(JsonObject? @params)
+    private object HandleInitialize(JsonObject? @params, McpConnectionContext? context)
     {
+        context?.Initialize(@params);
         string? requested = TryGetString(@params, "protocolVersion");
         string negotiated = requested != null && SupportedProtocols.Contains(requested, StringComparer.Ordinal)
             ? requested
@@ -248,22 +273,27 @@ public sealed class McpServer
             capabilities = new
             {
                 tools = new { },
-                resources = new { subscribe = false, listChanged = false },
+                resources = new { subscribe = _cadClient != null && context != null, listChanged = false },
                 prompts = new { listChanged = false }
             },
             serverInfo = new { name = "nanocad-graph-mcp", version = "2.0.0" }
         };
     }
 
-    private string HandleResourceRead(JsonNode? id, JsonObject? @params)
+    private string HandleResourceRead(JsonNode? id, JsonObject? @params, CancellationToken cancellationToken)
     {
         string? uri = TryGetString(@params, "uri");
         if (string.IsNullOrWhiteSpace(uri))
             return ErrorResponse(id, -32602, "Invalid params: missing uri.");
         try
         {
-            var content = _app.ReadResource(uri);
+            var content = uri.StartsWith(EventPrefix, StringComparison.Ordinal)
+                ? ReadCadEvents(uri, cancellationToken) : _app.ReadResource(uri);
             return ResultResponse(id, new { contents = new[] { content } });
+        }
+        catch (CadBridgeException ex)
+        {
+            return ErrorResponse(id, -32002, ex.Message, new { code = ex.Code, uri });
         }
         catch (GraphException ex) when (ex.Code is "resource_not_found" or "file_not_found")
         {
@@ -319,7 +349,7 @@ public sealed class McpServer
         }
     }
 
-    private void DispatchToolCall(JsonNode? id, JsonObject? @params)
+    private void DispatchToolCall(JsonNode? id, JsonObject? @params, McpConnectionContext context)
     {
         string? name = TryGetString(@params, "name");
         if (string.IsNullOrEmpty(name))
@@ -328,14 +358,19 @@ public sealed class McpServer
             return;
         }
 
-        string idKey = id?.ToJsonString() ?? "";
+        string idKey = RequestKey(id, context);
         var args = @params?["arguments"] as JsonObject;
         JsonNode? progressToken = (@params?["_meta"] as JsonObject)?["progressToken"] is JsonNode rawToken
             ? CloneNode(rawToken)
             : null;
 
         var cts = new CancellationTokenSource();
-        if (idKey.Length > 0) _inFlight[idKey] = cts;
+        if (idKey.Length > 0 && !_inFlight.TryAdd(idKey, cts))
+        {
+            cts.Dispose();
+            WriteLine(ErrorResponse(id, -32600, "Duplicate in-flight request ID."));
+            return;
+        }
         int taskId = Interlocked.Increment(ref _nextTaskId);
 
         var task = Task.Run(() =>
@@ -424,7 +459,8 @@ public sealed class McpServer
                     TryGetString(args, "path"),
                     TryGetString(args, "json"),
                     cancellationToken,
-                    onProgress),
+                    onProgress,
+                    useCache: TryGetBool(args, "useCache")),
                 "graph_preview" => _app.PreviewGraph(
                     TryGetString(args, "path"),
                     TryGetString(args, "json"),
@@ -439,15 +475,59 @@ public sealed class McpServer
                     TryGetString(args, "afterJson")),
                 "graph_reject_proposal" => HandleRejectProposal(args, cancellationToken),
                 "graph_generate_proposal" => _app.GenerateProposal(RequireString(args, "description")),
+                "table_from_bim" => new { table = ReadBimTable(args, cancellationToken) },
+                "table_export_proposal" => HandleTableExportProposal(args, cancellationToken),
+                "packages_list" => HandlePackagesList(args),
+                "packages_discover" => HandlePackagesDiscover(args, cancellationToken),
+                "graph_sweep" => HandleSweep(args, cancellationToken),
+                "graph_diagnose_fix" => HandleDiagnosis(args, cancellationToken),
+                "geometry_export_proposal" => HandleGeometryExportProposal(args, cancellationToken),
+                "geometry_clash" => HandleGeometryClash(args, cancellationToken),
                 "cad_plan_changes" when _cadClient != null => HandleCadPlan(args, cancellationToken),
                 "cad_request_apply" when _cadClient != null => HandleCadRequestApply(args, cancellationToken),
                 _ => throw new ArgumentException($"Unknown tool: {name}")
             };
 
+            byte[]? png = null;
+            if (payload is EvaluationReport evaluation && evaluation.Valid)
+                payload = MaterializeGeometry(evaluation, args, false, cancellationToken).Evaluation;
+            if (payload is PreviewReport preview && preview.Evaluation is EvaluationReport geometry && geometry.Valid)
+            {
+                bool wantPng = TryGetBool(args, "includePng");
+                var materialized = MaterializeGeometry(geometry, args, wantPng, cancellationToken);
+                var native = materialized.Evaluation;
+                preview = preview with { GeometryRecipes = native.GeometryRecipes, NativeGeometry = native.NativeGeometry,
+                    NativeEvaluationStatus = native.NativeEvaluationStatus, NativeSceneVolume = native.NativeSceneVolume,
+                    Summary = native.NativeGeometry.Count > 0 ? preview.Summary.Replace(" (ожидают нативную геометрию)", "", StringComparison.Ordinal)
+                        + $"; нативно рассчитано {native.NativeGeometry.Count} тел; {native.NativeEvaluationStatus}" : preview.Summary };
+                if (wantPng && materialized.Meshes.Count > 0)
+                {
+                    png = McpPngPreview.RenderMeshes(materialized.Meshes.Select(m => m.Mesh).ToArray(), cancellationToken);
+                    preview = preview with { PngRenderMode = "native_tessellation_selected_outputs", NativePreviewIds = materialized.Meshes.Select(m => m.Id).ToArray() };
+                }
+                else if (wantPng && geometry.GeometryRecipes.Count == 0 && geometry.MeshOutputs.Count > 0)
+                {
+                    png = McpPngPreview.RenderMeshes(geometry.MeshOutputs.Select(m => m.Mesh).ToArray(), cancellationToken);
+                    preview = preview with { PngRenderMode = "managed_mesh_tessellation_selected_outputs", ManagedMeshPreviewIds = geometry.MeshOutputs.Select(m=>m.Id).ToArray() };
+                }
+                else if (wantPng && geometry.GeometryRecipes.Count > 0)
+                {
+                    // Do not show a blank or partial image as though it represented pending native bodies.
+                    preview = preview with { PngRenderMode = "not_rendered_native_required" };
+                }
+                else if (wantPng)
+                {
+                    png = McpPngPreview.Render(geometry, cancellationToken);
+                    preview = preview with { PngRenderMode = "wireframe_approximation" };
+                }
+                payload = preview;
+            }
             string text = JsonSerializer.Serialize(payload, JsonOptions);
+            var content = new List<object> { new { type = "text", text } };
+            if (png != null) content.Add(new { type = "image", data = Convert.ToBase64String(png), mimeType = "image/png" });
             return ResultResponse(id, new
             {
-                content = new[] { new { type = "text", text } },
+                content,
                 structuredContent = payload,
                 isError = false
             });
@@ -465,6 +545,10 @@ public sealed class McpServer
             return ToolErrorResponse(id, ex.Code, ex.Message, null, null);
         }
         catch (GraphSessionException ex)
+        {
+            return ToolErrorResponse(id, ex.Code, ex.Message, null, null);
+        }
+        catch (GeometryKernelException ex)
         {
             return ToolErrorResponse(id, ex.Code, ex.Message, null, null);
         }
@@ -530,7 +614,7 @@ public sealed class McpServer
                 GraphInputSchema(includeSvg: false)),
             Tool("graph_evaluate",
                 "Вычислить граф JSON v1 и вернуть значения узлов, отрезки, окружности, дуги и полилинии (передайте path или json).",
-                GraphInputSchema(includeSvg: false)),
+                GraphInputSchema(includeSvg: false, includeCache: true)),
             Tool("graph_preview",
                 "Получить сводку, габариты, всю выходную геометрию и по запросу SVG-схему (передайте path или json).",
                 GraphInputSchema(includeSvg: true)),
@@ -548,7 +632,7 @@ public sealed class McpServer
                         {
                             type = "array",
                             minItems = 1,
-                            description = "При добавлении Number, Boolean или String передайте в value число, логическое значение или строку соответственно.",
+                            description = "Передайте value для числовых, логических и строковых узлов (см. node_describe). Formula принимает expr, x, y через connect; внешние узлы только ручные.",
                             items = CommandSchema()
                         }
                     },
@@ -594,10 +678,11 @@ public sealed class McpServer
                     additionalProperties = false
                 })
         };
+        list.AddRange(ParityToolDefinitions());
         if (_cadClient != null)
         {
             list.Add(Tool("cad_plan_changes",
-                "Построить diff-план параметрической синхронизации графа с привязанными объектами DWG без записи.",
+                "Построить diff-план параметрической синхронизации графа с привязанными объектами DWG без записи. Оценочные SolidOp3D и дискретизированные кривые доступны только в плане.",
                 new
                 {
                     type = "object",
@@ -637,9 +722,19 @@ public sealed class McpServer
         var eval = _app.EvaluateGraph(TryGetString(args, "path"), TryGetString(args, "json"), ct);
         if (!eval.Valid)
             throw new GraphException("Граф содержит ошибки и не может быть запланирован для DWG.", "invalid_graph");
-        return _cadClient!.PlanChangesAsync(
-            RequireString(args, "graphKey"), 0, ToSyncEntities(eval), TryGetString(args, "documentId"), ct)
-            .GetAwaiter().GetResult();
+        if (eval.IsPartial)
+            throw new GraphException("Граф заморожен частично: неполный план или применение DWG запрещено.", "graph_partial");
+        if (eval.HasUnmaterializedGeometry)
+            throw new GraphException("Точные рецепты требуют отдельного подтверждённого транспорта B-Rep; неполный план DWG запрещён.", "geometry_kernel_required");
+        var entities = ToSyncEntities(eval);
+        var plan = _cadClient!.PlanChangesAsync(
+            RequireString(args, "graphKey"), 0, entities, TryGetString(args, "documentId"), ct).GetAwaiter().GetResult();
+        bool approximated = entities.Any(e => e.GeometryQuality != null);
+        return plan with
+        {
+            McpApplyAllowed = !approximated,
+            QualityNotice = approximated ? "План содержит оценочные тела или дискретизированные кривые. Не применяйте как точную B-Rep геометрию; MCP-запись запрещена до подтверждения точного хоста." : null
+        };
     }
 
     private object HandleCadRequestApply(JsonObject? args, CancellationToken ct)
@@ -647,6 +742,14 @@ public sealed class McpServer
         var eval = _app.EvaluateGraph(TryGetString(args, "path"), TryGetString(args, "json"), ct);
         if (!eval.Valid)
             throw new GraphException("Граф содержит ошибки и не может быть отправлен на применение в DWG.", "invalid_graph");
+        if (eval.IsPartial)
+            throw new GraphException("Граф заморожен частично: неполный план или применение DWG запрещено.", "graph_partial");
+        if (eval.HasUnmaterializedGeometry)
+            throw new GraphException("Точные рецепты требуют отдельного подтверждённого транспорта B-Rep; неполное применение DWG запрещено.", "geometry_kernel_required");
+        // The nanoCAD 2.0 bridge silently substitutes an AABB for Loft/Sweep and failed booleans.
+        // Keep these available for read-only planning, but do not request an unsafe write until v2.2.
+        if (eval.Solids3D.Count != 0 || eval.Splines.Count != 0 || eval.Arcs3D.Count != 0)
+            throw new GraphException("Оценочные SolidOp3D и кривые доступны для планирования. Запись ожидает проверенный точный CAD-бэкенд.", "exact_geometry_required");
         return _cadClient!.RequestApplyAsync(
             RequireString(args, "requestId"), RequireString(args, "graphKey"), 0, ToSyncEntities(eval),
             TryGetString(args, "documentId"), TryGetBool(args, "overwriteConflicts"), ct)
@@ -688,6 +791,7 @@ public sealed class McpServer
             list.Add(new CadSyncEntity(e.Id, "Extrusion3D", LayerOf(e.Bim),
                 Points: e.Profile.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
                 Closed: true, Elevation: e.Elevation, Height: e.Height, Bim: ToCadBim(e.Bim)));
+        list.AddRange(ToEngineeringEntities(eval));
         return list;
     }
 
@@ -742,8 +846,14 @@ public sealed class McpServer
         });
     }
 
-    private static object Tool(string name, string description, object inputSchema) =>
-        new { name, description, inputSchema };
+    private static object Tool(string name, string description, object inputSchema)
+    {
+        bool readOnly = name is not ("graph_propose_changes" or "graph_reject_proposal" or "cad_request_apply");
+        bool idempotent = readOnly && name is not "graph_generate_proposal" and not "graph_get";
+        return new { name, description, inputSchema, outputSchema = ToolOutputSchema(name),
+            annotations = new { readOnlyHint = readOnly, destructiveHint = false, idempotentHint = idempotent,
+                openWorldHint = name.StartsWith("cad_", StringComparison.Ordinal) } };
+    }
 
     private static object CommandSchema()
     {
@@ -760,6 +870,7 @@ public sealed class McpServer
                 properties["boolValue"] = flag;
                 properties["stringValue"] = text;
             }
+            if (op == "setInputLevel") properties["keepListStructure"] = flag;
             return new { type = "object", properties, required, additionalProperties = false };
         }
         return new
@@ -772,6 +883,9 @@ public sealed class McpServer
                 Command("setNumber", ("id", text), ("value", new { type = "number" })),
                 Command("setBoolean", ("id", text), ("value", flag)),
                 Command("setString", ("id", text), ("value", text)),
+                Command("setFrozen", ("id", text), ("value", flag)),
+                Command("setLacing", ("id", text), ("lacing", new { type = "string", @enum = new[] { "auto", "shortest", "longest", "crossProduct" } })),
+                Command("setInputLevel", ("id", text), ("port", text), ("level", new { type = new[] { "integer", "null" }, minimum = 1, maximum = 3 })),
                 Command("connect", ("source", text), ("target", text), ("port", text)),
                 Command("disconnect", ("target", text), ("port", text)),
                 Command("setOutput", ("id", text), ("enabled", flag))
@@ -779,7 +893,7 @@ public sealed class McpServer
         };
     }
 
-    private static object GraphInputSchema(bool includeSvg)
+    private static object GraphInputSchema(bool includeSvg, bool includeCache = false)
     {
         if (includeSvg)
         {
@@ -790,21 +904,26 @@ public sealed class McpServer
                 {
                     path = new { type = "string", description = "Путь к файлу .json внутри разрешённого каталога" },
                     json = new { type = "string", description = "Содержимое графа JSON v1" },
-                    includeSvg = new { type = "boolean", description = "Включить компактную SVG-схему результата" }
+                    includeSvg = new { type = "boolean", description = "Включить компактную SVG-схему результата" },
+                    includePng = new { type = "boolean", description = "PNG нативной тесселяции (если ядро настроено) либо явно приблизительного каркаса" },
+                    includeNative = new { type = "boolean", description = "Рассчитать нативным ядром, заданным при запуске сервера" },
+                    outputId = new { type = "string", description = "Один вывод тела для ограниченного нативного расчёта" }
                 },
                 additionalProperties = false
             };
         }
-        return new
+        var properties = new Dictionary<string, object>
         {
-            type = "object",
-            properties = new
-            {
-                path = new { type = "string", description = "Путь к файлу .json внутри разрешённого каталога" },
-                json = new { type = "string", description = "Содержимое графа JSON v1" }
-            },
-            additionalProperties = false
+            ["path"] = new { type = "string", description = "Путь к файлу .json внутри разрешённого каталога" },
+            ["json"] = new { type = "string", description = "Содержимое графа JSON v1" }
         };
+        if (includeCache)
+        {
+            properties["useCache"] = new { type = "boolean", description = "Повторно использовать ограниченный кэш неизменных узлов" };
+            properties["includeNative"] = new { type = "boolean", description = "Рассчитать нативным ядром, заданным при запуске" };
+            properties["outputId"] = new { type = "string", description = "Один вывод тела для нативного расчёта" };
+        }
+        return new { type = "object", properties, additionalProperties = false };
     }
 
     private static JsonNode? CloneNode(JsonNode? node) =>
@@ -847,13 +966,11 @@ public sealed class McpServer
             field = key;
         }
         if (field == null) return new AddNode(id, type);
-        return type switch
-        {
-            "Number" => new AddNode(id, type, RequireValue<double>(cmd, field)),
-            "Boolean" => new AddNode(id, type, BoolValue: RequireValue<bool>(cmd, field)),
-            "String" => new AddNode(id, type, StringValue: RequireValue<string>(cmd, field)),
-            _ => throw new GraphException($"Тип «{type}» не принимает значение.", "invalid_arguments")
-        };
+        var descriptor = NodeCatalog.Describe(type);
+        if (descriptor.HasNumericValue) return new AddNode(id, type, RequireValue<double>(cmd, field));
+        if (descriptor.HasBooleanValue) return new AddNode(id, type, BoolValue: RequireValue<bool>(cmd, field));
+        if (descriptor.HasStringValue) return new AddNode(id, type, StringValue: RequireValue<string>(cmd, field));
+        throw new GraphException($"Тип «{type}» не принимает значение.", "invalid_arguments");
     }
 
     private static IReadOnlyList<GraphCommand> ParseCommands(JsonObject? args)
@@ -867,6 +984,21 @@ public sealed class McpServer
             if (item is not JsonObject cmd)
                 throw new GraphException("Каждая команда должна быть JSON-объектом.", "invalid_arguments");
             string op = RequireString(cmd, "op");
+            var fields = op switch
+            {
+                "addNode" => new[] { "id", "type", "value", "boolValue", "stringValue" },
+                "removeNode" => new[] { "id" },
+                "renameNode" => new[] { "id", "newId" },
+                "setNumber" or "setBoolean" or "setString" or "setFrozen" => new[] { "id", "value" },
+                "setLacing" => new[] { "id", "lacing" },
+                "setInputLevel" => new[] { "id", "port", "level", "keepListStructure" },
+                "connect" => new[] { "source", "target", "port" },
+                "disconnect" => new[] { "target", "port" },
+                "setOutput" => new[] { "id", "enabled" },
+                _ => Array.Empty<string>()
+            };
+            if (cmd.Any(kv => kv.Key != "op" && !fields.Contains(kv.Key, StringComparer.Ordinal)))
+                throw new GraphException("Команда содержит неизвестное поле.", "invalid_arguments");
             list.Add(op switch
             {
                 "addNode" => ParseAddNode(cmd),
@@ -875,6 +1007,9 @@ public sealed class McpServer
                 "setNumber" => new SetNumber(RequireString(cmd, "id"), RequireValue<double>(cmd)),
                 "setBoolean" => new SetBoolean(RequireString(cmd, "id"), RequireValue<bool>(cmd)),
                 "setString" => new SetString(RequireString(cmd, "id"), RequireValue<string>(cmd)),
+                "setFrozen" => new SetFrozen(RequireString(cmd, "id"), RequireValue<bool>(cmd)),
+                "setLacing" => new SetLacing(RequireString(cmd, "id"), ParseLacing(cmd)),
+                "setInputLevel" => new SetInputLevel(RequireString(cmd, "id"), RequireString(cmd, "port"), ParseInputLevel(cmd)),
                 "connect" => new Connect(RequireString(cmd, "source"), RequireString(cmd, "target"), RequireString(cmd, "port")),
                 "disconnect" => new Disconnect(RequireString(cmd, "target"), RequireString(cmd, "port")),
                 "setOutput" => new SetOutput(RequireString(cmd, "id"), RequireValue<bool>(cmd, "enabled")),
@@ -882,6 +1017,28 @@ public sealed class McpServer
             });
         }
         return list.AsReadOnly();
+    }
+
+    private static LacingMode ParseLacing(JsonObject cmd)
+    {
+        if (!LacingCodec.TryParse(RequireString(cmd, "lacing"), out var lacing))
+            throw new GraphException("Недопустимый режим сопоставления.", "invalid_lacing");
+        return lacing;
+    }
+
+    private static InputLevelSpec? ParseInputLevel(JsonObject cmd)
+    {
+        if (!cmd.ContainsKey("level"))
+            throw new GraphException("Требуется level (1–3 или null для сброса).", "invalid_input_level");
+        if (cmd["level"] == null)
+        {
+            if (cmd.ContainsKey("keepListStructure")) throw new GraphException("При сбросе level не задаётся keepListStructure.", "invalid_input_level");
+            return null;
+        }
+        var level = RequireValue<int>(cmd, "level");
+        if (level is < 1 or > 3) throw new GraphException("Уровень должен быть от 1 до 3.", "invalid_input_level");
+        bool keep = cmd.ContainsKey("keepListStructure") && RequireValue<bool>(cmd, "keepListStructure");
+        return new InputLevelSpec(level, keep);
     }
 
     private static string RequireString(JsonObject? obj, string key)

@@ -5,6 +5,7 @@ using System.Text;
 using Graph.CadBridge;
 using Graph.Core;
 using Graph.Editing;
+using Graph.Geometry.Worker;
 
 namespace Graph.Mcp.Server;
 
@@ -20,6 +21,8 @@ internal static class Program
         string? sessionPipe = null;
         string? cadPipe = null;
         string? httpPrefix = null;
+        string? geometryWorker = null;
+        string? geometryNative = null;
         string authTokenEnv = "NVP_MCP_TOKEN";
         bool allowRemote = false;
         var allowedOrigins = new List<string>();
@@ -50,6 +53,14 @@ internal static class Program
             else if (args[i] == "--cad-pipe" && i + 1 < args.Length)
             {
                 cadPipe = args[++i];
+            }
+            else if (args[i] == "--geometry-worker" && i + 1 < args.Length)
+            {
+                geometryWorker = args[++i];
+            }
+            else if (args[i] == "--geometry-native" && i + 1 < args.Length)
+            {
+                geometryNative = args[++i];
             }
             else if (args[i] == "--http" && i + 1 < args.Length)
             {
@@ -83,7 +94,7 @@ internal static class Program
                 testDelayMs = delay;
             }
             else if (args[i] is "--root" or "--ext" or "--ext-dir" or "--subgraphs" or "--test-delay-ms"
-                     or "--session-pipe" or "--cad-pipe" or "--http" or "--auth-token-env"
+                     or "--session-pipe" or "--cad-pipe" or "--geometry-worker" or "--geometry-native" or "--http" or "--auth-token-env"
                      or "--allowed-origin" or "--max-concurrency" or "--request-timeout-ms")
             {
                 Console.Error.WriteLine($"Option {args[i]} requires a valid argument.");
@@ -128,7 +139,25 @@ internal static class Program
         var cadClient = !string.IsNullOrWhiteSpace(cadPipe)
             ? new CadBridgeClient(cadPipe)
             : null;
-        var server = new McpServer(new GraphApplication(roots), Console.In, Console.Out, testDelayMs, sessionClient, cadClient);
+        IGeometryKernel? configuredKernel = null;
+        try
+        {
+            if (geometryNative != null && geometryWorker == null)
+                throw new GeometryKernelException("invalid_worker_configuration", "--geometry-native requires --geometry-worker.");
+            if (geometryWorker != null)
+            {
+                if (geometryNative != null && !File.Exists(Path.GetFullPath(geometryNative)))
+                    throw new GeometryKernelException("kernel_unavailable", "Configured geometry native bridge is missing.");
+                configuredKernel = new GeometryWorkerKernel(geometryWorker, geometryNative);
+            }
+        }
+        catch (Exception ex) when (ex is GeometryKernelException or ArgumentException or IOException)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 2;
+        }
+        using var geometryKernel = configuredKernel;
+        var server = new McpServer(new GraphApplication(roots), Console.In, Console.Out, testDelayMs, sessionClient, cadClient, geometryKernel);
         if (!string.IsNullOrWhiteSpace(httpPrefix))
         {
             string? token = Environment.GetEnvironmentVariable(authTokenEnv);

@@ -20,6 +20,8 @@ internal static class Program
         CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ru-RU");
         var tests = new (string Name, Action Run)[]
         {
+            ("IFC4/IFC4.3 tessellated import and IDS checks", IfcImportTests.Run),
+            ("Freeze CLI: partial preview, no SVG/table/CAD sync", FreezeCliTests.PartialNoExportOrCadSync),
             ("Сетка без отрезков, шесть портов и выход-список", ColumnGrid),
             ("Четыре типа геометрии и направление оси Y", MixedGeometry),
             ("Границы схемы и раскладка по зависимостям", GraphLayout),
@@ -27,6 +29,7 @@ internal static class Program
             ("Замкнутая полилиния и вырожденные границы", Polylines),
             ("Экранирование строковых значений в XML", Labels),
             ("CLI table-export/table-import (CSV, JSON, XLSX) и блокировка L2", TableCliRoundTrip),
+            ("Standalone geometry recipe: analytic mass, exact mode отказ, L2 и выход за root", GeometryCliPolicy),
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -168,6 +171,44 @@ internal static class Program
         {
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
+    }
+
+    private static void GeometryCliPolicy()
+    {
+        string cli = Path.Combine(AppContext.BaseDirectory, "Graph.Cli.dll");
+        string dir = Path.Combine(Path.GetTempPath(), "nvp_geometry_cli_" + Guid.NewGuid().ToString("N"));
+        string root = Path.Combine(dir, "root"), outside = Path.Combine(dir, "outside");
+        Directory.CreateDirectory(root); Directory.CreateDirectory(outside);
+        try
+        {
+            string recipe = Path.Combine(root, "box.json");
+            File.WriteAllText(recipe, "{\"operation\":\"Box\",\"parameters\":[0,0,0,2,3,4],\"operands\":[]}");
+            var ok = RunCli(cli, "geometry-evaluate", recipe, "--recipe", "--kernel", "basic");
+            Check(ok.ExitCode == 0, "Basic geometry CLI failed: " + ok.Stderr);
+            using (var json = System.Text.Json.JsonDocument.Parse(ok.Stdout))
+            {
+                var result = json.RootElement;
+                Check(result.GetProperty("mass").GetProperty("volume").GetDouble() == 24, "Wrong volume");
+                Check(result.GetProperty("fidelity").GetString() == "Analytic", "Basic cannot claim B-Rep");
+            }
+            string output = Path.Combine(root, "box.step");
+            var denied = RunCli(cli, "geometry-export", recipe, "--recipe", "--out", output, "--root", root);
+            Check(denied.ExitCode == 1 && denied.Stderr.Contains("approval_required") && !File.Exists(output), "L2 bypass");
+            var wrongRoot = RunCli(cli, "geometry-export", recipe, "--recipe", "--out", Path.Combine(outside,"box.step"), "--root", root, "--approve");
+            Check(wrongRoot.ExitCode == 1 && wrongRoot.Stderr.Contains("access_denied") && !File.Exists(Path.Combine(outside,"box.step")), "Scope bypass");
+            File.WriteAllText(output,"sentinel");
+            var overwrite = RunCli(cli, "geometry-export", recipe, "--recipe", "--out", output, "--root", root, "--approve");
+            Check(overwrite.ExitCode == 1 && overwrite.Stderr.Contains("file_exists") && File.ReadAllText(output) == "sentinel", "Overwrite bypass");
+            var nativeMissing = RunCli(cli, "geometry-evaluate", recipe, "--recipe", "--worker", Path.Combine(root,"absent.dll"));
+            Check(nativeMissing.ExitCode == 1 && !nativeMissing.Stdout.Contains("Analytic"), "Missing exact kernel silently fell back");
+            if (!OperatingSystem.IsWindows())
+            {
+                string link = Path.Combine(root,"escape"); Directory.CreateSymbolicLink(link,outside);
+                var symlink = RunCli(cli, "geometry-export", recipe, "--recipe", "--out", Path.Combine(link,"box.step"), "--root", root, "--approve");
+                Check(symlink.ExitCode == 1 && symlink.Stderr.Contains("access_denied") && !File.Exists(Path.Combine(outside,"box.step")), "Symlink escape");
+            }
+        }
+        finally { Directory.Delete(dir,true); }
     }
 
     private static (int ExitCode, string Stdout, string Stderr) RunCli(string dll, params string[] args)

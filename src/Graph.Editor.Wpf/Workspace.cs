@@ -15,7 +15,8 @@ internal sealed class Workspace : IGraphSessionHost
 {
     public const double Width = 212, Height = 122, Column = 292, Row = 184;
     private sealed record Frame(Dictionary<string, Point> Positions, int Serial,
-        List<CanvasGroup>? Groups = null, List<CanvasNote>? Notes = null);
+        List<CanvasGroup>? Groups = null, List<CanvasNote>? Notes = null,
+        HashSet<string>? HiddenPreviewNodes = null);
     private sealed record Step(Frame Before, Frame After, bool EditsGraph);
 
     private readonly List<Step> past = new();
@@ -32,6 +33,7 @@ internal sealed class Workspace : IGraphSessionHost
     public IReadOnlyDictionary<string, Point> Positions => frame.Positions;
     public IReadOnlyList<CanvasGroup> Groups => (IReadOnlyList<CanvasGroup>?)frame.Groups ?? Array.Empty<CanvasGroup>();
     public IReadOnlyList<CanvasNote> Notes => (IReadOnlyList<CanvasNote>?)frame.Notes ?? Array.Empty<CanvasNote>();
+    public IReadOnlySet<string> HiddenPreviewNodes => frame.HiddenPreviewNodes ?? new HashSet<string>(StringComparer.Ordinal);
     public bool CanUndo => past.Count != 0;
     public bool CanRedo => future.Count != 0;
     public bool Dirty => frame.Serial != saved;
@@ -42,13 +44,15 @@ internal sealed class Workspace : IGraphSessionHost
     public string Title => (Source == null ? "Новый граф" : Path.GetFileName(Source)) + (Dirty ? " *" : "");
 
     public Workspace(GraphDocument graph, string? source = null, Dictionary<string, Point>? positions = null,
-        IEnumerable<CanvasGroup>? groups = null, IEnumerable<CanvasNote>? notes = null)
+        IEnumerable<CanvasGroup>? groups = null, IEnumerable<CanvasNote>? notes = null,
+        IEnumerable<string>? hiddenPreviewNodes = null)
     {
         Graph = graph;
         Source = source;
         frame = new Frame(positions ?? Arrange(graph), 0,
             groups != null ? groups.ToList() : new List<CanvasGroup>(),
-            notes != null ? notes.ToList() : new List<CanvasNote>());
+            notes != null ? notes.ToList() : new List<CanvasNote>(),
+            new HashSet<string>(hiddenPreviewNodes ?? Array.Empty<string>(), StringComparer.Ordinal));
     }
 
     public GraphChangeSet Changes(params GraphCommand[] commands) => new(Graph.Id, Graph.Revision, commands);
@@ -57,14 +61,27 @@ internal sealed class Workspace : IGraphSessionHost
     {
         Graph.Apply(changes);
         var mapped = new Dictionary<string, Point>(frame.Positions);
+        var hidden = new HashSet<string>(HiddenPreviewNodes, StringComparer.Ordinal);
         foreach (var command in changes.Commands)
         {
-            if (command is RenameNode rename && rename.Id != rename.NewId && mapped.Remove(rename.Id, out var pos))
-                mapped[rename.NewId] = pos;
+            if (command is RenameNode rename && rename.Id != rename.NewId)
+            {
+                if (mapped.Remove(rename.Id, out var pos)) mapped[rename.NewId] = pos;
+                if (hidden.Remove(rename.Id)) hidden.Add(rename.NewId);
+            }
         }
         var next = Graph.Nodes.ToDictionary(n => n.Id,
             n => mapped.TryGetValue(n.Id, out var p) ? p : newPosition ?? new Point());
-        Record(next, true);
+        hidden.IntersectWith(next.Keys);
+        Record(next, true, hidden: hidden);
+    }
+
+    public void SetPreviewVisible(string id, bool visible)
+    {
+        if (!Positions.ContainsKey(id)) return;
+        var hidden = new HashSet<string>(HiddenPreviewNodes, StringComparer.Ordinal);
+        bool changed = visible ? hidden.Remove(id) : hidden.Add(id);
+        if (changed) Record(new Dictionary<string, Point>(frame.Positions), false, hidden: hidden);
     }
 
     public void Move(string id, Point to)
@@ -230,11 +247,25 @@ internal sealed class Workspace : IGraphSessionHost
             var nodes = proposal.Preview.Nodes.Select(n =>
             {
                 var desc = NodeCatalog.Describe(n.Type);
-                if (desc.HasNumericValue) return (object)new { id = n.Id, type = n.Type, value = n.Value };
-                if (desc.HasBooleanValue) return new { id = n.Id, type = n.Type, value = n.BoolValue };
-                if (desc.HasStringValue) return new { id = n.Id, type = n.Type, value = n.StringValue };
-                if (ManualNodeSettings.IsManual(n.Type)) return new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() };
-                return new { id = n.Id, type = n.Type, inputs = n.Inputs };
+                var obj = new Dictionary<string,object> { ["id"] = n.Id, ["type"] = n.Type };
+                if (desc.HasNumericValue) obj["value"] = n.Value;
+                else if (desc.HasBooleanValue) obj["value"] = n.BoolValue;
+                else if (desc.HasStringValue) obj["value"] = n.StringValue;
+                else if (ManualNodeSettings.IsManual(n.Type)) obj["manual"] = n.Manual ?? new ManualNodeSettings();
+                else
+                {
+                    obj["inputs"] = n.Inputs;
+                    if(n.Lacing != LacingMode.Auto) obj["lacing"] = LacingCodec.Format(n.Lacing);
+                    if(n.InputLevels is { Count: > 0 } levels)
+                    {
+                        var map=new Dictionary<string,object>();
+                        foreach(var (port,spec) in levels)
+                            map[port]=new { level=spec.Level, keepListStructure=spec.KeepListStructure };
+                        obj["inputLevels"]=map;
+                    }
+                }
+                if(n.Frozen) obj["frozen"]=true;
+                return obj;
             }).ToArray();
             graphJson = JsonSerializer.Serialize(
                 new { version = 1, nodes, outputs = proposal.Preview.Outputs },
@@ -285,18 +316,23 @@ internal sealed class Workspace : IGraphSessionHost
         var next = keepExisting
             ? frame.Positions
             : Arrange(Graph);
-        Record(next, true);
+        var hidden = new HashSet<string>(HiddenPreviewNodes, StringComparer.Ordinal);
+        foreach (var cmd in proposal.ChangeSet.Commands)
+            if (cmd is RenameNode rename && hidden.Remove(rename.Id)) hidden.Add(rename.NewId);
+        hidden.IntersectWith(next.Keys);
+        Record(next, true, hidden: hidden);
         PendingProposal = null;
     }
 
     public void RejectProposal() => PendingProposal = null;
 
     private void Record(Dictionary<string, Point> positions, bool editsGraph,
-        List<CanvasGroup>? groups = null, List<CanvasNote>? notes = null)
+        List<CanvasGroup>? groups = null, List<CanvasNote>? notes = null, HashSet<string>? hidden = null)
     {
         var nextGroups = (groups ?? frame.Groups)?.ToList();
         var nextNotes = (notes ?? frame.Notes)?.ToList();
-        var next = new Frame(positions, ++serial, nextGroups, nextNotes);
+        var next = new Frame(positions, ++serial, nextGroups, nextNotes,
+            new HashSet<string>(hidden ?? HiddenPreviewNodes, StringComparer.Ordinal));
         past.Add(new Step(frame, next, editsGraph));
         if (past.Count > GraphDocument.HistoryLimit) past.RemoveAt(0);
         future.Clear();
@@ -398,13 +434,13 @@ internal sealed class Workspace : IGraphSessionHost
 
         var data = NvpProject.Parse(json);
         var positions = data.Positions.ToDictionary(pair => pair.Key, pair => new Point(pair.Value.X, pair.Value.Y));
-        return new Workspace(data.Graph, path, positions, data.Groups, data.Notes);
+        return new Workspace(data.Graph, path, positions, data.Groups, data.Notes, data.HiddenPreviewNodes);
     }
 
     public void Save(string path)
     {
         if (!IsProject(path)) throw new InvalidDataException("Используйте расширение .nvp.");
-        Write(path, NvpProject.Serialize(Graph, id => (Positions[id].X, Positions[id].Y), Groups, Notes));
+        Write(path, NvpProject.Serialize(Graph, id => (Positions[id].X, Positions[id].Y), Groups, Notes, HiddenPreviewNodes));
         Source = Path.GetFullPath(path);
         saved = frame.Serial;
     }

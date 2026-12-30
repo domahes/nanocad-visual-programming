@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Graph.Core/Graph.Core.csproj" />
+    <ProjectReference Include="../../src/Graph.Editing/Graph.Editing.csproj" />
+    <!-- Compile the exact pure managed view mesh pipeline on any platform. -->
+    <Compile Include="../../src/Graph.Editor.Wpf/PreviewGeometry.cs" Link="PreviewGeometry.cs" />
+    <Compile Include="../../src/Graph.Editor.Wpf/KernelPreviewGeometry.cs" Link="KernelPreviewGeometry.cs" />
+  </ItemGroup>
+</Project>

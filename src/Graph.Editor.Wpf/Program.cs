@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Windows;
 using Graph.Core;
 using Graph.Editing;
+using Graph.Geometry.Worker;
 
 [assembly: InternalsVisibleTo("Graph.Editor.Wpf.Tests")]
 [assembly: InternalsVisibleTo("Graph.Session.Tests")]
@@ -26,6 +27,8 @@ internal static class Program
         var app = new Application();
         string? graphArg = null;
         bool liveCad = false;
+        bool playerMode = false;
+        string? geometryWorker = null, nativeLibrary = null;
         var extFiles = new System.Collections.Generic.List<string>();
         var extDirs = new System.Collections.Generic.List<string>();
         var subgraphDirs = new System.Collections.Generic.List<string>();
@@ -38,6 +41,9 @@ internal static class Program
                 case "--subgraphs" when i + 1 < args.Length: subgraphDirs.Add(args[++i]); break;
                 case "--pipe" when i + 1 < args.Length: Environment.SetEnvironmentVariable("NVP_CAD_PIPE", args[++i]); break;
                 case "--live-cad": liveCad = true; break;
+                case "--player": playerMode = true; break;
+                case "--geometry-worker" when i + 1 < args.Length: geometryWorker = args[++i]; break;
+                case "--geometry-library" when i + 1 < args.Length: nativeLibrary = args[++i]; break;
                 default:
                     if (!args[i].StartsWith("--", StringComparison.Ordinal) && graphArg == null)
                         graphArg = args[i];
@@ -74,7 +80,27 @@ internal static class Program
             MessageBox.Show(ex.Message, "Ошибка открытия графа", MessageBoxButton.OK, MessageBoxImage.Warning);
             workspace = new Workspace(GraphDocument.Empty());
         }
-        var editor = new EditorView(workspace);
+        IGeometryKernel? geometryKernel = null;
+        if (geometryWorker != null)
+        {
+            try { geometryKernel = new GeometryWorkerKernel(geometryWorker, nativeLibrary); }
+            catch (Exception ex) when (ex is GeometryKernelException or IOException or ArgumentException or UnauthorizedAccessException)
+            {
+                MessageBox.Show(ex.Message, "Автономное ядро недоступно", MessageBoxButton.OK, MessageBoxImage.Warning);
+                // An explicitly requested native configuration must not silently
+                // turn into Basic. Restart without --geometry-worker for Basic.
+                return;
+            }
+        }
+        using var geometryLifetime = geometryKernel;
+        if (playerMode)
+        {
+            try { app.Run(new PlayerWindow(workspace.Graph, geometryKernel)); }
+            catch (Exception ex) when (FileError(ex))
+            { MessageBox.Show(ex.Message, "NVP Player", MessageBoxButton.OK, MessageBoxImage.Warning); }
+            return;
+        }
+        var editor = new EditorView(workspace, geometryKernel);
         var window = new Window
         {
             Title = "Graph Editor  ·  2.0", Content = editor, Background = Ui.Panel,

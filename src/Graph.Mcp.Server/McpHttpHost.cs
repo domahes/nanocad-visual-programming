@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Threading.Channels;
 
 namespace Graph.Mcp.Server;
 
@@ -30,7 +31,29 @@ public sealed class McpHttpHost : IDisposable
     {
         public string Id { get; }
         public CancellationTokenSource Cts { get; } = new();
-        public SessionState(string id) => Id = id;
+        public McpConnectionContext Context { get; }
+        public Channel<string> Notifications { get; } = Channel.CreateBounded<string>(
+            new BoundedChannelOptions(128) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+        private int _streamActive;
+        private long _lastActivity = DateTime.UtcNow.Ticks;
+        public void Touch() => Interlocked.Exchange(ref _lastActivity, DateTime.UtcNow.Ticks);
+        public bool IsIdle => Volatile.Read(ref _streamActive)==0 &&
+            DateTime.UtcNow.Ticks-Interlocked.Read(ref _lastActivity)>TimeSpan.FromMinutes(30).Ticks;
+        public bool TryClaimStream() => Interlocked.CompareExchange(ref _streamActive, 1, 0) == 0;
+        public void ReleaseStream() { Touch(); Interlocked.Exchange(ref _streamActive, 0); }
+        public SessionState(string id)
+        {
+            Id = id;
+            Context = new McpConnectionContext(json => Notifications.Writer.TryWrite(json));
+        }
+        public void Close()
+        {
+            Cts.Cancel();
+            Context.Dispose();
+            Notifications.Writer.TryComplete();
+            // Requests may have just captured the token source. Keep it valid until
+            // the state is released by those requests; no background timer is attached.
+        }
     }
 
     private readonly McpServer _server;
@@ -40,6 +63,8 @@ public sealed class McpHttpHost : IDisposable
     private readonly HttpListener _listener = new();
     private readonly ConcurrentDictionary<string, SessionState> _sessions = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _concurrency;
+    private readonly object _sessionCreationLock = new();
+    private const int MaxSessions = 32;
     private readonly CancellationTokenSource _shutdownCts = new();
     private Task? _acceptLoop;
     private int _started;
@@ -99,7 +124,7 @@ public sealed class McpHttpHost : IDisposable
         {
             if (_sessions.TryRemove(kv.Key, out var state))
             {
-                try { state.Cts.Cancel(); state.Cts.Dispose(); } catch { }
+                try { state.Close(); } catch { }
             }
         }
         try { if (_listener.IsListening) _listener.Stop(); } catch { }
@@ -159,7 +184,7 @@ public sealed class McpHttpHost : IDisposable
                 return;
             }
 
-            switch (req.HttpMethod.ToUpperInvariant())
+            switch (req.HttpMethod?.ToUpperInvariant())
             {
                 case "DELETE":
                     await HandleDeleteAsync(req, resp).ConfigureAwait(false);
@@ -197,7 +222,7 @@ public sealed class McpHttpHost : IDisposable
             await WriteErrorAsync(resp, 404, "Session not found.").ConfigureAwait(false);
             return;
         }
-        try { state.Cts.Cancel(); state.Cts.Dispose(); } catch { }
+        try { state.Close(); } catch { }
         resp.StatusCode = 200;
         await WriteJsonAsync(resp, "{\"closed\":true}").ConfigureAwait(false);
     }
@@ -210,15 +235,44 @@ public sealed class McpHttpHost : IDisposable
             await WriteErrorAsync(resp, 404, "Session not found.").ConfigureAwait(false);
             return;
         }
-        resp.StatusCode = 200;
-        resp.ContentType = "text/event-stream; charset=utf-8";
-        resp.Headers["Cache-Control"] = "no-cache";
-        byte[] hello = Encoding.UTF8.GetBytes(": connected\n\n");
-        await resp.OutputStream.WriteAsync(hello, 0, hello.Length, shutdownCt).ConfigureAwait(false);
-        await resp.OutputStream.FlushAsync(shutdownCt).ConfigureAwait(false);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(shutdownCt, state.Cts.Token);
-        try { await Task.Delay(Timeout.Infinite, linked.Token).ConfigureAwait(false); }
+        if (!state.TryClaimStream())
+        {
+            await WriteErrorAsync(resp, 409, "Session already has an active GET event stream.").ConfigureAwait(false);
+            return;
+        }
+        try
+        {
+            resp.StatusCode = 200;
+            resp.ContentType = "text/event-stream; charset=utf-8";
+            resp.Headers["Cache-Control"] = "no-cache";
+            resp.SendChunked = true;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(shutdownCt, state.Cts.Token);
+            async Task Send(string frame)
+            {
+                var bytes = Encoding.UTF8.GetBytes(frame);
+                await resp.OutputStream.WriteAsync(bytes, 0, bytes.Length, linked.Token).ConfigureAwait(false);
+                await resp.OutputStream.FlushAsync(linked.Token).ConfigureAwait(false);
+            }
+            await Send(": connected\n\n").ConfigureAwait(false);
+            while (!linked.IsCancellationRequested)
+            {
+                using var heartbeat = CancellationTokenSource.CreateLinkedTokenSource(linked.Token);
+                heartbeat.CancelAfter(TimeSpan.FromSeconds(5));
+                try
+                {
+                    string payload = await state.Notifications.Reader.ReadAsync(heartbeat.Token).ConfigureAwait(false);
+                    await Send($"event: message\ndata: {payload}\n\n").ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!linked.IsCancellationRequested)
+                {
+                    // Detect a dropped HTTP connection even while the CAD document is idle.
+                    await Send(": keepalive\n\n").ConfigureAwait(false);
+                }
+                catch (ChannelClosedException) { return; }
+            }
+        }
         catch (OperationCanceledException) { }
+        finally { state.ReleaseStream(); }
     }
 
     private async Task HandlePostAsync(HttpListenerRequest req, HttpListenerResponse resp, CancellationToken shutdownCt)
@@ -249,10 +303,23 @@ public sealed class McpHttpHost : IDisposable
         SessionState? session = null;
         if (isInitialize)
         {
-            sessionId = Guid.NewGuid().ToString("N");
-            session = new SessionState(sessionId);
-            _sessions[sessionId] = session;
-            resp.Headers[SessionHeader] = sessionId;
+            lock (_sessionCreationLock)
+            {
+                foreach (var kv in _sessions)
+                    if (kv.Value.IsIdle && _sessions.TryRemove(kv.Key,out var idle))idle.Close();
+                if (_sessions.Count < MaxSessions)
+                {
+                    sessionId = Guid.NewGuid().ToString("N");
+                    session = new SessionState(sessionId);
+                    _sessions[sessionId] = session;
+                    resp.Headers[SessionHeader] = sessionId;
+                }
+            }
+            if (session == null)
+            {
+                await WriteErrorAsync(resp, 429, "Too many active MCP sessions.").ConfigureAwait(false);
+                return;
+            }
         }
         else if (!string.IsNullOrWhiteSpace(sessionId))
         {
@@ -265,10 +332,13 @@ public sealed class McpHttpHost : IDisposable
 
         if (!_concurrency.Wait(0))
         {
+            if (isInitialize && sessionId != null && _sessions.TryRemove(sessionId, out var rejected))
+                rejected.Close();
             await WriteErrorAsync(resp, 429, "Too many concurrent requests.").ConfigureAwait(false);
             return;
         }
 
+        session?.Touch();
         bool wantsSse = (req.Headers["Accept"] ?? "").Contains("text/event-stream", StringComparison.OrdinalIgnoreCase);
         using var timeoutCts = new CancellationTokenSource(_options.RequestTimeoutMs);
         using var linkedCts = session != null
@@ -293,12 +363,12 @@ public sealed class McpHttpHost : IDisposable
                     }
                 }
 
-                string? result = await _server.HandleRequestAsync(body, SendSseEvent, linkedCts.Token).ConfigureAwait(false);
+                string? result = await _server.HandleRequestAsync(body, SendSseEvent, linkedCts.Token, session?.Context).ConfigureAwait(false);
                 if (result != null) SendSseEvent(result);
             }
             else
             {
-                string? result = await _server.HandleRequestAsync(body, onNotification: null, linkedCts.Token).ConfigureAwait(false);
+                string? result = await _server.HandleRequestAsync(body, onNotification: null, linkedCts.Token, session?.Context).ConfigureAwait(false);
                 if (result == null)
                 {
                     resp.StatusCode = 202;

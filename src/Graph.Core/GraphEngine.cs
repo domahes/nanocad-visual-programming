@@ -44,8 +44,19 @@ public sealed record GraphResult(
     public IReadOnlyList<Hatch2> Hatches { get; init; } = Array.Empty<Hatch2>();
     public IReadOnlyList<BlockInsert2> Blocks { get; init; } = Array.Empty<BlockInsert2>();
     public IReadOnlyList<string> Outputs { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> FrozenNodes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> BlockedNodes { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> SuppressedOutputs { get; init; } = Array.Empty<string>();
+    public bool IsPartial => FrozenNodes.Count > 0 || BlockedNodes.Count > 0 || SuppressedOutputs.Count > 0;
+    public void RequireComplete(string action)
+    {
+        if (IsPartial) throw new GraphException($"Неполный граф (Freeze): {action} недоступно до разморозки узлов.", "graph_partial");
+    }
+    public IReadOnlyList<GeometryRecipeOutput> GeometryRecipes { get; init; } = Array.Empty<GeometryRecipeOutput>();
+    public IReadOnlyList<GeometryMeshOutput> GeometryMeshes { get; init; } = Array.Empty<GeometryMeshOutput>();
+    public bool HasUnmaterializedGeometry => GeometryRecipes.Count != 0 || GeometryMeshes.Count != 0;
     public bool Has3D => Lines3D.Count > 0 || Polylines3D.Count > 0 || Boxes3D.Count > 0 || Extrusions3D.Count > 0
-        || Arcs3D.Count > 0 || Solids3D.Count > 0;
+        || Arcs3D.Count > 0 || Solids3D.Count > 0 || HasUnmaterializedGeometry;
     public double TotalVolume => Boxes3D.Sum(b => b.Volume) + Extrusions3D.Sum(e => e.Volume) + Solids3D.Sum(s => s.Volume);
     public int ComputedNodeCount => Nodes.Count(n => !n.FromCache);
     public int CachedNodeCount => Nodes.Count(n => n.FromCache);
@@ -80,6 +91,7 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
     private readonly string _stringValue;
     private readonly ManualNodeSettings? _manual;
     private readonly LacingMode _lacing;
+    private readonly bool _frozen;
     private readonly (string Port, int Level, bool Keep)[] _inputLevels;
     private readonly string? _cadDocId;
     private readonly long _cadRevision;
@@ -103,6 +115,7 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         _stringValue = node.StringValue;
         _manual = node.Manual;
         _lacing = node.Lacing;
+        _frozen = node.Frozen;
         if (node.InputLevels is { Count: > 0 } lvls)
         {
             _inputLevels = lvls.OrderBy(kv => kv.Key, StringComparer.Ordinal)
@@ -128,6 +141,7 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         hash.Add(_stringValue, StringComparer.Ordinal);
         hash.Add(_manual);
         hash.Add((int)_lacing);
+        hash.Add(_frozen);
         foreach (var lv in _inputLevels)
         {
             hash.Add(lv.Port, StringComparer.Ordinal);
@@ -153,6 +167,7 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         _stringValue == other._stringValue &&
         _manual == other._manual &&
         _lacing == other._lacing &&
+        _frozen == other._frozen &&
         _inputLevels.AsSpan().SequenceEqual(other._inputLevels) &&
         _cadDocId == other._cadDocId &&
         _cadRevision == other._cadRevision &&
@@ -211,9 +226,12 @@ public static class GraphEngine
             new Dictionary<string, GraphEvaluationCache.Entry>(graph.Nodes.Count, StringComparer.Ordinal);
         var order = new List<EvaluatedNode>();
 
-        // Visit all components, including disconnected nodes. Depth is bounded by MaxNodes.
+        // Freeze stops every transitive consumer; validate structural references even in the omitted cone.
+        var frozen = graph.Nodes.Values.Where(n => n.Frozen).Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        var stopped = FrozenEvaluation.ComputeStopped(graph, frozen, cancellationToken);
+        var activeOutputs = graph.Outputs.Where(id => !stopped.Contains(id)).ToArray();
         foreach (var node in graph.Nodes.Values)
-            Visit(node);
+            if (!stopped.Contains(node.Id)) Visit(node);
 
         var lines = new List<Segment>();
         var circles = new List<Circle2>();
@@ -230,9 +248,21 @@ public static class GraphEngine
         var dimensions = new List<Dimension2>();
         var hatches = new List<Hatch2>();
         var blocks = new List<BlockInsert2>();
+        var geometryRecipes = new List<GeometryRecipeOutput>();
+        var geometryMeshes = new List<GeometryMeshOutput>();
 
-        foreach (string outId in graph.Outputs)
+        foreach (string outId in activeOutputs)
         {
+            if (NodeCatalog.OutputType(graph.Nodes[outId].Type) == "GeometryMesh")
+            {
+                MeshNodes.CollectOutputs(outId, values[outId], geometryMeshes);
+                continue;
+            }
+            if (NodeCatalog.OutputType(graph.Nodes[outId].Type) == "GeometryRecipe")
+            {
+                GeometryRecipeNodes.CollectOutputs(outId, values[outId], geometryRecipes);
+                continue;
+            }
             foreach (var item in GeometryOps.FlattenGeometry(values[outId], outId))
             {
                 switch (item)
@@ -276,7 +306,12 @@ public static class GraphEngine
             Dimensions = dimensions.AsReadOnly(),
             Hatches = hatches.AsReadOnly(),
             Blocks = blocks.AsReadOnly(),
-            Outputs = graph.Outputs.AsReadOnly()
+            GeometryRecipes = geometryRecipes.AsReadOnly(),
+            GeometryMeshes = geometryMeshes.AsReadOnly(),
+            Outputs = Array.AsReadOnly(activeOutputs),
+            FrozenNodes = Array.AsReadOnly(graph.Nodes.Keys.Where(frozen.Contains).ToArray()),
+            BlockedNodes = Array.AsReadOnly(graph.Nodes.Keys.Where(id => stopped.Contains(id) && !frozen.Contains(id)).ToArray()),
+            SuppressedOutputs = Array.AsReadOnly(graph.Outputs.Where(stopped.Contains).ToArray())
         };
 
         void Visit(Node root)
@@ -374,13 +409,13 @@ public static class GraphEngine
             var evaluated = new EvaluatedNode(node.Id, node.Type, node.Inputs, label, valueType, result, durationMs, fromCache);
             order.Add(evaluated);
             if (trace != null) trace[node.Id] = evaluated;
-            onProgress?.Invoke(order.Count, graph.Nodes.Count, $"Вычислен узел «{node.Id}»");
+            onProgress?.Invoke(order.Count, graph.Nodes.Count - stopped.Count, $"Вычислен узел «{node.Id}»");
         }
     }
 
-    private static bool IsBuiltInType(string type) => type switch
+    internal static bool IsBuiltInType(string type) => type switch
     {
-        "Number" or "Boolean" or "String" or
+        "Number" or "Boolean" or "String" or "Relay" or
         "AiPromptNode" or "McpToolNode" or
         "Add" or "Subtract" or "Multiply" or "Divide" or "Power" or "Abs" or "Round" or "Min" or "Max" or "Sin" or "Cos" or
         "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" or "If" or
@@ -395,7 +430,7 @@ public static class GraphEngine
         "BimElement" or "TotalVolume" or "BimTakeoff" or
         "SelectEntity" or "SelectEntitiesByLayer" or "GetEntityGeometry" or "GetEntityProps" or "GetBimProperty" or "FilterByLayer" or "FilterByBim" or
         "NumberSlider" or "IntegerSlider" or "Toggle" or "LayerPicker" or "Dropdown" or "CodeBlock" or "Formula" => true,
-        _ => false
+        _ => SpatialMathNodes.Contains(type) || GeometryRecipeNodes.Contains(type) || DataTreeNodes.Contains(type) || CurveNodes.Contains(type) || MeshNodes.Contains(type) || SurfaceNodes.Contains(type)
     };
 
     private static object ExecuteDynamicNode(Node node, IReadOnlyDictionary<string, object> values, CancellationToken cancellationToken)
@@ -419,6 +454,12 @@ public static class GraphEngine
         foreach (var (port, srcId) in node.Inputs)
             rawInputs[port] = values[srcId];
 
+        if (DataTreeNodes.Contains(node.Type))
+        {
+            if (node.Lacing != LacingMode.Auto || node.InputLevels is { Count: > 0 })
+                throw new GraphException("Tree/Script nodes preserve structure; automatic List@Level/lacing is not supported.", "tree_lacing_forbidden", node.Id);
+            return DataTreeNodes.Calculate(node.Id, node.Type, rawInputs, cancellationToken);
+        }
         return ListEngine.ExecuteWithLacing(node, rawInputs,
             (effectiveId, scopedInputs) => ComputeSingle(effectiveId, node, scopedInputs, cadContext, cancellationToken));
     }
@@ -488,6 +529,7 @@ public static class GraphEngine
             "Or" => Bool("a") || Bool("b"),
             "Not" => !Bool("a"),
             "If" => Bool("cond") ? Any("then") : Any("else"),
+            "Relay" => Any("value"),
 
             // Списки
             "Range" => MakeRange(id, Num("start"), Num("step"), Num("count")),
@@ -570,6 +612,11 @@ public static class GraphEngine
             "FilterByLayer" => CadNodeOps.FilterByLayer(id, Any("entities"), Str("layer")),
             "FilterByBim" => CadNodeOps.FilterByBim(id, Any("entities"), Str("category"), Str("mark")),
 
+            _ when MeshNodes.Contains(node.Type) => MeshNodes.Compute(id,node.Type,rawInputs),
+            _ when GeometryRecipeNodes.Contains(node.Type) => GeometryRecipeNodes.Compute(id,node.Type,rawInputs),
+            _ when SurfaceNodes.Contains(node.Type) => SurfaceNodes.Execute(new NodeExecutionContext(id, node.Type, rawInputs, cancellationToken)),
+            _ when CurveNodes.Contains(node.Type) => CurveNodes.Execute(new NodeExecutionContext(id, node.Type, rawInputs, cancellationToken)),
+            _ when SpatialMathNodes.Contains(node.Type) => SpatialMathNodes.Execute(new NodeExecutionContext(id, node.Type, rawInputs, cancellationToken)),
             _ => NodeCatalog.Execute(new NodeExecutionContext(id, node.Type, rawInputs, cancellationToken))
         };
 
@@ -968,6 +1015,14 @@ public static class GraphEngine
         string => "String",
         Point2 => "Point",
         Point3 => "Point3",
+        Vector3 => "Vector3",
+        Quaternion => "Quaternion",
+        Matrix4x4 => "Matrix4x4",
+        Plane => "Plane",
+        CoordinateSystem => "CoordinateSystem",
+        Curve3D => "Curve3D",
+        NurbsSurface3D => "Surface3D",
+        IReadOnlyList<Curve3D> => "CurveList",
         Segment => "Line",
         Circle2 => "Circle",
         Arc2 => "Arc",
@@ -975,6 +1030,9 @@ public static class GraphEngine
         Segment3 => "Line3D",
         Polyline3 => "Polyline3D",
         Box3 or Extrusion3 or SolidOp3 => "Solid3D",
+        GeometryRecipe => "GeometryRecipe",
+        GeometryMesh => "GeometryMesh",
+        DataTree => "DataTree",
         Spline2 or TextNote2 or Dimension2 or Hatch2 or BlockInsert2 => "Geometry",
         Arc3 => "Line3D",
         CadEntityData => "CadEntity",

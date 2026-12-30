@@ -117,7 +117,7 @@ internal static class Ui
         var g = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
         g.Children.Add(new Path
         {
-            Data = Geometry.Parse(Glyph(key)), Stroke = stroke ?? Muted, StrokeThickness = 1.75,
+            Data = System.Windows.Media.Geometry.Parse(Glyph(key)), Stroke = stroke ?? Muted, StrokeThickness = 1.75,
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
             RenderTransform = new ScaleTransform(size / 20, size / 20)
         });

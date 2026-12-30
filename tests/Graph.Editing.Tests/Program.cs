@@ -19,6 +19,10 @@ internal static class Program
         Console.OutputEncoding = Encoding.UTF8;
         var tests = new (string Name, Action Run)[]
         {
+            ("Freeze: JSON / NVP / migrate / cache / Undo / L2 guard", FreezeEditingTests.PersistenceAndUndo),
+            ("Parameter Sweep: grid, Pareto, diagnostics, L2 table payload", SweepTrustTests.GridParetoAndDiagnostic),
+            ("Parameter Sweep: reproducible Latin Hypercube and safety", SweepTrustTests.SeededLatinHypercube),
+            ("Signed package: trust keys, exact payload and installation", SweepTrustTests.SignedPackageLifecycle),
             ("Порты и типы данных", Catalog),
             ("Предпросмотр без изменений и отмена пакета", TrussPreview),
             ("Черновик и сборка с нуля", BuildGraph),
@@ -58,7 +62,7 @@ internal static class Program
 
     private static void Catalog()
     {
-        Check(NodeCatalog.Types.Count == 94 && NodeCatalog.Ports("Number").Count == 0);
+        Check(NodeCatalog.Types.Count == 200 && NodeCatalog.Ports("Number").Count == 0);
         Check(NodeCatalog.Ports("Point").SequenceEqual(new[] { "x", "y" }));
         Check(NodeCatalog.OutputType("Add") == NodeCatalog.InputType("Point", "x"));
         Check(NodeCatalog.OutputType("Point") == NodeCatalog.InputType("Line", "end"));

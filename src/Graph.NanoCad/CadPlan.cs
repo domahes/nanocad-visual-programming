@@ -33,6 +33,9 @@ internal sealed class CadPlan
 
     public CadPlan(GraphResult graph)
     {
+        graph.RequireComplete("план DWG");
+        if (graph.HasUnmaterializedGeometry)
+            throw new GraphException("Точный рецепт OCCT пока нельзя передать в DWG без подтверждённого обмена B-Rep.", "geometry_exchange_required");
         nodeCount = graph.Nodes.Count;
         Lines = graph.Lines;
         Polylines = graph.Polylines;

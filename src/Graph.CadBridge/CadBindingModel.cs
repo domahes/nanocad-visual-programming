@@ -41,7 +41,13 @@ public sealed record CadSyncEntity(
     string? SolidOp = null,
     CadPoint3? BoundsMin3 = null,
     CadPoint3? BoundsMax3 = null,
-    IReadOnlyList<CadSyncEntity>? Operands = null);
+    IReadOnlyList<CadSyncEntity>? Operands = null,
+    IReadOnlyList<CadPoint2>? ProfileB = null,
+    double? ElevationB = null,
+    IReadOnlyList<CadPoint3>? Spine = null,
+    CadPoint3? Mid3 = null,
+    int? SplineDegree = null,
+    string? GeometryQuality = null);
 
 public sealed record CadObjectBinding(
     string GraphKey,
@@ -121,7 +127,9 @@ public sealed record CadChangePlan(
     int UnchangedCount,
     int ConflictCount,
     IReadOnlyList<CadPlannedChange> Changes,
-    DateTimeOffset CreatedAtUtc);
+    DateTimeOffset CreatedAtUtc,
+    bool? McpApplyAllowed = null,
+    string? QualityNotice = null);
 
 public sealed record CadApplyRequestStatus(
     string RequestId,
@@ -227,7 +235,7 @@ public static class CadGeometryFingerprint
             "Hatch" => $"|H:{e.Pattern ?? ""}|{e.PatternScale?.ToString("R", CultureInfo.InvariantCulture) ?? ""}",
             "BlockInsert" => $"|B:{e.BlockName ?? ""}|{e.RotationDeg?.ToString("R", CultureInfo.InvariantCulture) ?? ""}|{e.PatternScale?.ToString("R", CultureInfo.InvariantCulture) ?? ""}|" +
                 (e.Attributes == null ? "" : string.Join(";", e.Attributes.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase).Select(k => k.Key + "=" + k.Value))),
-            "SolidOp3D" => $"|SO:{e.SolidOp ?? ""}",
+            "SolidOp3D" => $"|SO:{e.SolidOp ?? ""}" + SolidPreviewFingerprint(e),
             _ => ""
         };
         return HashCanonical(
@@ -248,6 +256,28 @@ public static class CadGeometryFingerprint
             max3,
             e.Bim,
             extra);
+    }
+
+    private static string SolidPreviewFingerprint(CadSyncEntity e)
+    {
+        if (e.GeometryQuality != "estimated_preview_only") return "";
+        var sb = new StringBuilder("|preview");
+        if (e.Points != null) foreach (var p in e.Points) AppendPt(sb, p);
+        AppendNum(sb, e.Elevation);
+        if (e.ProfileB != null) foreach (var p in e.ProfileB) AppendPt(sb, p);
+        AppendNum(sb, e.ElevationB);
+        if (e.Spine != null) foreach (var p in e.Spine) AppendPt3(sb, p);
+        if (e.Operands != null) foreach (var op in e.Operands)
+        {
+            sb.Append('|').Append(Compute(op));
+            if (op.Type == "Extrusion3D" && op.Points != null)
+            {
+                sb.Append('|').Append(op.Points.Count);
+                foreach (var pt in op.Points) AppendPt(sb, pt);
+                AppendNum(sb, op.Elevation); AppendNum(sb, op.Height);
+            }
+        }
+        return sb.ToString();
     }
 
     public static string Compute(CadEntitySnapshot s) => HashCanonical(

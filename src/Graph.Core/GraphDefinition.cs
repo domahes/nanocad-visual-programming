@@ -28,7 +28,8 @@ internal sealed record Node(
     string StringValue = "",
     ManualNodeSettings? Manual = null,
     LacingMode Lacing = LacingMode.Auto,
-    IReadOnlyDictionary<string, InputLevelSpec>? InputLevels = null);
+    IReadOnlyDictionary<string, InputLevelSpec>? InputLevels = null,
+    bool Frozen = false);
 
 internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<string> Outputs)
 {
@@ -87,42 +88,49 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
         string type = kind.GetString()!;
         var inputs = new Dictionary<string, string>();
         var knownDesc = Describe(type, additional);
+        bool frozen = false;
+        if (item.TryGetProperty("frozen", out var frozenEl))
+        {
+            if (frozenEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new GraphException($"Флаг «{id}.frozen» должен быть логическим.", "invalid_frozen", id);
+            frozen = frozenEl.GetBoolean();
+        }
         if (knownDesc is { HasNumericValue: true })
         {
-            CheckFields(item, id, "id", "type", "value");
+            CheckFieldsWithOptional(item, id, new[] { "id", "type", "value" }, "frozen");
             var value = item.GetProperty("value");
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out double d) || !double.IsFinite(d))
                 throw new GraphException($"Узел «{id}» требует конечное число в value.");
-            return new Node(id, type, d, inputs);
+            return new Node(id, type, d, inputs, Frozen: frozen);
         }
         if (knownDesc is { HasBooleanValue: true })
         {
-            CheckFields(item, id, "id", "type", "value");
+            CheckFieldsWithOptional(item, id, new[] { "id", "type", "value" }, "frozen");
             var value = item.GetProperty("value");
             if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new GraphException($"Узел «{id}» требует логическое значение в value.");
-            return new Node(id, type, 0, inputs, BoolValue: value.GetBoolean());
+            return new Node(id, type, 0, inputs, BoolValue: value.GetBoolean(), Frozen: frozen);
         }
         if (knownDesc is { HasStringValue: true })
         {
-            CheckFields(item, id, "id", "type", "value");
+            CheckFieldsWithOptional(item, id, new[] { "id", "type", "value" }, "frozen");
             var value = item.GetProperty("value");
             if (value.ValueKind != JsonValueKind.String)
                 throw new GraphException($"Узел «{id}» требует строковое значение в value.");
-            return new Node(id, type, 0, inputs, StringValue: value.GetString()!);
+            return new Node(id, type, 0, inputs, StringValue: value.GetString()!, Frozen: frozen);
         }
         if (ManualNodeSettings.IsManual(type))
         {
-            CheckFields(item, id, "id", "type", "manual");
+            CheckFieldsWithOptional(item, id, new[] { "id", "type", "manual" }, "frozen");
             var manual = ManualNodeSettings.Parse(item.GetProperty("manual"), type, id);
-            return new Node(id, type, 0, inputs, Manual: manual);
+            return new Node(id, type, 0, inputs, Manual: manual, Frozen: frozen);
         }
 
         var descriptor = knownDesc;
         if (descriptor == null)
             throw new GraphException($"Узел «{id}» имеет неизвестный тип «{type}».", "unknown_type", id);
         var ports = descriptor.Inputs.Select(p => p.Name).ToArray();
-        CheckFieldsWithOptional(item, id, new[] { "id", "type", "inputs" }, "lacing", "inputLevels");
+        CheckFieldsWithOptional(item, id, new[] { "id", "type", "inputs" }, "lacing", "inputLevels", "frozen");
         var links = item.GetProperty("inputs");
         CheckFields(links, $"{id}.inputs", ports);
         foreach (string port in ports)
@@ -165,7 +173,7 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
             }
             if (map.Count > 0) inputLevels = map;
         }
-        return new Node(id, type, 0, inputs, Lacing: lacing, InputLevels: inputLevels);
+        return new Node(id, type, 0, inputs, Lacing: lacing, InputLevels: inputLevels, Frozen: frozen);
     }
 
     private static string ReadId(JsonElement element, string path)

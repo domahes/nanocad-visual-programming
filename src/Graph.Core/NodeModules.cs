@@ -34,7 +34,8 @@ internal static class NodeContract
 
     private static bool Known(string type) => IsGeometry(type) ||
         type is "Number" or "Boolean" or "String" or "Point" or "Point3"
-            or "NumberList" or "PointList" or "Point3List" or "Any" or "List";
+            or "NumberList" or "PointList" or "Point3List" or "Any" or "List"
+            or "Vector3" or "Quaternion" or "Matrix4x4" or "Plane" or "CoordinateSystem" or "Curve3D" or "CurveList" or "Surface3D";
 
     private static bool Identifier(string? text) => !string.IsNullOrWhiteSpace(text) &&
         text.All(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.');
@@ -120,6 +121,15 @@ internal static class NodeContract
             string => "String",
             Point2 p when Finite(p) => "Point",
             Point3 p3 when Finite3(p3) => "Point3",
+            Vector3 v when double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z) => "Vector3",
+            Quaternion q when double.IsFinite(q.X) && double.IsFinite(q.Y) && double.IsFinite(q.Z) && double.IsFinite(q.W)
+                && (q.X != 0 || q.Y != 0 || q.Z != 0 || q.W != 0) => "Quaternion",
+            Matrix4x4 => "Matrix4x4",
+            Plane plane when plane.Normal.Length > 0 => "Plane",
+            CoordinateSystem cs when cs.XAxis.Length > 0 && cs.YAxis.Length > 0 && cs.ZAxis.Length > 0 => "CoordinateSystem",
+            Curve3D => "Curve3D",
+            NurbsSurface3D => "Surface3D",
+            IReadOnlyList<Curve3D> curves when curves.Count<=GraphEngine.MaxCollectionItems && curves.All(c=>c!=null) => "CurveList",
             IReadOnlyList<double> n when n.Count <= GraphEngine.MaxCollectionItems && n.All(double.IsFinite) => "NumberList",
             IReadOnlyList<Point2> p when ValidPoints(p) => "PointList",
             IReadOnlyList<Point3> p3 when ValidPoints3(p3) => "Point3List",
@@ -128,7 +138,7 @@ internal static class NodeContract
         };
         if (actual != null && (actual == expected || expected == "Any" ||
             (expected == "Geometry" && IsGeometry(actual)) ||
-            (expected == "List" && actual is "NumberList" or "PointList" or "Point3List" or "GeometryList"))) return;
+            (expected == "List" && actual is "NumberList" or "PointList" or "Point3List" or "GeometryList" or "CurveList"))) return;
         string label = port == null ? $"Результат узла «{nodeId}»" : $"Вход «{nodeId}.{port}»";
         throw new GraphException($"{label} должен иметь тип {expected} и допустимые значения.", "type_mismatch", nodeId, port);
     }
@@ -140,6 +150,7 @@ internal static class NodeContract
         Polyline3 p3 => p3 with { Points = Array.AsReadOnly(p3.Points.ToArray()) },
         Extrusion3 e => e with { Profile = Array.AsReadOnly(e.Profile.ToArray()) },
         IReadOnlyList<double> n => Array.AsReadOnly(n.ToArray()),
+        IReadOnlyList<Curve3D> curves => Array.AsReadOnly(curves.ToArray()),
         IReadOnlyList<Point2> p => Array.AsReadOnly(p.ToArray()),
         IReadOnlyList<Point3> p3 => Array.AsReadOnly(p3.ToArray()),
         IReadOnlyList<object> g => Array.AsReadOnly(g.Select(Snapshot).ToArray()),

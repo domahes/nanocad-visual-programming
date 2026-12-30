@@ -86,7 +86,8 @@ internal static class CadTransientPreview
         foreach (var so in plan.Solids3D)
             items.Add(new CadPreviewEntity("SolidOp3D",
                 BoundsMin3: new CadPoint3(so.BoundsMin.X, so.BoundsMin.Y, so.BoundsMin.Z),
-                BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z)));
+                BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z),
+                SolidRecipe: CadSyncEngine.ToSyncSolid(so, "0")));
         foreach (var tn in plan.Texts)
             items.Add(new CadPreviewEntity("Text",
                 Start: new CadPoint2(tn.Position.X, tn.Position.Y),
@@ -292,15 +293,12 @@ internal static class CadTransientPreview
                 foreach (var p in item.Points3) a3pts.Add(new Point3d(p.X, p.Y, p.Z));
                 entity = new Polyline3d(Poly3dType.SimplePoly, a3pts, false);
                 break;
-            case "SolidOp3D" when item.BoundsMin3 != null && item.BoundsMax3 != null:
-                var mn = item.BoundsMin3;
-                var mx = item.BoundsMax3;
-                entity = CadSyncEngine.CreateBoxSolid(null, new CadSyncEntity("", "Box3D", "0",
-                    Origin3: mn,
-                    Width: Math.Max(0.01, mx.X - mn.X),
-                    Depth: Math.Max(0.01, mx.Y - mn.Y),
-                    Height: Math.Max(0.01, mx.Z - mn.Z)));
+            case "SolidOp3D" when item.SolidRecipe is { Type: "SolidOp3D" } recipe:
+                entity = CadSyncEngine.CreateSolidOp(null, recipe);
                 break;
+            case "SolidOp3D":
+                throw new CadBridgeException(CadBridgeErrorCodes.CapabilityUnavailable,
+                    "Точный рецепт для SolidOp3D отсутствует. AABB-подмена предпросмотра запрещена.");
             case "Text" when item.Start != null:
                 entity = new DBText
                 {
