@@ -39,3 +39,113 @@ jobs:
         with:
           name: nvp-win-x64-ci
           path: artifacts/ci-fallback/
+
+  native-occt-win-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 6 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 6.0.x
+
+      - name: Setup MSVC 2022 x64
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Setup OCCT 7.8.1 novtk (MSVC x64 shared)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: nvp-occt
+          create-args: >-
+            -c conda-forge
+            occt=7.8.1=*novtk*
+
+      - name: Configure, build, CTest, and install nvp_occt_bridge.dll
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          OCCT_CMAKE="$(cygpath -m "$CONDA_PREFIX/Library/lib/cmake/opencascade")"
+          OCCT_BIN="$(cygpath -w "$CONDA_PREFIX/Library/bin")"
+          export NVP_OCCT_DLL_DIR="$OCCT_BIN"
+          export PATH="$CONDA_PREFIX/Library/bin:$PATH"
+          cmake -S native/nvp_occt_bridge -B artifacts/occt/build-win-x64 \
+            -G "Visual Studio 17 2022" -A x64 \
+            -DOpenCASCADE_DIR="$OCCT_CMAKE"
+          cmake --build artifacts/occt/build-win-x64 --config Release --parallel 2
+          ctest --test-dir artifacts/occt/build-win-x64 -C Release --output-on-failure -V
+          cmake --install artifacts/occt/build-win-x64 --config Release --prefix artifacts/occt/install-win-x64
+
+      - name: Assemble self-contained OCCT bundle (LGPL-2.1)
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          pwsh -NoProfile -Command '
+            $ErrorActionPreference = "Stop"
+            $condaBin = Join-Path $env:CONDA_PREFIX "Library\bin"
+            $bridge = (Resolve-Path "artifacts/occt/install-win-x64/bin/nvp_occt_bridge.dll").Path
+            $queue = [System.Collections.Generic.Queue[string]]::new()
+            $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $deps = [System.Collections.Generic.List[string]]::new()
+            $queue.Enqueue($bridge)
+            [void]$seen.Add([IO.Path]::GetFileName($bridge))
+            while ($queue.Count -gt 0) {
+              $cur = $queue.Dequeue()
+              $out = & dumpbin.exe /nologo /dependents $cur
+              $inDeps = $false
+              foreach ($line in $out) {
+                if ($line -match "Image has the following dependencies:") { $inDeps = $true; continue }
+                if ($inDeps -and $line -match "^\s*Summary\s*$") { break }
+                if ($inDeps -and $line -match "^\s*([A-Za-z0-9_.+-]+\.dll)\s*$") {
+                  $name = $Matches[1]
+                  if ($seen.Add($name)) {
+                    $candidate = Join-Path $condaBin $name
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                      $deps.Add($candidate)
+                      $queue.Enqueue($candidate)
+                    }
+                  }
+                }
+              }
+            }
+            $listPath = "artifacts/occt/dll-deps.txt"
+            [IO.File]::WriteAllLines($listPath, $deps)
+            $lics = @()
+            foreach ($cand in @(
+              (Join-Path $env:CONDA_PREFIX "Library\share\doc\opencascade"),
+              (Join-Path $env:CONDA_PREFIX "Library\share\licenses\opencascade")
+            )) {
+              if (Test-Path -LiteralPath $cand) { $lics += $cand }
+            }
+            & ./tools/package-occt-bundle.ps1 `
+              -BridgeDll $bridge `
+              -DllListFile $listPath `
+              -OcctVersion "7.8.1" `
+              -Toolchain "msvc-17-2022-win-x64-novtk" `
+              -LicenseFiles $lics `
+              -OutDir "artifacts/occt/nvp-geometry-occt-win-x64"
+          '
+
+      - name: Build managed standalone SDK and verify native tests with clean PATH
+        run: |
+          ./tools/build-sdk.ps1 -OutDir artifacts/ci-native
+          $bundleDll = (Resolve-Path "artifacts/occt/nvp-geometry-occt-win-x64/bin/win-x64/nvp_occt_bridge.dll").Path
+          $workerDll = (Resolve-Path "artifacts/ci-native/Graph.Geometry.Worker.dll").Path
+          $dotnetDir = Split-Path -Parent (Get-Command dotnet).Source
+          $env:PATH = "$dotnetDir;$env:SystemRoot\System32;$env:SystemRoot"
+          dotnet artifacts/ci-native/Graph.Geometry.Tests.dll $bundleDll $workerDll
+          if ($LASTEXITCODE -ne 0) { throw "Native Graph.Geometry.Tests failed" }
+          $env:NVP_TEST_GEOMETRY_WORKER = $workerDll
+          $env:NVP_TEST_GEOMETRY_NATIVE = $bundleDll
+          dotnet artifacts/ci-native/Graph.Mcp.Server.Tests.dll
+          if ($LASTEXITCODE -ne 0) { throw "Native Graph.Mcp.Server.Tests failed" }
+
+      - name: Upload OCCT native bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvp-geometry-occt-win-x64
+          path: artifacts/occt/nvp-geometry-occt-win-x64/

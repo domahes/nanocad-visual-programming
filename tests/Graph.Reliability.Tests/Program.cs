@@ -631,7 +631,8 @@ internal static class Program
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)
         {
-            if (File.Exists(Path.Combine(dir.FullName, "examples", "truss.json")))
+            if (File.Exists(Path.Combine(dir.FullName, "NanoCadVisualProgramming.sln")) &&
+                File.Exists(Path.Combine(dir.FullName, "examples", "column-grid.json")))
                 return dir.FullName;
             dir = dir.Parent;
         }

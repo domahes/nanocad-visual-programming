@@ -1,9 +1,16 @@
 """Optional standard-library-only test of the ABI as a dynamic-library consumer."""
 import ctypes as c
 import math
+import os
 import pathlib
 import sys
 import tempfile
+
+if hasattr(os, "add_dll_directory"):
+    os.add_dll_directory(str(pathlib.Path(sys.argv[1]).resolve().parent))
+    for extra in os.environ.get("NVP_OCCT_DLL_DIR", "").split(os.pathsep):
+        if extra and os.path.isdir(extra):
+            os.add_dll_directory(extra)
 
 lib = c.CDLL(sys.argv[1])
 handle = c.c_uint64

@@ -30,6 +30,9 @@ target_link_libraries(nvp_occt_bridge PRIVATE
     TKPrim TKBO TKBool TKMesh TKFillet TKOffset TKXSBase TKDESTEP TKDEIGES)
 set_target_properties(nvp_occt_bridge PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+if(WIN32)
+    set_target_properties(nvp_occt_bridge PROPERTIES PREFIX "")
+endif()
 
 include(GNUInstallDirs)
 install(TARGETS nvp_occt_bridge
