@@ -25,7 +25,8 @@ internal sealed class Draft
         IReadOnlyList<GraphCommand> commands,
         bool evaluate = true,
         GraphEvaluationCache? cache = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        CadContextSnapshot? cadContext = null)
     {
         foreach (var command in commands) Execute(command);
 
@@ -37,14 +38,15 @@ internal sealed class Draft
         if (!evaluate)
             return new(nodes, outputs, null, Array.Empty<Diagnostic>(), IsStale: true, Watch: null);
 
-        return EvaluateNodes(nodes, outputs, cache, cancellationToken);
+        return EvaluateNodes(nodes, outputs, cache, cancellationToken, cadContext);
     }
 
     internal static GraphPreview EvaluateNodes(
         IReadOnlyList<EditorNode> nodes,
         IReadOnlyList<string> outputs,
         GraphEvaluationCache? cache = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        CadContextSnapshot? cadContext = null)
     {
         var diagnostics = CollectStructuralDiagnostics(nodes, outputs);
         if (diagnostics.Count > 0)
@@ -54,7 +56,7 @@ internal sealed class Draft
         var trace = new Dictionary<string, EvaluatedNode>(StringComparer.Ordinal);
         try
         {
-            var result = GraphEngine.Evaluate(new GraphDefinition(model, outputs.ToList()), cache, cancellationToken, trace);
+            var result = GraphEngine.Evaluate(new GraphDefinition(model, outputs.ToList()), cache, cancellationToken, trace, onProgress: null, cadContext);
             return new(nodes, outputs, result, Array.Empty<Diagnostic>(), IsStale: false,
                 Watch: new ReadOnlyDictionary<string, EvaluatedNode>(trace));
         }

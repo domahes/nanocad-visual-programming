@@ -32,6 +32,7 @@ internal static class Ui
         "AiPromptNode" or "McpToolNode" => Purple,
         "Point" or "PointList" or "GridPoints" or "PointsZip" or "Point3D" or "Points3DZip" or "Box3D" or "Extrude" => Blue,
         "BimElement" or "TotalVolume" or "BimTakeoff" => Gold,
+        "SelectEntity" or "SelectEntitiesByLayer" or "GetEntityGeometry" or "GetEntityProps" or "GetBimProperty" or "FilterByLayer" or "FilterByBim" => Green,
         "Add" or "Subtract" or "Multiply" or "Divide" or "Power" or "Abs" or "Round" or "Min" or "Max" or "Sin" or "Cos" => Purple,
         "Circle" or "Arc" or "Polyline" or "CircleAtPoints" => Blue,
         string s when s.StartsWith("Subgraph.", StringComparison.Ordinal) => Gold,

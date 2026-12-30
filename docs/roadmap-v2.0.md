@@ -26,7 +26,7 @@
 | Этап | Фаза | Приоритет | Зависимости | Ключевой результат | Измеримый критерий приёмки |
 | --- | --- | :---: | --- | --- | --- |
 | **`v1.1`** | A · Live-режим | P0 | `1.0.0` | **Выполнено:** Live Preview (WPF ↔ `TransientManager` с дебаунсом) | **186/186** тестов (`11/11`) + живой прогон в nanoCAD 26 (`2D median 16,25 мс`, `3D median 13,24 мс`, WPF бейдж `17,2 мс`, `modelCount=0`, `DBMOD=1→1`, `DocumentMismatch` заблокирован) |
-| **`v1.2`** | A · Live-режим | P0 | `v1.1` | Двусторонние события DWG (`cad/events`) и базовые CAD/BIM-узлы | Ручное изменение объекта в DWG пересчитывает зависимую ветку графа и обновляет `TransientManager` без перезапуска команд |
+| **`v1.2`** | A · Live-режим | P0 | `v1.1` | **Выполнено:** двусторонние события DWG (`cad/events`) и 7 CAD/BIM-узлов (`63` узла всего) | **190/190** тестов (`11/11`) + живой прогон в nanoCAD 26 (`entity_modified [536]`, `command_ended Move`, `document_activated`, `dyFromCache=True`, `entsFromCache=False`, `Y=40→60`) |
 | **`v1.3`** | A · Live-режим | P0 | `v1.2` | Безопасный `Live Sync` (`Automatic`/`Manual`) для человека | Движение ползунка обновляет привязанные 2D/3D/BIM-объекты без дубликатов, с `1× Ctrl+Z`; MCP по-прежнему требует `NVPAPPLY` |
 | **`v1.4`** | B · Dynamo | P1 | `v1.1` | Интерактивные контролы канвы, `Code Block` и 3D-вьюпорт | Ползунки, `LayerPicker`, группы, выражения `Code Block` и 3D-орбита с двусторонней подсветкой `узел ↔ объект DWG` |
 | **`v1.5`** | B · Dynamo | P1 | `1.0.0` | Вложенные списки, `Lacing` и `List@Level` | Режимы `Shortest`/`Longest`/`CrossProduct`, `@L1–@L3` и `keepListStructure`; все 7 эталонных примеров `1.0.0` проходят без регрессий |
@@ -51,24 +51,20 @@
 
 ---
 
-### `v1.2` · Двусторонние события DWG и CAD-узлы
+### `v1.2` · Двусторонние события DWG и CAD-узлы — **выполнено**
 
 Цель — замкнуть обратную связь **DWG → граф**, чтобы ручные изменения в чертеже автоматически обновляли зависимые узлы.
 
-- **Пакет `1.2.1` — Push-поток событий (`Graph.CadBridge`):**
-  - Описать версионированный контракт потока событий `cad/events`: `document_activated`, `document_closing`, `selection_changed`, `entity_modified`, `entity_erased`, `command_ended`.
-  - Реализовать буферизацию и коалесцирование частых событий (отправка снимка изменений раз в кадр `Application.Idle` вместо шторма сообщений).
-  - Добавить обработку разрыва, переподключения и деградации в режим ручного опроса.
-- **Пакет `1.2.2` — Подписки в плагине (`Graph.NanoCad/CadReadBridge.cs`):**
-  - Подписать мост на `Database.ObjectModified`, `Database.ObjectErased`, `DocumentManager.DocumentActivated` и завершение команд (`CommandEnded`).
-  - Обеспечить защиту от реентрантности (чтение снимка только через `StartOpenCloseTransaction`), ограничение объёма батча и полную отписку при `NVPBRIDGESTOP` и закрытии документа.
-- **Пакет `1.2.3` — Снимок контекста и базовые CAD/BIM-узлы (`Graph.Core`, `Graph.Editing`, `Graph.NanoCad`):**
-  - Передавать в вычисление неизменяемый `CadContextSnapshot` (слой, `Handle`, геометрия, `BimMetadata`) — `Graph.Core` остаётся полностью независимым от SDK nanoCAD.
-  - Добавить узлы: `SelectEntity`, `SelectEntitiesByLayer`, `GetEntityGeometry`, `GetEntityProps`, `GetBimProperty`, `FilterByLayer`, `FilterByBim`.
-  - Поддержать работу этих узлов на тестовых снимках в CLI/автотестах без запущенного nanoCAD.
-- **Пакет `1.2.4` — Проверки и приёмка:**
-  - Автономные тесты коалесцирования, удаления/модификации привязанных объектов и переключения документа.
-  - Живой сценарий в nanoCAD 26: ручное перемещение опорного отрезка или изменение слоя в DWG автоматически помечает зависимые узлы «грязными», пересчитывает граф и обновляет `TransientManager`.
+- **Реализовано:**
+  - Поток событий `cad/events` и кольцевой буфер [CadEventModel.cs](../src/Graph.CadBridge/CadEventModel.cs) (`document_activated`, `document_closing`, `selection_changed`, `entity_modified`, `entity_erased`, `command_ended`) с асинхронным long-poll вне UI-диспетчера nanoCAD и конкурентным приёмом подключений (`SemaphoreSlim(4)`) в [CadBridgeTransport.cs](../src/Graph.CadBridge/CadBridgeTransport.cs).
+  - Подписки `DocumentActivated`, `DocumentToBeDestroyed`, `CommandEnded`, `ObjectModified`, `ObjectErased` в [CadReadBridge.cs](../src/Graph.NanoCad/CadReadBridge.cs) без транзакций внутри обработчиков `Database`, с коалесцированием в `Application.Idle` и чистой отпиской в `NVPBRIDGESTOP`.
+  - [CadContext.cs](../src/Graph.Core/CadContext.cs) (`CadContextSnapshot`, `CadEntityData`) и **7 новых встроенных узлов** (всего `63`): `SelectEntity`, `SelectEntitiesByLayer`, `GetEntityGeometry`, `GetEntityProps`, `GetBimProperty`, `FilterByLayer`, `FilterByBim` с выборочной инвалидацией кэша (`cadDocId`/`cadRevision` только в источниках).
+  - Интеграция в [GraphDocument.cs](../src/Graph.Editing/GraphDocument.cs) / [Draft.cs](../src/Graph.Editing/Draft.cs) и реактивный цикл `EventLoopAsync` + `CadContextMapper` в [CadLivePreviewController.cs](../src/Graph.Editor.Wpf/CadLivePreviewController.cs).
+- **Проверки:** `artifacts/v1.2` (Release, 0 предупреждений), **11/11 наборов, 190/190 проверок** (`Graph.Tests`: `32/32`, `Graph.CadBridge.Tests`: `12/12`, `Graph.Editor.Wpf.Tests`: `56/56`).
+- **Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 8344`, `nvp-cad-bridge-v1`):**
+  - `_MOVE` опорного отрезка `Handle=536` (`0,0→100,0` на `+20` по `Y`) породил `entity_modified [536]` и `command_ended Move`.
+  - Выборочный кэш при смене `CadContextSnapshot` (`rev 1 → 2`): `dyFromCache=True`, `entsFromCache=False`, пересчитанный предпросмотр сдвинулся `Y = 40 → 60` (`previewGen=2`).
+  - `Ctrl+N` породил `document_activated` (`Без имени1`), `NVPBRIDGESTOP` остановил мост и отписался от событий (`V12_LIVE_VERIFY_PASS=True`).
 
 ---
 
@@ -167,4 +163,4 @@
 
 ## 6. Следующий шаг
 
-Этап **`v1.1 · Live Preview`** завершён и подтверждён вживую. Следующий этап Фазы A — **`v1.2 · Двусторонние события DWG и CAD-узлы`** (`cad/events`, подписки `ObjectModified`/`ObjectErased`/`DocumentActivated`/`CommandEnded`, `CadContextSnapshot` и базовые CAD/BIM-узлы).
+Этапы **`v1.1 · Live Preview`** и **`v1.2 · Двусторонние события DWG и CAD-узлы`** завершены и подтверждены вживую. Следующий (финальный) этап Фазы A (Live-режим) — **`v1.3 · Безопасный Live Sync (Automatic/Manual для человека)`** (`ChangeOrigin`, запись при `CMDACTIVE == 0`, `SuppressSelfEvents`, пауза конфликтов и сохранение барьера `NVPAPPLY` для MCP).

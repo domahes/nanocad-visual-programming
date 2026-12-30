@@ -2,11 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace Graph.CadBridge;
 
 /// <summary>Headless read-only CAD adapter for testing Named Pipes contracts without nanoCAD.</summary>
-public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter
+public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter, ICadEventAdapter
 {
     private sealed class FakeDoc
     {
@@ -23,6 +24,7 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
     private sealed record PendingApply(string DocumentId, string RequestId, string GraphKey, long GraphRevision, IReadOnlyList<CadSyncEntity> Entities, bool OverwriteConflicts, CadChangePlan Plan);
 
     private readonly object _sync = new();
+    private readonly CadEventBuffer _events = new();
     private readonly Dictionary<string, FakeDoc> _docs = new(StringComparer.Ordinal);
     private string? _activeDocId;
     private string? _boundDocId;
@@ -78,25 +80,88 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
 
     public void SwitchDocument(string? nextDocumentId)
     {
+        string? docName = null;
+        bool changed;
         lock (_sync)
         {
             if (nextDocumentId != null && !_docs.ContainsKey(nextDocumentId))
                 throw new ArgumentException($"Unknown fake document '{nextDocumentId}'.", nameof(nextDocumentId));
-            if (!string.Equals(_activeDocId, nextDocumentId, StringComparison.Ordinal))
-                ClearPreviewInternal();
+            changed = !string.Equals(_activeDocId, nextDocumentId, StringComparison.Ordinal);
+            if (changed) ClearPreviewInternal();
             _activeDocId = nextDocumentId;
+            if (nextDocumentId != null) docName = _docs[nextDocumentId].Name;
         }
+        if (changed)
+            _events.Publish(CadEventKinds.DocumentActivated, nextDocumentId ?? "", docName ?? "");
     }
 
     public void SetSelection(string documentId, IEnumerable<string> handles)
     {
+        string docName;
+        string[] list = handles.ToArray();
         lock (_sync)
         {
             if (!_docs.TryGetValue(documentId, out var doc))
                 throw new ArgumentException($"Unknown fake document '{documentId}'.", nameof(documentId));
             doc.SelectionHandles.Clear();
-            foreach (var h in handles) doc.SelectionHandles.Add(h);
+            foreach (var h in list) doc.SelectionHandles.Add(h);
+            docName = doc.Name;
         }
+        _events.Publish(CadEventKinds.SelectionChanged, documentId, docName, list);
+    }
+
+    public void NotifyEntityModified(string documentId, IReadOnlyList<string> handles)
+    {
+        string docName;
+        lock (_sync) docName = _docs.TryGetValue(documentId, out var d) ? d.Name : "";
+        _events.Publish(CadEventKinds.EntityModified, documentId, docName, handles);
+    }
+
+    public void NotifyEntityErased(string documentId, IReadOnlyList<string> handles)
+    {
+        string docName;
+        lock (_sync) docName = _docs.TryGetValue(documentId, out var d) ? d.Name : "";
+        _events.Publish(CadEventKinds.EntityErased, documentId, docName, handles);
+    }
+
+    public void NotifySelectionChanged(string documentId, IReadOnlyList<string> handles)
+    {
+        string docName;
+        lock (_sync) docName = _docs.TryGetValue(documentId, out var d) ? d.Name : "";
+        _events.Publish(CadEventKinds.SelectionChanged, documentId, docName, handles);
+    }
+
+    public void NotifyCommandEnded(string documentId, string commandName)
+    {
+        string docName;
+        lock (_sync) docName = _docs.TryGetValue(documentId, out var d) ? d.Name : "";
+        _events.Publish(CadEventKinds.CommandEnded, documentId, docName, commandName: commandName);
+    }
+
+    public async Task<CadEventsBatch> PollEventsAsync(
+        string? expectedDocumentId,
+        long sinceSequence,
+        int maxCount,
+        int waitMs,
+        CancellationToken ct = default)
+    {
+        await _events.WaitForNewAsync(sinceSequence, waitMs, ct).ConfigureAwait(false);
+        string docId;
+        string docName;
+        lock (_sync)
+        {
+            if (_activeDocId != null && _docs.TryGetValue(_activeDocId, out var doc))
+            {
+                docId = doc.Id;
+                docName = doc.Name;
+            }
+            else
+            {
+                docId = expectedDocumentId ?? "";
+                docName = "";
+            }
+        }
+        return _events.ReadSince(sinceSequence, maxCount, docId, docName);
     }
 
     public CadPingInfo Ping()
@@ -205,13 +270,16 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
 
     public void ReplaceEntity(string documentId, CadEntitySnapshot updated)
     {
+        string docName;
         lock (_sync)
         {
             var doc = _docs[documentId];
             int idx = doc.ModelEntities.FindIndex(e => string.Equals(e.Handle, updated.Handle, StringComparison.OrdinalIgnoreCase));
             if (idx < 0) throw new InvalidOperationException($"Handle '{updated.Handle}' not found.");
             doc.ModelEntities[idx] = updated;
+            docName = doc.Name;
         }
+        _events.Publish(CadEventKinds.EntityModified, documentId, docName, new[] { updated.Handle });
     }
 
     public CadBindingStoreState GetBindings(string? expectedDocumentId)

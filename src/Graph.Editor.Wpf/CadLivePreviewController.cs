@@ -33,6 +33,66 @@ internal sealed record CadLiveSnapshot(
         CadLiveState.Off, null, null, 0, 0, 0, 0, 0, null);
 }
 
+internal static class CadContextMapper
+{
+    public static CadContextSnapshot FromSnapshots(
+        CadSelectionSnapshot? selection,
+        CadSelectionSnapshot? model,
+        long revision)
+    {
+        string docId = model?.DocumentId ?? selection?.DocumentId ?? "";
+        string docName = model?.DocumentName ?? selection?.DocumentName ?? "";
+        var selItems = selection?.Entities.Select(ToEntityData).ToArray() ?? Array.Empty<CadEntityData>();
+        var modelItems = model?.Entities.Select(ToEntityData).ToArray() ?? Array.Empty<CadEntityData>();
+        return new CadContextSnapshot(docId, docName, revision, selItems, modelItems);
+    }
+
+    public static CadEntityData ToEntityData(CadEntitySnapshot s)
+    {
+        BimMetadata? bim = s.Bim == null
+            ? null
+            : new BimMetadata(s.Bim.Category, s.Bim.Mark, s.Bim.Material, s.Bim.Level,
+                string.IsNullOrWhiteSpace(s.Layer) ? "0" : s.Layer);
+
+        object? geom = s.Type switch
+        {
+            "Line" when s.Start != null && s.End != null =>
+                new Segment(s.Handle, new Point2(s.Start.X, s.Start.Y), new Point2(s.End.X, s.End.Y), bim),
+            "Circle" when s.Center != null && s.Radius is > 0 =>
+                new Circle2(s.Handle, new Point2(s.Center.X, s.Center.Y), s.Radius.Value, bim),
+            "Arc" when s.Center != null && s.Radius is > 0 && s.StartAngleDeg != null && s.EndAngleDeg != null =>
+                new Arc2(s.Handle, new Point2(s.Center.X, s.Center.Y), s.Radius.Value,
+                    s.StartAngleDeg.Value, s.EndAngleDeg.Value, bim),
+            "Polyline" when s.Points is { Count: >= 2 } =>
+                new Polyline2(s.Handle, s.Points.Select(p => new Point2(p.X, p.Y)).ToArray(), s.Closed ?? false, bim),
+            "Line3D" when s.Start3 != null && s.End3 != null =>
+                new Segment3(s.Handle,
+                    new Point3(s.Start3.X, s.Start3.Y, s.Start3.Z),
+                    new Point3(s.End3.X, s.End3.Y, s.End3.Z), bim),
+            "Polyline3D" when s.Points3 is { Count: >= 2 } =>
+                new Polyline3(s.Handle, s.Points3.Select(p => new Point3(p.X, p.Y, p.Z)).ToArray(), s.Closed ?? false, bim),
+            "Box3D" when s.BoundsMin != null && s.BoundsMax != null =>
+                new Box3(s.Handle,
+                    new Point3(s.BoundsMin.X, s.BoundsMin.Y, s.BoundsMin.Z),
+                    s.BoundsMax.X - s.BoundsMin.X,
+                    s.BoundsMax.Y - s.BoundsMin.Y,
+                    s.BoundsMax.Z - s.BoundsMin.Z, bim),
+            _ => null
+        };
+
+        return new CadEntityData(
+            s.Handle,
+            s.Type,
+            s.Layer,
+            s.Length ?? 0,
+            s.Area ?? 0,
+            s.Volume ?? 0,
+            geom,
+            bim,
+            s.ColorIndex);
+    }
+}
+
 /// <summary>
 /// Manages debounced, coalesced live TransientManager preview frames sent directly
 /// from Graph.Editor.Wpf to nanoCAD over the Named Pipe bridge (read/preview only).
@@ -52,15 +112,20 @@ internal sealed class CadLivePreviewController : IDisposable
     private Timer? _debounceTimer;
     private Timer? _leaseTimer;
     private IReadOnlyList<CadPreviewEntity>? _pendingEntities;
+    private IReadOnlyList<CadPreviewEntity>? _lastSentEntities;
     private bool _hasPending;
     private bool _isFlushing;
     private bool _disposed;
     private string? _boundDocId;
     private string? _boundDocName;
+    private long _contextRevision;
+    private long _eventSequence;
     private CadLiveSnapshot _snapshot = CadLiveSnapshot.Off;
     private int _sentFrameCount;
 
     public event Action<CadLiveSnapshot>? StateChanged;
+    public event Action<CadContextSnapshot>? ContextUpdated;
+    public event Action<IReadOnlyList<CadBridgeEvent>>? CadEventsReceived;
 
     public CadLiveSnapshot Snapshot
     {
@@ -178,6 +243,7 @@ internal sealed class CadLivePreviewController : IDisposable
                 _boundDocId = doc.DocumentId;
                 _boundDocName = doc.Name;
                 _lastSentEntities = entities;
+                _eventSequence = 0;
                 if (_leaseMs > 0)
                 {
                     int renewMs = Math.Max(500, _leaseMs / 2);
@@ -185,7 +251,7 @@ internal sealed class CadLivePreviewController : IDisposable
                 }
             }
 
-            return Publish(new CadLiveSnapshot(
+            var liveSnap = Publish(new CadLiveSnapshot(
                 CadLiveState.Connected,
                 doc.DocumentId,
                 doc.Name,
@@ -195,6 +261,23 @@ internal sealed class CadLivePreviewController : IDisposable
                 status.ModelEntityCount,
                 status.DbMod,
                 null));
+
+            // Prime event sequence and initial CAD context snapshot (best-effort for CAD nodes).
+            await RefreshContextAsync(doc.DocumentId, linked.Token).ConfigureAwait(false);
+            try
+            {
+                var initBatch = await _client.PollEventsAsync(0, doc.DocumentId, 64, 0, linked.Token).ConfigureAwait(false);
+                lock (_sync) _eventSequence = initBatch.LatestSequence;
+            }
+            catch (CadBridgeException ex) when (ex.Code == CadBridgeErrorCodes.UnknownMethod)
+            {
+                // Older bridge without cad/events still supports Live Preview.
+                return liveSnap;
+            }
+            catch { /* Ignore transient prime errors. */ }
+
+            _ = Task.Run(() => EventLoopAsync(doc.DocumentId, sessionCts.Token));
+            return liveSnap;
         }
         catch (OperationCanceledException)
         {
@@ -336,7 +419,92 @@ internal sealed class CadLivePreviewController : IDisposable
         _ = Task.Run(() => FlushLoopAsync(ct));
     }
 
-    private IReadOnlyList<CadPreviewEntity>? _lastSentEntities;
+    private async Task RefreshContextAsync(string docId, CancellationToken ct)
+    {
+        try
+        {
+            var sel = await _client.GetSelectionAsync(docId, includeModelWhenEmpty: false, ct).ConfigureAwait(false);
+            var model = await _client.GetSelectionAsync(docId, includeModelWhenEmpty: true, ct).ConfigureAwait(false);
+            long rev = Interlocked.Increment(ref _contextRevision);
+            var snap = CadContextMapper.FromSnapshots(sel, model, rev);
+            ContextUpdated?.Invoke(snap);
+        }
+        catch (CadBridgeException ex) when (ex.Code is CadBridgeErrorCodes.DocumentMismatch or CadBridgeErrorCodes.NoDocument)
+        {
+            StopWithState(CadLiveState.PausedDocumentChanged,
+                "Документ в nanoCAD сменился — нажмите «Live CAD» для переподключения");
+        }
+        catch { /* Best-effort context refresh. */ }
+    }
+
+    private async Task EventLoopAsync(string docId, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested && Snapshot.State == CadLiveState.Connected)
+            {
+                long since;
+                lock (_sync) since = _eventSequence;
+
+                CadEventsBatch batch;
+                try
+                {
+                    batch = await _client.PollEventsAsync(since, docId, 64, 350, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (CadBridgeException ex) when (ex.Code == CadBridgeErrorCodes.UnknownMethod)
+                {
+                    return;
+                }
+                catch (CadBridgeException ex) when (ex.Code is CadBridgeErrorCodes.DocumentMismatch or CadBridgeErrorCodes.NoDocument)
+                {
+                    StopWithState(CadLiveState.PausedDocumentChanged,
+                        "Документ в nanoCAD сменился — нажмите «Live CAD» для переподключения");
+                    return;
+                }
+                catch (CadBridgeException ex) when (ex.Code is CadBridgeErrorCodes.Disconnected or CadBridgeErrorCodes.Timeout)
+                {
+                    StopWithState(CadLiveState.Disconnected, "Связь с мостом nanoCAD потеряна");
+                    return;
+                }
+                catch
+                {
+                    return;
+                }
+
+                if (ct.IsCancellationRequested || Snapshot.State != CadLiveState.Connected) return;
+
+                lock (_sync) _eventSequence = Math.Max(_eventSequence, batch.LatestSequence);
+
+                if (batch.Events.Count == 0 && !batch.Overflowed) continue;
+
+                if (batch.Events.Count > 0)
+                    CadEventsReceived?.Invoke(batch.Events);
+
+                bool docChanged = batch.Events.Any(e =>
+                    e.Kind == CadEventKinds.DocumentClosing && string.Equals(e.DocumentId, docId, StringComparison.Ordinal) ||
+                    e.Kind == CadEventKinds.DocumentActivated && !string.Equals(e.DocumentId, docId, StringComparison.Ordinal));
+                if (docChanged)
+                {
+                    StopWithState(CadLiveState.PausedDocumentChanged,
+                        "Документ в nanoCAD сменился — нажмите «Live CAD» для переподключения");
+                    return;
+                }
+
+                bool needContextRefresh = batch.Overflowed || batch.Events.Any(e =>
+                    e.Kind is CadEventKinds.EntityModified or CadEventKinds.EntityErased
+                        or CadEventKinds.SelectionChanged or CadEventKinds.CommandEnded);
+                if (needContextRefresh)
+                {
+                    await RefreshContextAsync(docId, ct).ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
 
     private async Task FlushLoopAsync(CancellationToken ct)
     {

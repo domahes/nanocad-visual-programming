@@ -69,6 +69,8 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
     private readonly bool _booleanValue;
     private readonly string _stringValue;
     private readonly ManualNodeSettings? _manual;
+    private readonly string? _cadDocId;
+    private readonly long _cadRevision;
     private readonly Input[] _inputs;
     private readonly int _hash;
 
@@ -76,7 +78,11 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
     private static readonly IComparer<Input> PortOrder =
         Comparer<Input>.Create((left, right) => StringComparer.Ordinal.Compare(left.Port, right.Port));
 
-    public NodeCacheKey(Node node, bool includeId, IReadOnlyDictionary<string, GraphEvaluationCache.Entry> parents)
+    public NodeCacheKey(
+        Node node,
+        bool includeId,
+        IReadOnlyDictionary<string, GraphEvaluationCache.Entry> parents,
+        CadContextSnapshot? cadContext = null)
     {
         _type = node.Type;
         _id = includeId ? node.Id : null;
@@ -84,6 +90,9 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         _booleanValue = node.BoolValue;
         _stringValue = node.StringValue;
         _manual = node.Manual;
+        bool cadSource = CadNodeOps.IsSourceNode(_type);
+        _cadDocId = cadSource ? (cadContext?.DocumentId ?? "") : null;
+        _cadRevision = cadSource ? (cadContext?.Revision ?? 0) : 0;
         _inputs = node.Inputs.Count == 0 ? Array.Empty<Input>() : new Input[node.Inputs.Count];
         int index = 0;
         foreach (var (port, source) in node.Inputs)
@@ -98,6 +107,8 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         hash.Add(_booleanValue);
         hash.Add(_stringValue, StringComparer.Ordinal);
         hash.Add(_manual);
+        hash.Add(_cadDocId, StringComparer.Ordinal);
+        hash.Add(_cadRevision);
         foreach (var input in _inputs)
         {
             hash.Add(input.Port, StringComparer.Ordinal);
@@ -114,6 +125,8 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         _booleanValue == other._booleanValue &&
         _stringValue == other._stringValue &&
         _manual == other._manual &&
+        _cadDocId == other._cadDocId &&
+        _cadRevision == other._cadRevision &&
         _inputs.AsSpan().SequenceEqual(other._inputs);
 
     public override bool Equals(object? obj) => obj is NodeCacheKey other && Equals(other);
@@ -141,6 +154,10 @@ public static class GraphEngine
         CancellationToken cancellationToken = default) =>
         Evaluate(GraphDefinition.Parse(json), cache, cancellationToken);
 
+    public static GraphResult Evaluate(string json, GraphEvaluationCache? cache,
+        CadContextSnapshot? cadContext, CancellationToken cancellationToken = default) =>
+        Evaluate(GraphDefinition.Parse(json), cache, cancellationToken, trace: null, onProgress: null, cadContext);
+
     public static GraphResult Evaluate(
         string json,
         GraphEvaluationCache? cache,
@@ -153,7 +170,8 @@ public static class GraphEngine
         GraphEvaluationCache? cache = null,
         CancellationToken cancellationToken = default,
         IDictionary<string, EvaluatedNode>? trace = null,
-        Action<int, int, string>? onProgress = null)
+        Action<int, int, string>? onProgress = null,
+        CadContextSnapshot? cadContext = null)
     {
         var totalSw = Stopwatch.StartNew();
         var visiting = new HashSet<string>();
@@ -255,7 +273,7 @@ public static class GraphEngine
 
             // Geometry and extension values can carry the producing node's ID.
             var key = cacheEntries == null ? default : new NodeCacheKey(
-                node, NodeCatalog.IsOutputType(node.Type) || !IsBuiltInType(node.Type), cacheEntries);
+                node, NodeCatalog.IsOutputType(node.Type) || !IsBuiltInType(node.Type), cacheEntries, cadContext);
 
             object result;
             GraphEvaluationCache.Entry? entry = null;
@@ -269,7 +287,7 @@ public static class GraphEngine
             else
             {
                 long start = Stopwatch.GetTimestamp();
-                result = ComputeNode(node, values, cancellationToken);
+                result = ComputeNode(node, values, cadContext, cancellationToken);
                 durationMs = (Stopwatch.GetTimestamp() - start) * (1000.0 / Stopwatch.Frequency);
 
                 if (result is double number && !double.IsFinite(number))
@@ -309,7 +327,8 @@ public static class GraphEngine
         "Point" or "Line" or "Circle" or "Arc" or "Polyline" or "LineChain" or "LineZip" or "CircleAtPoints" or "TotalLength" or
         "Move" or "Rotate" or "Scale" or "Mirror" or "ArrayLinear" or "ArrayRadial" or
         "Point3D" or "Points3DZip" or "Line3D" or "Polyline3D" or "Box3D" or "Extrude" or "Move3D" or "ArrayLinear3D" or
-        "BimElement" or "TotalVolume" or "BimTakeoff" => true,
+        "BimElement" or "TotalVolume" or "BimTakeoff" or
+        "SelectEntity" or "SelectEntitiesByLayer" or "GetEntityGeometry" or "GetEntityProps" or "GetBimProperty" or "FilterByLayer" or "FilterByBim" => true,
         _ => false
     };
 
@@ -324,6 +343,7 @@ public static class GraphEngine
     private static object ComputeNode(
         Node node,
         IReadOnlyDictionary<string, object> values,
+        CadContextSnapshot? cadContext,
         CancellationToken cancellationToken)
     {
         T Input<T>(string port, string expectedRu)
@@ -418,6 +438,15 @@ public static class GraphEngine
             "TotalVolume" => GeometryOps.Volume(Any("geometry")),
             "BimTakeoff" => GeometryOps.BuildBimTakeoffJson(Any("geometry"), node.Id),
 
+            // CAD
+            "SelectEntity" => CadNodeOps.SelectEntity(node.Id, Str("handle"), cadContext),
+            "SelectEntitiesByLayer" => CadNodeOps.SelectEntitiesByLayer(Str("layer"), cadContext),
+            "GetEntityGeometry" => CadNodeOps.GetEntityGeometry(node.Id, Any("entity")),
+            "GetEntityProps" => CadNodeOps.GetEntityProps(node.Id, Any("entity"), Str("property")),
+            "GetBimProperty" => CadNodeOps.GetBimProperty(node.Id, Any("entity"), Str("field")),
+            "FilterByLayer" => CadNodeOps.FilterByLayer(node.Id, Any("entities"), Str("layer")),
+            "FilterByBim" => CadNodeOps.FilterByBim(node.Id, Any("entities"), Str("category"), Str("mark")),
+
             _ => ExecuteDynamicNode(node, values, cancellationToken)
         };
     }
@@ -476,6 +505,7 @@ public static class GraphEngine
     {
         IReadOnlyCollection<double> dl => dl.Count,
         IReadOnlyCollection<Point2> pl => pl.Count,
+        IReadOnlyCollection<CadEntityData> cl => cl.Count,
         IReadOnlyCollection<object> ol => ol.Count,
         ICollection c => c.Count,
         _ => throw new GraphException($"Вход «{id}.list» ожидает список.", "type_mismatch", id, "list")
@@ -489,6 +519,7 @@ public static class GraphEngine
         {
             IReadOnlyList<double> dl => dl[idx],
             IReadOnlyList<Point2> pl => pl[idx],
+            IReadOnlyList<CadEntityData> cl => cl[idx],
             IReadOnlyList<object> ol => ol[idx],
             _ => throw new GraphException($"Индекс вне диапазона в узле «{id}».", "index_out_of_range", id, "index")
         };
@@ -755,6 +786,8 @@ public static class GraphEngine
         Segment3 => "Line3D",
         Polyline3 => "Polyline3D",
         Box3 or Extrusion3 => "Solid3D",
+        CadEntityData => "CadEntity",
+        IReadOnlyList<CadEntityData> => "CadEntityList",
         IReadOnlyList<double> => "NumberList",
         IReadOnlyList<Point2> => "PointList",
         IReadOnlyList<Point3> => "Point3List",
@@ -770,6 +803,8 @@ public static class GraphEngine
         IReadOnlyList<double> dl => $"[{dl.Count} чисел]",
         IReadOnlyList<Point2> pl => $"[{pl.Count} точек]",
         IReadOnlyList<Point3> pl3 => $"[{pl3.Count} точек 3D]",
+        CadEntityData ce => $"{ce.Type} #{ce.Handle} ({ce.Layer})",
+        IReadOnlyList<CadEntityData> cl => $"[{cl.Count} объектов CAD]",
         IReadOnlyList<object> ol => $"[{ol.Count} объектов]",
         _ => Convert.ToString(result, CultureInfo.InvariantCulture) ?? ""
     };

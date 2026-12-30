@@ -402,6 +402,65 @@ internal static class Program
             Undo(liveView);
             Check("Один Ctrl+Z откатывает всё перемещение ползунка",
                 liveWs.Graph.Result!.Lines[^1].End.X == 120);
+
+            // --- v1.2: Reactive DWG -> graph -> TransientManager loop ---
+            string rxPipe = "nvp-wpf-rx-" + Guid.NewGuid().ToString("N");
+            var rxFake = new FakeCadReadAdapter();
+            rxFake.AddDocument("rx-doc", "Reactive.dwg",
+                new[] { new CadLayerInfo("Wall", false, false, false, 7) },
+                new[]
+                {
+                    new CadEntitySnapshot("W1", "Line", "Wall", 256, 100, null, false,
+                        Start: new CadPoint2(0, 0), End: new CadPoint2(100, 0))
+                },
+                makeActive: true, bind: false);
+            using (var rxServer = new CadBridgeServer(rxFake, rxPipe))
+            {
+                rxServer.Start();
+                string rxJson = @"{
+                  ""version"": 1,
+                  ""nodes"": [
+                    { ""id"": ""layer"", ""type"": ""String"", ""value"": ""Wall"" },
+                    { ""id"": ""dx"", ""type"": ""Number"", ""value"": 0 },
+                    { ""id"": ""dy"", ""type"": ""Number"", ""value"": 50 },
+                    { ""id"": ""ents"", ""type"": ""SelectEntitiesByLayer"", ""inputs"": { ""layer"": ""layer"" } },
+                    { ""id"": ""geom"", ""type"": ""GetEntityGeometry"", ""inputs"": { ""entity"": ""ents"" } },
+                    { ""id"": ""moved"", ""type"": ""Move"", ""inputs"": { ""geometry"": ""geom"", ""dx"": ""dx"", ""dy"": ""dy"" } }
+                  ],
+                  ""outputs"": [""moved""]
+                }";
+                var rxDoc = GraphDocument.Parse(rxJson);
+                using var rxCtrl = new CadLivePreviewController(rxPipe, debounceMs: 25, leaseMs: 0);
+                var updatedEv = new System.Threading.ManualResetEventSlim(false);
+                CadContextSnapshot? latestCtx = null;
+                rxCtrl.ContextUpdated += ctx =>
+                {
+                    latestCtx = ctx;
+                    rxDoc.SetCadContext(ctx, reevaluate: true);
+                    rxCtrl.Schedule(rxDoc.Result);
+                    updatedEv.Set();
+                };
+                var rxOn = rxCtrl.EnableAsync(rxDoc.Result).GetAwaiter().GetResult();
+                Check("Реактивный CAD: начальный снимок слоя Wall пересчитал Move (Y=50)",
+                    rxOn.State == CadLiveState.Connected &&
+                    latestCtx != null &&
+                    rxDoc.Result != null &&
+                    rxDoc.Result.Lines.Count == 1 &&
+                    Math.Abs(rxDoc.Result.Lines[0].Start.Y - 50) < 1e-6);
+
+                updatedEv.Reset();
+                rxFake.ReplaceEntity("rx-doc", new CadEntitySnapshot("W1", "Line", "Wall", 256, 100, null, false,
+                    Start: new CadPoint2(0, 20), End: new CadPoint2(100, 20)));
+                bool gotUpdate = updatedEv.Wait(2500);
+                System.Threading.Thread.Sleep(150);
+                Check("Реактивный CAD: правка объекта DWG автоматически пересчитывает граф (Y=70) и обновляет предпросмотр",
+                    gotUpdate &&
+                    rxDoc.Result != null &&
+                    rxDoc.Result.Lines.Count == 1 &&
+                    Math.Abs(rxDoc.Result.Lines[0].Start.Y - 70) < 1e-6 &&
+                    Math.Abs(rxDoc.Result.Lines[0].End.Y - 70) < 1e-6 &&
+                    rxCtrl.Snapshot.EntityCount == 1);
+            }
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

@@ -26,6 +26,7 @@ internal static class Program
             await Test("Передача ошибки host_busy из диспетчера хоста", TestDispatcherHostBusyAsync);
             await Test("Временная геометрия: замена при пересчёте, очистка, смена документа и таймер аренды", TestTransientPreviewLifecycleAsync);
             await Test("Синхронизация v0.6: 10× без дубликатов, обновление тех же Handle, конфликт, идемпотентность, откат и чанки Xrecord", TestParametricSyncLifecycleAsync);
+            await Test("События v1.2: кольцевой буфер, long-poll cad/events и типы событий DWG", TestEventsLifecycleAsync);
 
             Console.WriteLine($"Пройдено {_passed} из {_passed}");
             return 0;
@@ -376,6 +377,54 @@ internal static class Program
               restored.AppliedRequestIds.SequenceEqual(afterRollback.AppliedRequestIds));
         var forbidden = await client.SendRawAsync(new CadBridgeRequest(CadBridgeConstants.ProtocolVersion, "x", "cad/apply"));
         Check(!forbidden.Ok && forbidden.Error?.Code == CadBridgeErrorCodes.ReadOnlyViolation);
+    }
+
+    private static async Task TestEventsLifecycleAsync()
+    {
+        // 1. Ring buffer overflow and wakeup semantics.
+        var buffer = new CadEventBuffer(capacity: 16);
+        for (int i = 0; i < 20; i++)
+            buffer.Publish(CadEventKinds.EntityModified, "doc-a", "A.dwg", new[] { i.ToString("x") });
+        var overflowBatch = buffer.ReadSince(1, 32, "doc-a", "A.dwg");
+        Check(overflowBatch.Overflowed && overflowBatch.Events.Count == 16 && overflowBatch.LatestSequence == 20);
+        long latest = overflowBatch.LatestSequence;
+        var waitTask = buffer.WaitForNewAsync(latest, 1500);
+        buffer.Publish(CadEventKinds.CommandEnded, "doc-a", "A.dwg", commandName: "MOVE");
+        await waitTask;
+        var wokeBatch = buffer.ReadSince(latest, 10, "doc-a", "A.dwg");
+        Check(!wokeBatch.Overflowed && wokeBatch.Events.Count == 1 && wokeBatch.Events[0].Kind == CadEventKinds.CommandEnded);
+
+        // 2. Live cad/events RPC over Named Pipe with long-poll wakeup.
+        string pipe = UniquePipe();
+        var adapter = BuildSampleAdapter();
+        adapter.AddDocument("ev-doc-2", "Second.dwg",
+            new[] { new CadLayerInfo("0", false, false, false, 7) },
+            Array.Empty<CadEntitySnapshot>(), makeActive: false, bind: false);
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+        var client = new CadBridgeClient(pipe, 1000, 2000);
+
+        var init = await client.PollEventsAsync(0, "doc-1", 64, 0);
+        long seq = init.LatestSequence;
+        var pollTask = client.PollEventsAsync(seq, "doc-1", 64, 1500);
+        await Task.Delay(80);
+        adapter.NotifyEntityModified("doc-1", new[] { "A1" });
+        adapter.NotifyEntityErased("doc-1", new[] { "A2" });
+        adapter.NotifySelectionChanged("doc-1", new[] { "A1" });
+        adapter.NotifyCommandEnded("doc-1", "_MOVE");
+        var received = await pollTask;
+        Check(received.Events.Count >= 1 && received.Events.Any(e => e.Kind == CadEventKinds.EntityModified));
+        seq = received.LatestSequence;
+        var rest = await client.PollEventsAsync(seq, "doc-1", 64, 200);
+        var allKinds = received.Events.Concat(rest.Events).Select(e => e.Kind).ToHashSet(StringComparer.Ordinal);
+        Check(allKinds.Contains(CadEventKinds.EntityModified));
+        Check(allKinds.Contains(CadEventKinds.EntityErased));
+        Check(allKinds.Contains(CadEventKinds.SelectionChanged));
+        Check(allKinds.Contains(CadEventKinds.CommandEnded));
+
+        adapter.SwitchDocument("ev-doc-2");
+        var switched = await client.PollEventsAsync(rest.LatestSequence, "doc-1", 64, 500);
+        Check(switched.Events.Any(e => e.Kind == CadEventKinds.DocumentActivated && e.DocumentId == "ev-doc-2"));
     }
 
     private static async Task ExpectError(Func<Task> action, params string[] expectedCodes)

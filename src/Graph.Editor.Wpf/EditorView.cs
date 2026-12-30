@@ -73,6 +73,7 @@ internal sealed partial class EditorView : DockPanel
         canvas.Moved += (id, to) => { workspace.Move(id, to); Refresh(); };
         canvas.Command += command => Apply(command);
         cadLive.StateChanged += OnCadLiveStateChanged;
+        cadLive.ContextUpdated += OnCadContextUpdated;
         Loaded += (_, _) => canvas.Focus();
         PreviewKeyDown += Shortcut;
         PreviewMouseDown += (_, e) =>

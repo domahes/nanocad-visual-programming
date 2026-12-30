@@ -22,6 +22,7 @@ public static class CadBridgeConstants
     public const string MethodGetBindings = "cad/get_bindings";
     public const string MethodPlanChanges = "cad/plan_changes";
     public const string MethodRequestApply = "cad/request_apply";
+    public const string MethodPollEvents = "cad/events";
 }
 
 public static class CadBridgeErrorCodes

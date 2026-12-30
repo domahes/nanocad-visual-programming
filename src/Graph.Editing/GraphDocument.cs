@@ -18,12 +18,14 @@ public sealed class GraphDocument
     private readonly List<GraphPreview> _undo = new();
     private readonly Stack<GraphPreview> _redo = new();
     private GraphPreview _current;
+    private CadContextSnapshot? _cadContext;
 
     private GraphDocument(GraphPreview initial) => _current = initial;
 
     public Guid Id { get; } = Guid.NewGuid();
     public long Revision { get; private set; }
     public ExecutionMode Mode { get; private set; } = ExecutionMode.Auto;
+    public CadContextSnapshot? CadContext => _cadContext;
     public bool IsEvaluationStale => _current.IsStale;
     public IReadOnlyDictionary<string, EvaluatedNode> Watch => _current.Watch ?? EmptyWatch;
     public IReadOnlyList<EditorNode> Nodes => _current.Nodes;
@@ -64,15 +66,22 @@ public sealed class GraphDocument
             Evaluate(cancellationToken);
     }
 
+    public void SetCadContext(CadContextSnapshot? context, bool reevaluate = true, CancellationToken cancellationToken = default)
+    {
+        _cadContext = context;
+        if (reevaluate && Mode == ExecutionMode.Auto)
+            Evaluate(cancellationToken);
+    }
+
     public void Evaluate(CancellationToken cancellationToken = default)
     {
-        _current = Draft.EvaluateNodes(_current.Nodes, _current.Outputs, _cache, cancellationToken);
+        _current = Draft.EvaluateNodes(_current.Nodes, _current.Outputs, _cache, cancellationToken, _cadContext);
     }
 
     public string ToJson()
     {
         var check = IsEvaluationStale
-            ? Draft.EvaluateNodes(_current.Nodes, _current.Outputs, _cache, CancellationToken.None)
+            ? Draft.EvaluateNodes(_current.Nodes, _current.Outputs, _cache, CancellationToken.None, _cadContext)
             : _current;
         if (check.Error is { } e) throw new GraphException(e.Message, e.Code, e.NodeId, e.Port);
         return Serialize(check);
@@ -103,14 +112,14 @@ public sealed class GraphDocument
     public GraphPreview Preview(GraphChangeSet changes, CancellationToken cancellationToken = default)
     {
         ValidateChangeSet(changes);
-        return new Draft(_current).Build(changes.Commands, evaluate: true, cache: null, cancellationToken);
+        return new Draft(_current).Build(changes.Commands, evaluate: true, cache: null, cancellationToken, _cadContext);
     }
 
     public void Apply(GraphChangeSet changes)
     {
         ValidateChangeSet(changes);
         var next = Mode == ExecutionMode.Auto
-            ? new Draft(_current).Build(changes.Commands, evaluate: true, cache: _cache)
+            ? new Draft(_current).Build(changes.Commands, evaluate: true, cache: _cache, CancellationToken.None, _cadContext)
             : new Draft(_current).Build(changes.Commands, evaluate: false);
         if (_undo.Count == HistoryLimit) _undo.RemoveAt(0);
         _undo.Add(_current);

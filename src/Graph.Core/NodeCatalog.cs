@@ -284,7 +284,34 @@ public static class NodeCatalog
         new("TotalVolume", "Суммарный объём", "BIM", "Общий объём твёрдых 3D-тел (Box3D, Extrude).", "Number",
             PortsOf(P("geometry", "Geometry", "Геометрия или список"))),
         new("BimTakeoff", "Ведомость BIM", "BIM", "Формирует JSON-ведомость объёмов, длин и марок по категориям BIM.", "String",
-            PortsOf(P("geometry", "Geometry", "Геометрия или список")))
+            PortsOf(P("geometry", "Geometry", "Геометрия или список"))),
+
+        // CAD (7)
+        new("SelectEntity", "Объект CAD", "CAD", "Выбирает объект из активной выборки или модели по Handle (пустая строка — первый выбранный).", "CadEntity",
+            PortsOf(P("handle", "String", "Handle объекта (или пусто для выборки)")),
+            Constraints: Rules("Требует активный снимок CAD (Live CAD)")),
+        new("SelectEntitiesByLayer", "Объекты слоя", "CAD", "Возвращает все объекты модели на указанном слое (пусто или * — вся модель).", "CadEntityList",
+            PortsOf(P("layer", "String", "Имя слоя DWG (пусто или * — все)"))),
+        new("GetEntityGeometry", "Геометрия CAD", "CAD", "Извлекает 2D/3D-геометрию из объекта или списка объектов CAD.", "Geometry",
+            PortsOf(P("entity", "Any", "Объект или список объектов CAD")),
+            IsOutputCandidate: true),
+        new("GetEntityProps", "Свойства CAD", "CAD", "Читает свойство объекта CAD (handle, type, layer, color, length, area, volume) или JSON-сводку.", "String",
+            PortsOf(
+                P("entity", "Any", "Объект или список объектов CAD"),
+                P("property", "String", "Имя свойства (или пусто для JSON)"))),
+        new("GetBimProperty", "Свойство BIM", "CAD", "Читает BIM-поле объекта CAD (category, mark, material, level, layer).", "String",
+            PortsOf(
+                P("entity", "Any", "Объект или список объектов CAD"),
+                P("field", "String", "Имя поля BIM"))),
+        new("FilterByLayer", "Фильтр по слою", "CAD", "Отбирает объекты CAD на указанном слое без учёта регистра.", "CadEntityList",
+            PortsOf(
+                P("entities", "Any", "Объект или список объектов CAD"),
+                P("layer", "String", "Имя слоя DWG"))),
+        new("FilterByBim", "Фильтр по BIM", "CAD", "Отбирает объекты CAD по категории и марке BIM (пусто или * — без ограничения).", "CadEntityList",
+            PortsOf(
+                P("entities", "Any", "Объект или список объектов CAD"),
+                P("category", "String", "Категория BIM (или пусто)"),
+                P("mark", "String", "Марка BIM (или пусто)")))
     };
 
     // Publish a complete batch at once. Existing readers can safely finish enumerating
@@ -376,8 +403,10 @@ public static class NodeCatalog
             return sourceType is "Line" or "Circle" or "Arc" or "Polyline"
                 or "Line3D" or "Polyline3D" or "Solid3D" or "BimElement"
                 or "Geometry" or "GeometryList";
+        if (targetType == "CadEntityList")
+            return sourceType is "CadEntity" or "CadEntityList" or "List";
         if (targetType == "List")
-            return sourceType is "NumberList" or "PointList" or "Point3List" or "GeometryList" or "List";
+            return sourceType is "NumberList" or "PointList" or "Point3List" or "GeometryList" or "CadEntityList" or "List";
         return false;
     }
 

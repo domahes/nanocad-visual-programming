@@ -138,40 +138,69 @@ public sealed class CadBridgeServer : IDisposable
 
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
+        const int maxInstances = 4;
+        using var slots = new SemaphoreSlim(maxInstances, maxInstances);
+        var active = new System.Collections.Generic.List<Task>();
         while (!ct.IsCancellationRequested)
         {
+            bool acquired = false;
             NamedPipeServerStream? pipe = null;
             try
             {
+                await slots.WaitAsync(ct).ConfigureAwait(false);
+                acquired = true;
                 pipe = new NamedPipeServerStream(
                     _pipeName,
                     PipeDirection.InOut,
-                    4,
+                    maxInstances,
                     PipeTransmissionMode.Byte,
                     PipeOptions.Asynchronous);
 
                 await pipe.WaitForConnectionAsync(ct).ConfigureAwait(false);
-                if (ct.IsCancellationRequested) break;
-                await HandleConnectionAsync(pipe, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested)
+                {
+                    pipe.Dispose();
+                    slots.Release();
+                    acquired = false;
+                    break;
+                }
+
+                NamedPipeServerStream connected = pipe;
+                pipe = null;
+                acquired = false;
+                var task = Task.Run(async () =>
+                {
+                    try { await HandleConnectionAsync(connected, ct).ConfigureAwait(false); }
+                    finally
+                    {
+                        try { connected.Dispose(); } catch { }
+                        slots.Release();
+                    }
+                }, CancellationToken.None);
+                lock (active)
+                {
+                    active.RemoveAll(t => t.IsCompleted);
+                    active.Add(task);
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
+                if (pipe != null) { try { pipe.Dispose(); } catch { } }
+                if (acquired) slots.Release();
                 break;
             }
             catch (Exception)
             {
+                if (pipe != null) { try { pipe.Dispose(); } catch { } }
+                if (acquired) slots.Release();
                 // Keep listening across transient client disconnects/errors.
                 if (ct.IsCancellationRequested) break;
-                await Task.Delay(50, ct).ConfigureAwait(false);
-            }
-            finally
-            {
-                if (pipe != null)
-                {
-                    try { pipe.Dispose(); } catch { }
-                }
+                try { await Task.Delay(50, ct).ConfigureAwait(false); } catch { break; }
             }
         }
+        Task[] pending;
+        lock (active) pending = active.ToArray();
+        try { await Task.WhenAny(Task.WhenAll(pending), Task.Delay(500)).ConfigureAwait(false); } catch { }
     }
 
     private async Task HandleConnectionAsync(NamedPipeServerStream pipe, CancellationToken ct)
@@ -267,6 +296,7 @@ public sealed class CadBridgeServer : IDisposable
                     return sync.RequestApply(p.ExpectedDocumentId, p.RequestId, p.GraphKey, p.GraphRevision,
                         p.Entities ?? Array.Empty<CadSyncEntity>(), p.OverwriteConflicts);
                 },
+                CadBridgeConstants.MethodPollEvents when _adapter is ICadEventAdapter => null!,
                 _ => throw new CadBridgeException(CadBridgeErrorCodes.UnknownMethod,
                     $"Unknown method '{request.Method}'.")
             };
@@ -278,6 +308,31 @@ public sealed class CadBridgeServer : IDisposable
         catch (JsonException ex)
         {
             return Fail(id, CadBridgeErrorCodes.InvalidRequest, $"Invalid params: {ex.Message}");
+        }
+
+        // Long-poll event reads stay off the host UI dispatcher so they never stall nanoCAD.
+        if (request.Method == CadBridgeConstants.MethodPollEvents && _adapter is ICadEventAdapter eventsAdapter)
+        {
+            try
+            {
+                var p = DeserializeParams<CadEventsRequestParams>(request.Params) ?? new CadEventsRequestParams();
+                CadEventsBatch batch = await eventsAdapter.PollEventsAsync(
+                    p.ExpectedDocumentId, p.SinceSequence, p.MaxCount, p.WaitMs, ct).ConfigureAwait(false);
+                JsonElement payload = JsonSerializer.SerializeToElement(batch, CadBridgeFraming.JsonOptions);
+                return new CadBridgeResponse(CadBridgeConstants.ProtocolVersion, id, true, payload, null);
+            }
+            catch (CadBridgeException ex)
+            {
+                return Fail(id, ex.Code, ex.Message);
+            }
+            catch (OperationCanceledException)
+            {
+                return Fail(id, CadBridgeErrorCodes.Timeout, "Request cancelled or timed out.");
+            }
+            catch (Exception ex)
+            {
+                return Fail(id, CadBridgeErrorCodes.InternalError, ex.Message);
+            }
         }
 
         try
@@ -412,6 +467,17 @@ public sealed class CadBridgeClient
         await InvokeAsync<CadApplyRequestStatus>(
             CadBridgeConstants.MethodRequestApply,
             new CadRequestApplyParams(expectedDocumentId, requestId, graphKey, graphRevision, entities, overwriteConflicts),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadEventsBatch> PollEventsAsync(
+        long sinceSequence,
+        string? expectedDocumentId = null,
+        int maxCount = 64,
+        int waitMs = 350,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadEventsBatch>(
+            CadBridgeConstants.MethodPollEvents,
+            new CadEventsRequestParams(expectedDocumentId, sinceSequence, maxCount, waitMs),
             ct).ConfigureAwait(false);
 
     public async Task<CadBridgeResponse> SendRawAsync(CadBridgeRequest request, CancellationToken ct = default)

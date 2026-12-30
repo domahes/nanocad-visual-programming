@@ -54,6 +54,7 @@ internal static class Program
             ("Границы и преобразования направленных дуг", ArcGeometry),
             ("Переполнение координат сетки", GridOverflow),
             ("Повторное использование общих ветвей с кэшем и без", SharedInputs),
+            ("CAD-узлы v1.2 и выборочная инвалидация кэша при смене ревизии снимка", CadNodesAndCache),
         };
 
         int failed = 0;
@@ -104,7 +105,7 @@ internal static class Program
 
     private static void CatalogMetadata()
     {
-        Check(NodeCatalog.All.Count == 56);
+        Check(NodeCatalog.All.Count == 63);
         var point = NodeCatalog.Describe("Point");
         Check(point.Category == "Геометрия" && point.DisplayName == "Точка");
         Check(NodeCatalog.InputType("Point", "x") == "Number");
@@ -118,7 +119,7 @@ internal static class Program
         var root = doc.RootElement;
         Check(root.GetProperty("schemaVersion").GetInt32() == 1);
         var nodes = root.GetProperty("nodes");
-        Check(nodes.GetArrayLength() == 56);
+        Check(nodes.GetArrayLength() == 63);
         var line = nodes.EnumerateArray().Single(n => n.GetProperty("type").GetString() == "Line");
         var inputs = line.GetProperty("inputs").EnumerateArray().ToList();
         Check(inputs.Count == 2 &&
@@ -259,6 +260,54 @@ internal static class Program
         Check((double)first.Nodes.Last().Value! == 60 * Math.Pow(2, 60));
         Check(first.Lines.SequenceEqual(second.Lines));
         Check(GraphEngine.Evaluate(json, cache).Nodes.All(n => n.FromCache));
+    }
+
+    private static void CadNodesAndCache()
+    {
+        var wallLine = new CadEntityData("H1", "Line", "Wall", 100, 0, 0,
+            new Segment("H1", new Point2(0, 0), new Point2(100, 0)),
+            new BimMetadata("Wall", "ST1", "Brick", "L1", "Wall"));
+        var colBox = new CadEntityData("H2", "Box3D", "BIM_Columns", 0, 0, 960,
+            new Box3("H2", new Point3(0, 0, 0), 4, 4, 60),
+            new BimMetadata("Column", "K1", "Concrete B25", "L1-L2", "BIM_Columns"));
+        var ctx1 = new CadContextSnapshot("doc-x", "X.dwg", 1, new[] { wallLine }, new[] { wallLine, colBox });
+
+        string json = @"{
+          ""version"": 1,
+          ""nodes"": [
+            { ""id"": ""empty"", ""type"": ""String"", ""value"": """" },
+            { ""id"": ""wallLayer"", ""type"": ""String"", ""value"": ""Wall"" },
+            { ""id"": ""colCat"", ""type"": ""String"", ""value"": ""Column"" },
+            { ""id"": ""markField"", ""type"": ""String"", ""value"": ""mark"" },
+            { ""id"": ""lenProp"", ""type"": ""String"", ""value"": ""length"" },
+            { ""id"": ""dx"", ""type"": ""Number"", ""value"": 0 },
+            { ""id"": ""dy"", ""type"": ""Number"", ""value"": 40 },
+            { ""id"": ""selOne"", ""type"": ""SelectEntity"", ""inputs"": { ""handle"": ""empty"" } },
+            { ""id"": ""allEnts"", ""type"": ""SelectEntitiesByLayer"", ""inputs"": { ""layer"": ""empty"" } },
+            { ""id"": ""walls"", ""type"": ""FilterByLayer"", ""inputs"": { ""entities"": ""allEnts"", ""layer"": ""wallLayer"" } },
+            { ""id"": ""cols"", ""type"": ""FilterByBim"", ""inputs"": { ""entities"": ""allEnts"", ""category"": ""colCat"", ""mark"": ""empty"" } },
+            { ""id"": ""propLen"", ""type"": ""GetEntityProps"", ""inputs"": { ""entity"": ""selOne"", ""property"": ""lenProp"" } },
+            { ""id"": ""colMark"", ""type"": ""GetBimProperty"", ""inputs"": { ""entity"": ""cols"", ""field"": ""markField"" } },
+            { ""id"": ""wallGeom"", ""type"": ""GetEntityGeometry"", ""inputs"": { ""entity"": ""walls"" } },
+            { ""id"": ""moved"", ""type"": ""Move"", ""inputs"": { ""geometry"": ""wallGeom"", ""dx"": ""dx"", ""dy"": ""dy"" } }
+          ],
+          ""outputs"": [""moved""]
+        }";
+
+        var cache = new GraphEvaluationCache();
+        var r1 = GraphEngine.Evaluate(json, cache, ctx1);
+        Check(r1.Lines.Count == 1 && r1.Lines[0].Start.Y == 40 && r1.Lines[0].End.Y == 40);
+        Check((string)r1.Nodes.Single(n => n.Id == "propLen").Value! == "100");
+        Check((string)r1.Nodes.Single(n => n.Id == "colMark").Value! == "K1");
+
+        // Second evaluation with updated CAD context (rev 2): moved wall by +20 along Y.
+        var wallLineMoved = wallLine with { Geometry = new Segment("H1", new Point2(0, 20), new Point2(100, 20)) };
+        var ctx2 = new CadContextSnapshot("doc-x", "X.dwg", 2, new[] { wallLineMoved }, new[] { wallLineMoved, colBox });
+        var r2 = GraphEngine.Evaluate(json, cache, ctx2);
+        Check(r2.Lines.Count == 1 && r2.Lines[0].Start.Y == 60 && r2.Lines[0].End.Y == 60);
+        Check(r2.Nodes.Single(n => n.Id == "dy").FromCache);
+        Check(!r2.Nodes.Single(n => n.Id == "allEnts").FromCache);
+        Check(!r2.Nodes.Single(n => n.Id == "moved").FromCache);
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

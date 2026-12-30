@@ -129,6 +129,18 @@ internal sealed partial class EditorView
         else _ = Dispatcher.BeginInvoke(new Action(() => ApplyCadLiveUi(snap)));
     }
 
+    private void OnCadContextUpdated(CadContextSnapshot ctx)
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+        void Apply()
+        {
+            Document.SetCadContext(ctx, Document.Mode == ExecutionMode.Auto);
+            Refresh();
+        }
+        if (Dispatcher.CheckAccess()) Apply();
+        else _ = Dispatcher.BeginInvoke(new Action(Apply));
+    }
+
     private void ApplyCadLiveUi(CadLiveSnapshot snap)
     {
         if (liveCadButton == null) return;

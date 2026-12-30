@@ -15,8 +15,14 @@ using Teigha.DatabaseServices;
 namespace Graph.NanoCad;
 
 /// <summary>Singleton read-only Named Pipes bridge hosted inside nanoCAD 26.</summary>
-internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter
+internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter, ICadEventAdapter
 {
+    private const int MaxPendingHandles = 512;
+
+    private static readonly HashSet<string> IgnoredCommands = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NVPBRIDGE", "NVPBRIDGESTOP", "NVPPREVIEW", "NVPCLEAR", "DBMOD"
+    };
     private sealed record PendingApply(
         string DocumentId,
         string RequestId,
@@ -39,11 +45,18 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     private static readonly ConcurrentDictionary<IntPtr, string> DocumentIds = new();
     private static readonly ConcurrentQueue<WorkItem> Queue = new();
     private static readonly Dictionary<string, string[]> AuthorizedHandles = new(StringComparer.Ordinal);
+    private static readonly CadEventBuffer EventBuffer = new(256);
+    private static readonly HashSet<string> PendingModified = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> PendingErased = new(StringComparer.OrdinalIgnoreCase);
     private static CadReadBridge? Instance;
     private static CadBridgeServer? Server;
     private static Dispatcher? UiDispatcher;
     private static string? BoundDocId;
+    private static string BoundDocName = "";
     private static bool IdleHooked;
+    private static bool DocManagerHooked;
+    private static Document? HookedDocument;
+    private static Database? HookedDatabase;
     private static PendingApply? PendingApplyRequest;
 
     private CadReadBridge() { }
@@ -69,6 +82,11 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
             }
             Instance ??= new CadReadBridge();
             BoundDocId = GetDocumentId(activeDoc.Database);
+            BoundDocName = SafeDocName(activeDoc);
+            EventBuffer.Clear();
+            lock (PendingModified) PendingModified.Clear();
+            lock (PendingErased) PendingErased.Clear();
+            HookDocumentEventsLocked(activeDoc);
 
             if (Server == null || !string.Equals(Server.PipeName, pipeName, StringComparison.Ordinal))
             {
@@ -77,7 +95,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
                 Server.Start();
             }
 
-            return (BoundDocId, SafeDocName(activeDoc), Server.PipeName);
+            return (BoundDocId, BoundDocName, Server.PipeName);
         }
     }
 
@@ -85,6 +103,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     {
         lock (Sync)
         {
+            UnhookAllEventsLocked();
             if (IdleHooked)
             {
                 Application.Idle -= OnApplicationIdle;
@@ -94,10 +113,175 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
             Server?.Dispose();
             Server = null;
             BoundDocId = null;
+            BoundDocName = "";
+            EventBuffer.Clear();
+            lock (PendingModified) PendingModified.Clear();
+            lock (PendingErased) PendingErased.Clear();
             while (Queue.TryDequeue(out var pending))
                 pending.Completion.TrySetCanceled();
             return hadServer;
         }
+    }
+
+    private static void HookDocumentEventsLocked(Document doc)
+    {
+        if (!DocManagerHooked)
+        {
+            var dm = Application.DocumentManager;
+            dm.DocumentActivated += OnDocumentActivated;
+            dm.DocumentToBeDestroyed += OnDocumentToBeDestroyed;
+            DocManagerHooked = true;
+        }
+        UnhookDocumentOnlyLocked();
+        HookedDocument = doc;
+        HookedDatabase = doc.Database;
+        doc.CommandEnded += OnCommandEnded;
+        doc.Database.ObjectModified += OnObjectModified;
+        doc.Database.ObjectErased += OnObjectErased;
+    }
+
+    private static void UnhookDocumentOnlyLocked()
+    {
+        if (HookedDocument != null)
+        {
+            try { HookedDocument.CommandEnded -= OnCommandEnded; } catch { }
+            HookedDocument = null;
+        }
+        if (HookedDatabase != null)
+        {
+            try { HookedDatabase.ObjectModified -= OnObjectModified; } catch { }
+            try { HookedDatabase.ObjectErased -= OnObjectErased; } catch { }
+            HookedDatabase = null;
+        }
+    }
+
+    private static void UnhookAllEventsLocked()
+    {
+        UnhookDocumentOnlyLocked();
+        if (DocManagerHooked)
+        {
+            var dm = Application.DocumentManager;
+            try { dm.DocumentActivated -= OnDocumentActivated; } catch { }
+            try { dm.DocumentToBeDestroyed -= OnDocumentToBeDestroyed; } catch { }
+            DocManagerHooked = false;
+        }
+    }
+
+    private static void OnDocumentActivated(object? sender, DocumentCollectionEventArgs e)
+    {
+        try
+        {
+            string docId = e.Document != null ? GetDocumentId(e.Document.Database) : "";
+            string docName = e.Document != null ? SafeDocName(e.Document) : "";
+            EventBuffer.Publish(CadEventKinds.DocumentActivated, docId, docName);
+        }
+        catch { /* Best-effort notification. */ }
+    }
+
+    private static void OnDocumentToBeDestroyed(object? sender, DocumentCollectionEventArgs e)
+    {
+        try
+        {
+            string docId = e.Document != null ? GetDocumentId(e.Document.Database) : "";
+            string docName = e.Document != null ? SafeDocName(e.Document) : "";
+            if (e.Document == HookedDocument)
+            {
+                lock (Sync) UnhookDocumentOnlyLocked();
+            }
+            EventBuffer.Publish(CadEventKinds.DocumentClosing, docId, docName);
+        }
+        catch { /* Best-effort notification. */ }
+    }
+
+    private static void OnCommandEnded(object? sender, CommandEventArgs e)
+    {
+        try
+        {
+            string cmd = e.GlobalCommandName ?? "";
+            if (cmd.Length == 0 || IgnoredCommands.Contains(cmd)) return;
+            FlushPendingEvents();
+            string docId = BoundDocId ?? "";
+            string docName = BoundDocName;
+            if (sender is Document d)
+            {
+                docId = GetDocumentId(d.Database);
+                docName = SafeDocName(d);
+            }
+            EventBuffer.Publish(CadEventKinds.CommandEnded, docId, docName, commandName: cmd);
+        }
+        catch { /* Never throw across host event boundary. */ }
+    }
+
+    private static void OnObjectModified(object? sender, ObjectEventArgs e)
+    {
+        try
+        {
+            // Never open transactions inside Database events — only capture Handle strings.
+            if (e.DBObject is not Entity entity) return;
+            string handle = entity.Handle.ToString();
+            if (handle.Length == 0) return;
+            lock (PendingModified)
+            {
+                if (PendingModified.Count < MaxPendingHandles)
+                    PendingModified.Add(handle);
+            }
+        }
+        catch { /* Never throw across host event boundary. */ }
+    }
+
+    private static void OnObjectErased(object? sender, ObjectErasedEventArgs e)
+    {
+        try
+        {
+            if (e.DBObject is not Entity entity) return;
+            string handle = entity.Handle.ToString();
+            if (handle.Length == 0) return;
+            if (e.Erased)
+            {
+                lock (PendingErased)
+                {
+                    if (PendingErased.Count < MaxPendingHandles)
+                        PendingErased.Add(handle);
+                }
+            }
+            else
+            {
+                lock (PendingModified)
+                {
+                    if (PendingModified.Count < MaxPendingHandles)
+                        PendingModified.Add(handle);
+                }
+            }
+        }
+        catch { /* Never throw across host event boundary. */ }
+    }
+
+    private static void FlushPendingEvents()
+    {
+        string[]? modified = null;
+        string[]? erased = null;
+        lock (PendingModified)
+        {
+            if (PendingModified.Count > 0)
+            {
+                modified = PendingModified.ToArray();
+                PendingModified.Clear();
+            }
+        }
+        lock (PendingErased)
+        {
+            if (PendingErased.Count > 0)
+            {
+                erased = PendingErased.ToArray();
+                PendingErased.Clear();
+            }
+        }
+        string docId = BoundDocId ?? "";
+        string docName = BoundDocName;
+        if (modified is { Length: > 0 })
+            EventBuffer.Publish(CadEventKinds.EntityModified, docId, docName, modified);
+        if (erased is { Length: > 0 })
+            EventBuffer.Publish(CadEventKinds.EntityErased, docId, docName, erased);
     }
 
     public static CadSelectionSnapshot CaptureInteractiveSelection(Document doc, ObjectId[] objectIds)
@@ -110,10 +294,12 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
         {
             AuthorizedHandles[docId] = handles;
         }
+        string docName = SafeDocName(doc);
+        EventBuffer.Publish(CadEventKinds.SelectionChanged, docId, docName, handles);
 
         return new CadSelectionSnapshot(
             docId,
-            SafeDocName(doc),
+            docName,
             DateTimeOffset.UtcNow,
             "selection",
             entities,
@@ -135,7 +321,11 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
         return item.Completion.Task;
     }
 
-    private static void OnApplicationIdle(object? sender, EventArgs e) => DrainQueue();
+    private static void OnApplicationIdle(object? sender, EventArgs e)
+    {
+        DrainQueue();
+        FlushPendingEvents();
+    }
 
     private static void DrainQueue()
     {
@@ -179,6 +369,19 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     {
         Document doc = ResolveActiveDocument(expectedDocumentId);
         return BuildDocumentInfo(doc);
+    }
+
+    public async Task<CadEventsBatch> PollEventsAsync(
+        string? expectedDocumentId,
+        long sinceSequence,
+        int maxCount,
+        int waitMs,
+        CancellationToken ct = default)
+    {
+        await EventBuffer.WaitForNewAsync(sinceSequence, waitMs, ct).ConfigureAwait(false);
+        string docId = BoundDocId ?? expectedDocumentId ?? "";
+        string docName = BoundDocName;
+        return EventBuffer.ReadSince(sinceSequence, maxCount, docId, docName);
     }
 
     public IReadOnlyList<CadLayerInfo> GetLayers(string? expectedDocumentId)

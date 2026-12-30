@@ -55,7 +55,7 @@ internal static class Program
 
     private static void Catalog()
     {
-        Check(NodeCatalog.Types.Count == 56 && NodeCatalog.Ports("Number").Count == 0);
+        Check(NodeCatalog.Types.Count == 63 && NodeCatalog.Ports("Number").Count == 0);
         Check(NodeCatalog.Ports("Point").SequenceEqual(new[] { "x", "y" }));
         Check(NodeCatalog.OutputType("Add") == NodeCatalog.InputType("Point", "x"));
         Check(NodeCatalog.OutputType("Point") == NodeCatalog.InputType("Line", "end"));
