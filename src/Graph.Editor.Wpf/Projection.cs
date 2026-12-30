@@ -21,6 +21,13 @@ internal sealed class Projection : Surface
     private IReadOnlyList<Polyline3> polylines3 = Array.Empty<Polyline3>();
     private IReadOnlyList<Box3> boxes3 = Array.Empty<Box3>();
     private IReadOnlyList<Extrusion3> extrusions3 = Array.Empty<Extrusion3>();
+    private IReadOnlyList<Spline2> splines = Array.Empty<Spline2>();
+    private IReadOnlyList<Arc3> arcs3 = Array.Empty<Arc3>();
+    private IReadOnlyList<SolidOp3> solids3 = Array.Empty<SolidOp3>();
+    private IReadOnlyList<TextNote2> texts = Array.Empty<TextNote2>();
+    private IReadOnlyList<Dimension2> dimensions = Array.Empty<Dimension2>();
+    private IReadOnlyList<Hatch2> hatches = Array.Empty<Hatch2>();
+    private IReadOnlyList<BlockInsert2> blocks = Array.Empty<BlockInsert2>();
     private string? selection;
     private ProjectionMode mode = ProjectionMode.Auto;
     private double yawDeg = 45.0;
@@ -93,7 +100,8 @@ internal sealed class Projection : Surface
         InvalidateVisual();
     }
 
-    public bool Has3D => lines3.Count > 0 || polylines3.Count > 0 || boxes3.Count > 0 || extrusions3.Count > 0;
+    public bool Has3D => lines3.Count > 0 || polylines3.Count > 0 || boxes3.Count > 0 || extrusions3.Count > 0
+        || arcs3.Count > 0 || solids3.Count > 0;
 
     public void Show(GraphResult? result, string? selected)
     {
@@ -105,6 +113,13 @@ internal sealed class Projection : Surface
         polylines3 = result?.Polylines3D ?? Array.Empty<Polyline3>();
         boxes3 = result?.Boxes3D ?? Array.Empty<Box3>();
         extrusions3 = result?.Extrusions3D ?? Array.Empty<Extrusion3>();
+        splines = result?.Splines ?? Array.Empty<Spline2>();
+        arcs3 = result?.Arcs3D ?? Array.Empty<Arc3>();
+        solids3 = result?.Solids3D ?? Array.Empty<SolidOp3>();
+        texts = result?.Texts ?? Array.Empty<TextNote2>();
+        dimensions = result?.Dimensions ?? Array.Empty<Dimension2>();
+        hatches = result?.Hatches ?? Array.Empty<Hatch2>();
+        blocks = result?.Blocks ?? Array.Empty<BlockInsert2>();
         selection = selected;
         InvalidateVisual();
     }
@@ -226,8 +241,10 @@ internal sealed class Projection : Surface
             visLines3 = lines3; visPolys3 = polylines3; visBoxes3 = boxes3; visExts3 = extrusions3;
         }
 
-        bool has2d = visSegs.Count > 0 || visCircles.Count > 0 || visArcs.Count > 0 || visPolys.Count > 0;
-        bool has3d = visLines3.Count > 0 || visPolys3.Count > 0 || visBoxes3.Count > 0 || visExts3.Count > 0;
+        bool has2d = visSegs.Count > 0 || visCircles.Count > 0 || visArcs.Count > 0 || visPolys.Count > 0
+            || splines.Count > 0 || texts.Count > 0 || dimensions.Count > 0 || hatches.Count > 0 || blocks.Count > 0;
+        bool has3d = visLines3.Count > 0 || visPolys3.Count > 0 || visBoxes3.Count > 0 || visExts3.Count > 0
+            || arcs3.Count > 0 || solids3.Count > 0;
         if (!has2d && !has3d)
         {
             Caption(dc, "Нет геометрии", 0, h / 2, 13, Muted, w, align: TextAlignment.Center);
@@ -270,6 +287,25 @@ internal sealed class Projection : Surface
                 edges3.Add((e.Id, new Point3(p0.X, p0.Y, e.Elevation), new Point3(p0.X, p0.Y, e.Elevation + e.Height), st));
             }
         }
+        foreach (var a3 in arcs3)
+        {
+            var st = MatchesSelection(a3.Id, selection) ? Gold : Purple;
+            var pts = a3.SamplePoints(20);
+            for (int i = 1; i < pts.Count; i++) edges3.Add((a3.Id, pts[i - 1], pts[i], st));
+        }
+        foreach (var so in solids3)
+        {
+            var st = MatchesSelection(so.Id, selection) ? Gold : Blue;
+            double x0 = so.BoundsMin.X, y0 = so.BoundsMin.Y, z0 = so.BoundsMin.Z;
+            double x1 = so.BoundsMax.X, y1 = so.BoundsMax.Y, z1 = so.BoundsMax.Z;
+            var c = new[]
+            {
+                new Point3(x0, y0, z0), new Point3(x1, y0, z0), new Point3(x1, y1, z0), new Point3(x0, y1, z0),
+                new Point3(x0, y0, z1), new Point3(x1, y0, z1), new Point3(x1, y1, z1), new Point3(x0, y1, z1)
+            };
+            foreach (var (u, v) in new[] { (0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7) })
+                edges3.Add((so.Id, c[u], c[v], st));
+        }
 
         // Compute 3D centroid for clean orbiting and perspective distance.
         double mnx = double.PositiveInfinity, mxx = double.NegativeInfinity;
@@ -288,6 +324,11 @@ internal sealed class Projection : Surface
         foreach (var c in visCircles) { Inc3(c.Center.X - c.Radius, c.Center.Y - c.Radius, 0); Inc3(c.Center.X + c.Radius, c.Center.Y + c.Radius, 0); }
         foreach (var a in visArcs) foreach (var pt in GeometryOps.ArcExtents(a)) Inc3(pt.X, pt.Y, 0);
         foreach (var p in visPolys) foreach (var pt in p.Points) Inc3(pt.X, pt.Y, 0);
+        foreach (var sp in splines) foreach (var pt in sp.ControlPoints) Inc3(pt.X, pt.Y, 0);
+        foreach (var tn in texts) Inc3(tn.Position.X, tn.Position.Y, 0);
+        foreach (var dm in dimensions) { Inc3(dm.Start.X, dm.Start.Y, 0); Inc3(dm.End.X, dm.End.Y, 0); }
+        foreach (var ha in hatches) foreach (var pt in ha.Boundary) Inc3(pt.X, pt.Y, 0);
+        foreach (var bi in blocks) Inc3(bi.Position.X, bi.Position.Y, 0);
         foreach (var (_, a, b, _) in edges3) { Inc3(a.X, a.Y, a.Z); Inc3(b.X, b.Y, b.Z); }
         var center3 = new Point3((mnx + mxx) / 2, (mny + mxy) / 2, (mnz + mxz) / 2);
         double diag = Math.Sqrt(Math.Pow(mxx - mnx, 2) + Math.Pow(mxy - mny, 2) + Math.Pow(mxz - mnz, 2));
@@ -403,6 +444,51 @@ internal sealed class Projection : Surface
         }
         foreach (var (_, a, b, stroke) in edges3)
             dc.DrawLine(new Pen(stroke, 1.4), Map(Project3(a, active, center3, perspDist)), Map(Project3(b, active, center3, perspDist)));
+
+        foreach (var sp in splines)
+        {
+            var pts = sp.SamplePoints(6);
+            if (pts.Count < 2) continue;
+            var geom = new StreamGeometry();
+            using (var g = geom.Open())
+            {
+                g.BeginFigure(Map(Project3(new Point3(pts[0].X, pts[0].Y, 0), active, center3, perspDist)), false, false);
+                for (int i = 1; i < pts.Count; i++)
+                    g.LineTo(Map(Project3(new Point3(pts[i].X, pts[i].Y, 0), active, center3, perspDist)), true, false);
+            }
+            dc.DrawGeometry(null, new Pen(MatchesSelection(sp.Id, selection) ? Gold : Blue, 1.8), geom);
+        }
+        foreach (var ha in hatches)
+        {
+            if (ha.Boundary.Count < 3) continue;
+            var geom = new StreamGeometry();
+            using (var g = geom.Open())
+            {
+                g.BeginFigure(Map(Project3(new Point3(ha.Boundary[0].X, ha.Boundary[0].Y, 0), active, center3, perspDist)), true, true);
+                for (int i = 1; i < ha.Boundary.Count; i++)
+                    g.LineTo(Map(Project3(new Point3(ha.Boundary[i].X, ha.Boundary[i].Y, 0), active, center3, perspDist)), true, false);
+            }
+            dc.DrawGeometry(new SolidColorBrush(Color.FromArgb(40, 193, 157, 255)),
+                new Pen(MatchesSelection(ha.Id, selection) ? Gold : Purple, 1.2), geom);
+        }
+        foreach (var dm in dimensions)
+        {
+            var pa = Map(Project3(new Point3(dm.Start.X, dm.Start.Y, 0), active, center3, perspDist));
+            var pb = Map(Project3(new Point3(dm.End.X, dm.End.Y, 0), active, center3, perspDist));
+            dc.DrawLine(new Pen(Muted, 1.0), pa, pb);
+            Caption(dc, dm.TextOverride ?? Number(dm.MeasuredLength), (pa.X + pb.X) / 2 - 36, (pa.Y + pb.Y) / 2 - 10, 9.5, Muted, 72, mono: true, align: TextAlignment.Center);
+        }
+        foreach (var tn in texts)
+        {
+            var pt = Map(Project3(new Point3(tn.Position.X, tn.Position.Y, 0), active, center3, perspDist));
+            Caption(dc, tn.Content, pt.X, pt.Y, 10.5, Text, 120, mono: false);
+        }
+        foreach (var bi in blocks)
+        {
+            var pt = Map(Project3(new Point3(bi.Position.X, bi.Position.Y, 0), active, center3, perspDist));
+            dc.DrawEllipse(null, new Pen(Gold, 1.5), pt, 5, 5);
+            Caption(dc, bi.BlockName, pt.X + 7, pt.Y, 9.5, Gold, 80, mono: true);
+        }
 
         if (!has3d && dotPts.Count <= 40)
             foreach (var p in dotPts.Distinct()) dc.DrawEllipse(Board, new Pen(Green, 1.7), Map(p), 3.7, 3.7);

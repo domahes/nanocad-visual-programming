@@ -10,7 +10,15 @@
 | Плагин nanoCAD 1.0.0 | SDK `NC_SDK_RU_26.0.7714.4962.8915.zip`, x64 | DLL собрана по SDK. Живая приёмка `R01`–`R04` пройдена (`4/4 PASS`) |
 | nanoCAD 26 `26.0.7714.4962` | Отдельный процесс некоммерческой редакции | Подтверждены `NETLOAD`, `NVPDIAG3D` (9/9 проб OK), `NVPSYNC` 2D с `1× Ctrl+Z`, MCP HTTP + `NVPAPPLY` 3D/BIM (с дедупликацией `requestId`), `NVPTESTROLLBACK`, `NVPPREVIEW`/`NVPCLEAR` (`DBMOD` без изменений) |
 | MSBuild | Проекты `.csproj` для .NET 6 | Полного SDK в текущей среде нет. Этот путь сборки не проверен |
-| Другие версии nanoCAD, коммерческий BIM/IFC | — | Совместимость 1.0.0 не проверена |
+| Другие версии nanoCAD, коммерческий BIM/IFC | — | Некоммерческая платформа 26.0.7714.4962 проверена с `Graph.NanoCad.Bim.dll` (`NVPBIMDIAG`: `MULTICAD=AVAILABLE (mapimgd)`, `BIM_ACCESS=UNAVAILABLE`, `IFC_TYPE=UNAVAILABLE`); коммерческий BIM/Конструкции/Инженерия не проверены |
+
+## Дополнения `v1.6` (инженерная библиотека, таблицы и BIM-адаптер)
+
+| Компонент | Конфигурация | Статус |
+| --- | --- | --- |
+| Объекты DWG `v1.6` | `Spline`, `Arc3D`, `SolidOp3D` (`Union`/`Subtract`/`Intersect`/`Loft`/`Sweep`), `Text` (`DBText`), `MText`, `DimensionAligned`, `Hatch` (`ANSI31`), `BlockInsert` (с атрибутами) | Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 36592`): `created=7, uniqueHandles=7`, `1× Ctrl+Z` подтверждён |
+| Обмен таблицами | `CSV` (RFC-4180), `JSON` (`{columns, rows}`), OpenXML `XLSX` (`TableExchange` и CLI `table-export`/`table-import`) | Круговой тест `CSV`/`JSON`/`XLSX` OK; политика L2 (отказ без `--approve` / вне `allowedRoots`) подтверждена |
+| Опциональный адаптер `Graph.NanoCad.Bim.dll` | Отдельная x64-сборка (`mapimgd.dll`, `mapibasetypes.dll`, `imapimgd.dll`), не влияет на `Graph.NanoCad.dll` | `NETLOAD` + `NVPBIMDIAG` OK: `7` сборок (`hostAecBaseMgd`, `hostAeccDbMgd`, `hostAecExtMgd`, `mapimgd`, `McBimUI`), `MULTICAD=AVAILABLE (mapimgd)`, `BIM_ACCESS=UNAVAILABLE`, `IFC_TYPE=UNAVAILABLE`, `nvpBim=2` после синхронизации |
 
 ## Форматы данных
 

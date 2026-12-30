@@ -125,16 +125,21 @@
 
 ---
 
-### `v1.6` · Инженерная библиотека узлов и нативный BIM/IFC
+### `v1.6` · Инженерная библиотека узлов и нативный BIM/IFC — **выполнено**
 
-- **Пакет `1.6.1` — Расширенная геометрия и оформление:**
-  - Сплайны, 3D-дуги, операции `Loft`/`Sweep`, булевы операции для `Solid3d` (`Union`, `Subtract`, `Intersect`).
-  - Узлы оформления: `Text`, `MText`, размеры, штриховки, вставка блоков и чтение/запись атрибутов.
-- **Пакет `1.6.2` — Таблицы и спецификации:**
-  - Импорт/экспорт `CSV`, `JSON` и `XLSX` с явным подтверждением пути (политика L2), генерация спецификаций и BIM-ведомостей.
-- **Пакет `1.6.3` — Нативный адаптер `Graph.NanoCad.Bim`:**
-  - Выделение опциональной сборки для работы с MultiCAD/BIM/IFC-сущностями (без загрязнения базового `Graph.NanoCad.dll`).
-  - Живая проверка на коммерческой редакции nanoCAD (BIM/Конструкции/Инженерия) и обновление `docs/compatibility-matrix.md`.
+- **Реализовано:**
+  - 17 новых узлов (`77 → 94`): `Spline`, `Arc3D`, `Loft`, `Sweep`, `SolidUnion`, `SolidSubtract`, `SolidIntersect`, `Text` («Текст DWG»), `MText`, `DimensionAligned`, `Hatch`, `BlockInsert`, `BlockSetAttr`, `BlockGetAttr`, `TableFromBim`, `TableToCsv`, `TableFromCsv` в [EngineeringGeometry.cs](../src/Graph.Core/EngineeringGeometry.cs), [GeometryTypes.cs](../src/Graph.Core/GeometryTypes.cs), [NodeCatalog.cs](../src/Graph.Core/NodeCatalog.cs) и [GraphEngine.cs](../src/Graph.Core/GraphEngine.cs).
+  - Обмен таблицами и спецификациями `CSV`/`JSON`/OpenXML `XLSX` с политикой L2 (`approval_required`, `access_denied`, CLI `table-export --approve` и `table-import`) в [TableExchange.cs](../src/Graph.Editing/TableExchange.cs) и [Program.cs](../src/Graph.Cli/Program.cs).
+  - Расширение контракта [CadBindingModel.cs](../src/Graph.CadBridge/CadBindingModel.cs) / [CadBridgeProtocol.cs](../src/Graph.CadBridge/CadBridgeProtocol.cs), создание нативных DWG-объектов и временного предпросмотра в [CadPlan.cs](../src/Graph.NanoCad/CadPlan.cs), [CadSyncEngine.cs](../src/Graph.NanoCad/CadSyncEngine.cs), [CadTransientPreview.cs](../src/Graph.NanoCad/CadTransientPreview.cs) и отображение в WPF ([Ui.cs](../src/Graph.Editor.Wpf/Ui.cs), [Projection.cs](../src/Graph.Editor.Wpf/Projection.cs), [CadLivePreviewController.cs](../src/Graph.Editor.Wpf/CadLivePreviewController.cs)).
+  - Изолированная опциональная сборка [Graph.NanoCad.Bim.dll](../src/Graph.NanoCad.Bim/BimAdapterCommands.cs) (`NVPBIMDIAG`, `NVPBIMEXPORT`) без добавления MultiCAD-ссылок в базовый `Graph.NanoCad.dll`; сборка добавлена в [build-local.ps1](../tools/build-local.ps1).
+- **Проверки:** `artifacts/v1.6` (Release, 0 предупреждений, отдельная `Graph.NanoCad.Bim.dll`), **11/11 наборов, 211/211 проверок** (`Graph.Tests`: `35/35`, `Graph.Cli.Tests`: `7/7`, `Graph.Editing.Tests`: `26/26`, `Graph.Editor.Wpf.Tests`: `69/69`, `Graph.Release.Tests`: `9/9`).
+- **Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 36592`, `nvp-cad-bridge-v1`):**
+  - `NETLOAD` `Graph.NanoCad.dll` и `Graph.NanoCad.Bim.dll` — ОК.
+  - `NVPBIMDIAG` до синхронизации: `MULTICAD=AVAILABLE (mapimgd)`, `BIM_ACCESS=UNAVAILABLE`, `IFC_TYPE=UNAVAILABLE`, `DWG: total=0, nvpBim=0, nativeAecOrMc=0`.
+  - `HumanLocal` sync 7 новых типов (`Spline`, `SolidOp3D`/`Subtract`+BIM, `Text`, `MText`, `DimensionAligned`, `Hatch` `ANSI31`, `BlockInsert` `MARK=K1`+BIM): `created=7, uniqueHandles=7` (`536`, `538`, `53B`, `53C`, `53D`, `53E`, `542`).
+  - `NVPBIMDIAG` после синхронизации: `DWG: total=7, nvpBim=2, nativeAecOrMc=0`; `1× Ctrl+Z` — ОК.
+  - CLI `table-export`/`table-import` (`.csv`, `.json`, `.xlsx`): `l2Blocked=True, roundTripOk=True`.
+  - `NVPLIVESYNCSTOP`, `NVPBRIDGESTOP`, процесс закрыт (`V16_LIVE_VERIFY_PASS=True`). Подробности — в [матрице совместимости](compatibility-matrix.md).
 
 ---
 
@@ -168,4 +173,4 @@
 
 ## 6. Следующий шаг
 
-**Фаза A (`v1.1`–`v1.3`), `v1.4` и `v1.5` завершены** и подтверждены живыми прогонами в nanoCAD `26.0.7714.4962`. Следующий шаг — **`v1.6` · Инженерная библиотека узлов и нативный BIM/IFC**.
+**Фаза A (`v1.1`–`v1.3`) и этапы `v1.4`–`v1.6` завершены** и подтверждены живыми прогонами в nanoCAD `26.0.7714.4962`. Следующий (финальный) шаг — **`v2.0` · Встроенный хостинг в nanoCAD и экосистема пакетов**.

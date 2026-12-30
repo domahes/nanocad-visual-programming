@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Windows.Threading;
 using Graph.CadBridge;
@@ -76,6 +77,31 @@ internal static class CadTransientPreview
             items.Add(new CadPreviewEntity("Extrusion3D",
                 Points: pts, Closed: true, Elevation: e.Elevation, Height: e.Height));
         }
+        foreach (var sp in plan.Splines)
+            items.Add(new CadPreviewEntity("Spline",
+                Points: sp.ControlPoints.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(), Closed: sp.Closed));
+        foreach (var a3 in plan.Arcs3D)
+            items.Add(new CadPreviewEntity("Arc3D",
+                Points3: a3.SamplePoints(24).Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray()));
+        foreach (var so in plan.Solids3D)
+            items.Add(new CadPreviewEntity("SolidOp3D",
+                BoundsMin3: new CadPoint3(so.BoundsMin.X, so.BoundsMin.Y, so.BoundsMin.Z),
+                BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z)));
+        foreach (var tn in plan.Texts)
+            items.Add(new CadPreviewEntity("Text",
+                Start: new CadPoint2(tn.Position.X, tn.Position.Y),
+                Text: tn.Content, TextHeight: tn.Height, RotationDeg: tn.RotationDeg));
+        foreach (var dm in plan.Dimensions)
+            items.Add(new CadPreviewEntity("DimensionAligned",
+                Start: new CadPoint2(dm.Start.X, dm.Start.Y),
+                End: new CadPoint2(dm.End.X, dm.End.Y)));
+        foreach (var h in plan.Hatches)
+            items.Add(new CadPreviewEntity("Hatch",
+                Points: h.Boundary.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(), Closed: true));
+        foreach (var bi in plan.Blocks)
+            items.Add(new CadPreviewEntity("BlockInsert",
+                Start: new CadPoint2(bi.Position.X, bi.Position.Y),
+                BlockName: bi.BlockName));
         return Show(doc, docId, items, colorIndex, leaseMs: 0);
     }
 
@@ -254,6 +280,48 @@ internal static class CadTransientPreview
             case "Extrusion3D" when item.Points is { Count: >= 3 } && item.Elevation.HasValue && item.Height is > 0:
                 entity = CadSyncEngine.CreateExtrusionSolid(null, new CadSyncEntity("", "Extrusion3D", "0",
                     Points: item.Points, Closed: true, Elevation: item.Elevation, Height: item.Height));
+                break;
+            case "Spline" when item.Points is { Count: >= 2 }:
+                var spts = new Point3dCollection();
+                foreach (var p in item.Points) spts.Add(ToWorld(p));
+                if (item.Closed && item.Points.Count >= 3) spts.Add(ToWorld(item.Points[0]));
+                entity = new Spline(spts, Math.Min(3, spts.Count - 1), 0.0);
+                break;
+            case "Arc3D" when item.Points3 is { Count: >= 2 }:
+                var a3pts = new Point3dCollection();
+                foreach (var p in item.Points3) a3pts.Add(new Point3d(p.X, p.Y, p.Z));
+                entity = new Polyline3d(Poly3dType.SimplePoly, a3pts, false);
+                break;
+            case "SolidOp3D" when item.BoundsMin3 != null && item.BoundsMax3 != null:
+                var mn = item.BoundsMin3;
+                var mx = item.BoundsMax3;
+                entity = CadSyncEngine.CreateBoxSolid(null, new CadSyncEntity("", "Box3D", "0",
+                    Origin3: mn,
+                    Width: Math.Max(0.01, mx.X - mn.X),
+                    Depth: Math.Max(0.01, mx.Y - mn.Y),
+                    Height: Math.Max(0.01, mx.Z - mn.Z)));
+                break;
+            case "Text" when item.Start != null:
+                entity = new DBText
+                {
+                    Position = ToWorld(item.Start),
+                    TextString = item.Text ?? "",
+                    Height = Math.Max(0.1, item.TextHeight ?? 2.5),
+                    Rotation = (item.RotationDeg ?? 0) * Math.PI / 180.0
+                };
+                break;
+            case "DimensionAligned" when item.Start != null && item.End != null:
+                entity = new Line(ToWorld(item.Start), ToWorld(item.End));
+                break;
+            case "Hatch" when item.Points is { Count: >= 2 }:
+                var hpl = new Teigha.DatabaseServices.Polyline(item.Points.Count) { Normal = Vector3d.ZAxis, Elevation = 0 };
+                for (int i = 0; i < item.Points.Count; i++)
+                    hpl.AddVertexAt(i, new Point2d(item.Points[i].X, item.Points[i].Y), 0, 0, 0);
+                hpl.Closed = true;
+                entity = hpl;
+                break;
+            case "BlockInsert" when item.Start != null:
+                entity = new Circle(ToWorld(item.Start), Vector3d.ZAxis, 1.0);
                 break;
         }
         if (entity != null) entity.ColorIndex = aci;

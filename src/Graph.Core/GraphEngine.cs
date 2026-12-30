@@ -36,9 +36,17 @@ public sealed record GraphResult(
     public IReadOnlyList<Polyline3> Polylines3D { get; init; } = Array.Empty<Polyline3>();
     public IReadOnlyList<Box3> Boxes3D { get; init; } = Array.Empty<Box3>();
     public IReadOnlyList<Extrusion3> Extrusions3D { get; init; } = Array.Empty<Extrusion3>();
+    public IReadOnlyList<Spline2> Splines { get; init; } = Array.Empty<Spline2>();
+    public IReadOnlyList<Arc3> Arcs3D { get; init; } = Array.Empty<Arc3>();
+    public IReadOnlyList<SolidOp3> Solids3D { get; init; } = Array.Empty<SolidOp3>();
+    public IReadOnlyList<TextNote2> Texts { get; init; } = Array.Empty<TextNote2>();
+    public IReadOnlyList<Dimension2> Dimensions { get; init; } = Array.Empty<Dimension2>();
+    public IReadOnlyList<Hatch2> Hatches { get; init; } = Array.Empty<Hatch2>();
+    public IReadOnlyList<BlockInsert2> Blocks { get; init; } = Array.Empty<BlockInsert2>();
     public IReadOnlyList<string> Outputs { get; init; } = Array.Empty<string>();
-    public bool Has3D => Lines3D.Count > 0 || Polylines3D.Count > 0 || Boxes3D.Count > 0 || Extrusions3D.Count > 0;
-    public double TotalVolume => Boxes3D.Sum(b => b.Volume) + Extrusions3D.Sum(e => e.Volume);
+    public bool Has3D => Lines3D.Count > 0 || Polylines3D.Count > 0 || Boxes3D.Count > 0 || Extrusions3D.Count > 0
+        || Arcs3D.Count > 0 || Solids3D.Count > 0;
+    public double TotalVolume => Boxes3D.Sum(b => b.Volume) + Extrusions3D.Sum(e => e.Volume) + Solids3D.Sum(s => s.Volume);
 }
 
 /// <summary>Thread-safe content-addressed cache for unchanged graph subtrees across evaluations.</summary>
@@ -211,6 +219,13 @@ public static class GraphEngine
         var polylines3 = new List<Polyline3>();
         var boxes3 = new List<Box3>();
         var extrusions3 = new List<Extrusion3>();
+        var splines = new List<Spline2>();
+        var arcs3 = new List<Arc3>();
+        var solids3 = new List<SolidOp3>();
+        var texts = new List<TextNote2>();
+        var dimensions = new List<Dimension2>();
+        var hatches = new List<Hatch2>();
+        var blocks = new List<BlockInsert2>();
 
         foreach (string outId in graph.Outputs)
         {
@@ -226,6 +241,13 @@ public static class GraphEngine
                     case Polyline3 p3: polylines3.Add(p3); break;
                     case Box3 b: boxes3.Add(b); break;
                     case Extrusion3 e: extrusions3.Add(e); break;
+                    case Spline2 sp: splines.Add(sp); break;
+                    case Arc3 a3: arcs3.Add(a3); break;
+                    case SolidOp3 so: solids3.Add(so); break;
+                    case TextNote2 tn: texts.Add(tn); break;
+                    case Dimension2 dm: dimensions.Add(dm); break;
+                    case Hatch2 h: hatches.Add(h); break;
+                    case BlockInsert2 bi: blocks.Add(bi); break;
                 }
             }
         }
@@ -243,6 +265,13 @@ public static class GraphEngine
             Polylines3D = polylines3.AsReadOnly(),
             Boxes3D = boxes3.AsReadOnly(),
             Extrusions3D = extrusions3.AsReadOnly(),
+            Splines = splines.AsReadOnly(),
+            Arcs3D = arcs3.AsReadOnly(),
+            Solids3D = solids3.AsReadOnly(),
+            Texts = texts.AsReadOnly(),
+            Dimensions = dimensions.AsReadOnly(),
+            Hatches = hatches.AsReadOnly(),
+            Blocks = blocks.AsReadOnly(),
             Outputs = graph.Outputs.AsReadOnly()
         };
 
@@ -347,6 +376,9 @@ public static class GraphEngine
         "Point" or "Line" or "Circle" or "Arc" or "Polyline" or "LineChain" or "LineZip" or "CircleAtPoints" or "TotalLength" or
         "Move" or "Rotate" or "Scale" or "Mirror" or "ArrayLinear" or "ArrayRadial" or
         "Point3D" or "Points3DZip" or "Line3D" or "Polyline3D" or "Box3D" or "Extrude" or "Move3D" or "ArrayLinear3D" or
+        "Spline" or "Arc3D" or "Loft" or "Sweep" or "SolidUnion" or "SolidSubtract" or "SolidIntersect" or
+        "Text" or "MText" or "DimensionAligned" or "Hatch" or "BlockInsert" or "BlockSetAttr" or "BlockGetAttr" or
+        "TableFromBim" or "TableToCsv" or "TableFromCsv" or
         "BimElement" or "TotalVolume" or "BimTakeoff" or
         "SelectEntity" or "SelectEntitiesByLayer" or "GetEntityGeometry" or "GetEntityProps" or "GetBimProperty" or "FilterByLayer" or "FilterByBim" or
         "NumberSlider" or "IntegerSlider" or "Toggle" or "LayerPicker" or "Dropdown" or "CodeBlock" or "Formula" => true,
@@ -489,6 +521,27 @@ public static class GraphEngine
             "Extrude" => MakeExtrude(id, Any("profile"), Num("height"), Num("elevation")),
             "Move3D" => GeometryOps.TransformGeometry3D(Any("geometry"), id, Num("dx"), Num("dy"), Num("dz")),
             "ArrayLinear3D" => MakeArrayLinear3D(id, Any("geometry"), Num("dx"), Num("dy"), Num("dz"), Num("count")),
+            "Spline" => MakeSpline(id, PtList("points"), Bool("closed")),
+            "Arc3D" => MakeArc3D(id, Pt3("start"), Pt3("mid"), Pt3("end")),
+            "Loft" => SolidOps.MakeLoft(id, Any("profileA"), Any("profileB"), Num("elevationA"), Num("elevationB")),
+            "Sweep" => SolidOps.MakeSweep(id, Any("profile"), Any("path")),
+            "SolidUnion" => SolidOps.MakeBoolean(id, SolidOpKind.Union, Any("a"), Any("b")),
+            "SolidSubtract" => SolidOps.MakeBoolean(id, SolidOpKind.Subtract, Any("a"), Any("b")),
+            "SolidIntersect" => SolidOps.MakeBoolean(id, SolidOpKind.Intersect, Any("a"), Any("b")),
+
+            // Оформление
+            "Text" => MakeText(id, Pt("position"), Str("text"), Num("height"), Num("rotationDeg"), multiline: false, width: 0),
+            "MText" => MakeText(id, Pt("position"), Str("text"), Num("height"), rotationDeg: 0, multiline: true, width: Num("width")),
+            "DimensionAligned" => MakeDimension(id, Pt("start"), Pt("end"), Num("offset"), Str("textOverride")),
+            "Hatch" => MakeHatch(id, Any("boundary"), Str("pattern"), Num("scale")),
+            "BlockInsert" => MakeBlockInsert(id, Str("name"), Pt("position"), Num("scale"), Num("rotationDeg")),
+            "BlockSetAttr" => SetBlockAttribute(id, Any("block"), Str("tag"), Str("value")),
+            "BlockGetAttr" => GetBlockAttribute(id, Any("block"), Str("tag")),
+
+            // Таблицы
+            "TableFromBim" => CoreTableOps.TableFromBim(Any("geometry"), id),
+            "TableToCsv" => CoreTableOps.TableToCsv(Str("tableJson"), id),
+            "TableFromCsv" => CoreTableOps.TableFromCsv(Str("csv"), id),
 
             // BIM
             "BimElement" => MakeBimElement(id, Any("geometry"), Str("category"), Str("mark"), Str("material"), Str("level"), Str("layer")),
@@ -817,6 +870,76 @@ public static class GraphEngine
         return all.AsReadOnly();
     }
 
+    private static Spline2 MakeSpline(string id, IReadOnlyList<Point2> pts, bool closed)
+    {
+        if (pts.Count < (closed ? 3 : 2))
+            throw new GraphException($"Сплайн «{id}» требует минимум {(closed ? 3 : 2)} точки.", "invalid_geometry", id, "points");
+        return new Spline2(id, pts, closed, Degree: 3);
+    }
+
+    private static Arc3 MakeArc3D(string id, Point3 start, Point3 mid, Point3 end)
+    {
+        var arc = new Arc3(id, start, mid, end);
+        if (!arc.TryComputeCircle(out _, out _, out _, out _))
+            throw new GraphException($"Точки 3D-дуги «{id}» коллинеарны или совпадают.", "invalid_geometry", id);
+        return arc;
+    }
+
+    private static TextNote2 MakeText(string id, Point2 pos, string content, double height, double rotationDeg, bool multiline, double width)
+    {
+        if (!double.IsFinite(height) || height <= 0)
+            throw new GraphException($"Высота текста «{id}» должна быть больше 0.", "invalid_dimension", id, "height");
+        return new TextNote2(id, pos, content ?? "", height, rotationDeg, multiline, Math.Max(0, width));
+    }
+
+    private static Dimension2 MakeDimension(string id, Point2 start, Point2 end, double offset, string textOverride)
+    {
+        if (start == end)
+            throw new GraphException($"Размер «{id}» требует две различные точки.", "zero_length", id);
+        string? ov = string.IsNullOrEmpty(textOverride) ? null : textOverride;
+        return new Dimension2(id, start, end, offset, ov);
+    }
+
+    private static Hatch2 MakeHatch(string id, object boundary, string pattern, double scale)
+    {
+        if (!double.IsFinite(scale) || scale <= 0)
+            throw new GraphException($"Масштаб штриховки «{id}» должен быть больше 0.", "invalid_dimension", id, "scale");
+        var (pts, _, bim) = SolidOps.ExtractClosedProfile(boundary, id, "boundary");
+        string pat = string.IsNullOrWhiteSpace(pattern) ? "ANSI31" : pattern.Trim().ToUpperInvariant();
+        return new Hatch2(id, pts, pat, scale, 0, bim);
+    }
+
+    private static BlockInsert2 MakeBlockInsert(string id, string name, Point2 pos, double scale, double rotationDeg)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new GraphException($"Имя блока «{id}» не должно быть пустым.", "invalid_geometry", id, "name");
+        if (!double.IsFinite(scale) || scale <= 0)
+            throw new GraphException($"Масштаб блока «{id}» должен быть больше 0.", "invalid_dimension", id, "scale");
+        return new BlockInsert2(id, name.Trim(), pos, scale, rotationDeg);
+    }
+
+    private static BlockInsert2 SetBlockAttribute(string id, object blockObj, string tag, string value)
+    {
+        if (string.IsNullOrWhiteSpace(tag))
+            throw new GraphException($"Тег атрибута в «{id}» не должен быть пустым.", "invalid_geometry", id, "tag");
+        var items = GeometryOps.FlattenGeometry(blockObj, id);
+        if (items.Count != 1 || items[0] is not BlockInsert2 blk)
+            throw new GraphException($"Вход «{id}.block» ожидает вставку блока (BlockInsert).", "type_mismatch", id, "block");
+        var attrs = new Dictionary<string, string>(blk.Attributes, StringComparer.OrdinalIgnoreCase)
+        {
+            [tag.Trim()] = value ?? ""
+        };
+        return blk with { Id = id, Attributes = new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(attrs) };
+    }
+
+    private static string GetBlockAttribute(string id, object blockObj, string tag)
+    {
+        var items = GeometryOps.FlattenGeometry(blockObj, id);
+        if (items.Count != 1 || items[0] is not BlockInsert2 blk)
+            throw new GraphException($"Вход «{id}.block» ожидает вставку блока (BlockInsert).", "type_mismatch", id, "block");
+        return blk.Attributes.TryGetValue(tag?.Trim() ?? "", out string? val) ? val : "";
+    }
+
     private static IReadOnlyList<object> MakeBimElement(
         string id, object geom, string category, string mark, string material, string level, string layer)
     {
@@ -838,7 +961,9 @@ public static class GraphEngine
         Polyline2 => "Polyline",
         Segment3 => "Line3D",
         Polyline3 => "Polyline3D",
-        Box3 or Extrusion3 => "Solid3D",
+        Box3 or Extrusion3 or SolidOp3 => "Solid3D",
+        Spline2 or TextNote2 or Dimension2 or Hatch2 or BlockInsert2 => "Geometry",
+        Arc3 => "Line3D",
         CadEntityData => "CadEntity",
         IReadOnlyList<CadEntityData> => "CadEntityList",
         IReadOnlyList<double> => "NumberList",

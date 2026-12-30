@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net6.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <LangVersion>10</LangVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(NanoCadSdkDir)' != ''">
+    <DefineConstants>$(DefineConstants);NANOCAD_SDK</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(NanoCadSdkDir)' != ''">
+    <Reference Include="hostmgd">
+      <HintPath>$(NanoCadSdkDir)/hostmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="hostdbmgd">
+      <HintPath>$(NanoCadSdkDir)/hostdbmgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="mapimgd">
+      <HintPath>$(NanoCadSdkDir)/mapimgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="mapibasetypes">
+      <HintPath>$(NanoCadSdkDir)/mapibasetypes.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="imapimgd">
+      <HintPath>$(NanoCadSdkDir)/imapimgd.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

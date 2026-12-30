@@ -182,6 +182,10 @@ public static class NodeCatalog
             Constraints: Rules("Радиус должен быть больше 0")),
         new("TotalLength", "Суммарная длина", "Геометрия", "Общая длина геометрического объекта или списка.", "Number",
             PortsOf(P("geometry", "Geometry", "Геометрия или список"))),
+        new("Spline", "Сплайн", "Геометрия", "Гладкая сплайновая кривая по контрольным точкам.", "Geometry",
+            PortsOf(P("points", "PointList", "Контрольные точки"), P("closed", "Boolean", "Замкнутый")),
+            IsOutputCandidate: true,
+            Constraints: Rules("Минимум 2 точки (3 для замкнутого)")),
 
         // Преобразования (6)
         new("Move", "Перенос", "Преобразования", "Сдвигает геометрию на вектор (dx, dy).", "GeometryList",
@@ -283,6 +287,87 @@ public static class NodeCatalog
                 P("count", "Number", "Количество копий")),
             IsOutputCandidate: true,
             Constraints: Rules("count — целое число от 1 до 4096")),
+        new("Arc3D", "Дуга 3D", "3D-геометрия", "Пространственная дуга по трём точкам.", "Line3D",
+            PortsOf(
+                P("start", "Point3", "Начальная точка"),
+                P("mid", "Point3", "Промежуточная точка"),
+                P("end", "Point3", "Конечная точка")),
+            IsOutputCandidate: true),
+        new("Loft", "Лофт 3D", "3D-геометрия", "Твердотельный переход между двумя замкнутыми контурами по высоте.", "Solid3D",
+            PortsOf(
+                P("profileA", "Geometry", "Нижний замкнутый контур"),
+                P("profileB", "Geometry", "Верхний замкнутый контур"),
+                P("elevationA", "Number", "Отметка Z контура A"),
+                P("elevationB", "Number", "Отметка Z контура B")),
+            IsOutputCandidate: true),
+        new("Sweep", "Вытягивание по пути", "3D-геометрия", "Вытягивает замкнутый 2D-контур вдоль 3D-кривой.", "Solid3D",
+            PortsOf(
+                P("profile", "Geometry", "Замкнутый 2D-контур"),
+                P("path", "Geometry", "Направляющая кривая")),
+            IsOutputCandidate: true),
+        new("SolidUnion", "Объединение тел", "3D-геометрия", "Булево объединение двух 3D-тел (Solid3d Union).", "Solid3D",
+            PortsOf(P("a", "Geometry", "Тело A"), P("b", "Geometry", "Тело B")),
+            IsOutputCandidate: true),
+        new("SolidSubtract", "Вычитание тел", "3D-геометрия", "Булево вычитание тела B из тела A (Solid3d Subtract).", "Solid3D",
+            PortsOf(P("a", "Geometry", "Тело A"), P("b", "Geometry", "Вычитаемое тело B")),
+            IsOutputCandidate: true),
+        new("SolidIntersect", "Пересечение тел", "3D-геометрия", "Булево пересечение двух 3D-тел (Solid3d Intersect).", "Solid3D",
+            PortsOf(P("a", "Geometry", "Тело A"), P("b", "Geometry", "Тело B")),
+            IsOutputCandidate: true),
+
+        // Оформление (7)
+        new("Text", "Текст DWG", "Оформление", "Однострочная текстовая подпись DWG (DBText).", "Geometry",
+            PortsOf(
+                P("position", "Point", "Точка вставки"),
+                P("text", "String", "Текст"),
+                P("height", "Number", "Высота текста (> 0)"),
+                P("rotationDeg", "Number", "Поворот, град")),
+            IsOutputCandidate: true),
+        new("MText", "Многострочный текст", "Оформление", "Многострочная выноска/примечание DWG (MText).", "Geometry",
+            PortsOf(
+                P("position", "Point", "Точка вставки"),
+                P("text", "String", "Текст"),
+                P("height", "Number", "Высота текста (> 0)"),
+                P("width", "Number", "Ширина столбца")),
+            IsOutputCandidate: true),
+        new("DimensionAligned", "Размер выровненный", "Оформление", "Выровненный линейный размер DWG (AlignedDimension).", "Geometry",
+            PortsOf(
+                P("start", "Point", "Первая точка размера"),
+                P("end", "Point", "Вторая точка размера"),
+                P("offset", "Number", "Вынос размерной линии"),
+                P("textOverride", "String", "Переопределение текста (или пусто)")),
+            IsOutputCandidate: true),
+        new("Hatch", "Штриховка", "Оформление", "Штриховка замкнутого контура DWG (Hatch).", "Geometry",
+            PortsOf(
+                P("boundary", "Geometry", "Замкнутый контур (Polyline или Circle)"),
+                P("pattern", "String", "Образец штриховки (ANSI31, SOLID)"),
+                P("scale", "Number", "Масштаб штриховки (> 0)")),
+            IsOutputCandidate: true),
+        new("BlockInsert", "Вставка блока", "Оформление", "Создаёт/вставляет блок DWG с атрибутами.", "Geometry",
+            PortsOf(
+                P("name", "String", "Имя блока"),
+                P("position", "Point", "Точка вставки"),
+                P("scale", "Number", "Масштаб (> 0)"),
+                P("rotationDeg", "Number", "Поворот, град")),
+            IsOutputCandidate: true),
+        new("BlockSetAttr", "Задать атрибут блока", "Оформление", "Записывает значение атрибута в объект вставки блока.", "Geometry",
+            PortsOf(
+                P("block", "Geometry", "Вставка блока"),
+                P("tag", "String", "Имя атрибута (TAG)"),
+                P("value", "String", "Значение атрибута")),
+            IsOutputCandidate: true),
+        new("BlockGetAttr", "Читать атрибут блока", "Оформление", "Читает значение атрибута из вставки блока.", "String",
+            PortsOf(
+                P("block", "Geometry", "Вставка блока"),
+                P("tag", "String", "Имя атрибута (TAG)"))),
+
+        // Таблицы (3)
+        new("TableFromBim", "Таблица из BIM", "Таблицы", "Формирует табличный JSON спецификации по BIM-метаданным геометрии.", "String",
+            PortsOf(P("geometry", "Geometry", "Геометрия или список"))),
+        new("TableToCsv", "Таблица в CSV", "Таблицы", "Преобразует табличный JSON ({columns, rows}) в RFC-4180 CSV.", "String",
+            PortsOf(P("tableJson", "String", "Табличный JSON"))),
+        new("TableFromCsv", "CSV в таблицу", "Таблицы", "Разбирает CSV-текст в табличный JSON ({columns, rows}).", "String",
+            PortsOf(P("csv", "String", "Текст CSV"))),
 
         // BIM (3)
         new("BimElement", "BIM-элемент", "BIM", "Назначает геометрии BIM-метаданные (категория, марка, материал, уровень, слой).", "BimElement",

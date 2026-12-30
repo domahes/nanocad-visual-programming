@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Xml.Linq;
@@ -24,6 +26,7 @@ internal static class Program
             ("Дуги по часовой стрелке и на полный оборот", Arcs),
             ("Замкнутая полилиния и вырожденные границы", Polylines),
             ("Экранирование строковых значений в XML", Labels),
+            ("CLI table-export/table-import (CSV, JSON, XLSX) и блокировка L2", TableCliRoundTrip),
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -134,5 +137,48 @@ internal static class Program
     private static void Check(bool ok, string reason)
     {
         if (!ok) throw new InvalidOperationException(reason);
+    }
+
+    private static void TableCliRoundTrip()
+    {
+        string cliDll = Path.Combine(AppContext.BaseDirectory, "Graph.Cli.dll");
+        string dir = Path.Combine(Path.GetTempPath(), $"nvp_cli_tbl_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string csv = Path.Combine(dir, "spec.csv");
+            string json = Path.Combine(dir, "spec.json");
+            string xlsx = Path.Combine(dir, "spec.xlsx");
+
+            // Without --approve must fail (L2).
+            var denied = RunCli(cliDll, "table-export", "examples/3d/frame-2floor.json", "--out", csv, "--root", dir);
+            Check(denied.ExitCode == 1, $"Expected L2 denial exit=1, got {denied.ExitCode}: {denied.Stderr}");
+            Check(!File.Exists(csv), "File should not be written without --approve");
+
+            foreach (string outPath in new[] { csv, json, xlsx })
+            {
+                var exp = RunCli(cliDll, "table-export", "examples/3d/frame-2floor.json", "--out", outPath, "--root", dir, "--approve");
+                Check(exp.ExitCode == 0, $"Export failed for {outPath}: {exp.Stderr}");
+                var imp = RunCli(cliDll, "table-import", outPath, "--root", dir);
+                Check(imp.ExitCode == 0 && imp.Stdout.Contains("\"Category\"") && imp.Stdout.Contains("\"Volume\""),
+                    $"Import failed for {outPath}: {imp.Stderr} {imp.Stdout}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) RunCli(string dll, params string[] args)
+    {
+        var psi = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        psi.ArgumentList.Add(dll);
+        foreach (string a in args) psi.ArgumentList.Add(a);
+        using var proc = Process.Start(psi)!;
+        string stdout = proc.StandardOutput.ReadToEnd();
+        string stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit(15000);
+        return (proc.ExitCode, stdout, stderr);
     }
 }

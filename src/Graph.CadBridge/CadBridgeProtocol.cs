@@ -164,7 +164,16 @@ public sealed record CadPreviewEntity(
     double? Width = null,
     double? Depth = null,
     double? Height = null,
-    double? Elevation = null);
+    double? Elevation = null,
+    string? Text = null,
+    double? TextHeight = null,
+    double? RotationDeg = null,
+    double? DimOffset = null,
+    string? Pattern = null,
+    double? PatternScale = null,
+    string? BlockName = null,
+    CadPoint3? BoundsMin3 = null,
+    CadPoint3? BoundsMax3 = null);
 
 public sealed record CadPreviewShowParams(
     string? ExpectedDocumentId,

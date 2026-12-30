@@ -216,14 +216,72 @@ internal sealed class CadLivePreviewController : IDisposable
             list.Add(new CadSyncEntity(e.Id, "Extrusion3D", LayerOf(e.Bim),
                 Points: e.Profile.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
                 Closed: true, Elevation: e.Elevation, Height: e.Height, Bim: ToCadBim(e.Bim)));
+        foreach (var sp in result.Splines)
+            list.Add(new CadSyncEntity(sp.Id, "Spline", LayerOf(sp.Bim),
+                Points: sp.ControlPoints.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                Closed: sp.Closed, Bim: ToCadBim(sp.Bim)));
+        foreach (var a3 in result.Arcs3D)
+            list.Add(new CadSyncEntity(a3.Id, "Arc3D", LayerOf(a3.Bim),
+                Points3: a3.SamplePoints(24).Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray(),
+                Closed: false, Bim: ToCadBim(a3.Bim)));
+        foreach (var so in result.Solids3D)
+            list.Add(ToSyncSolid(so, LayerOf(so.Bim)));
+        foreach (var tn in result.Texts)
+            list.Add(new CadSyncEntity(tn.Id, tn.IsMultiline ? "MText" : "Text", LayerOf(tn.Bim),
+                Start: new CadPoint2(tn.Position.X, tn.Position.Y),
+                Width: tn.Width, Bim: ToCadBim(tn.Bim),
+                Text: tn.Content, TextHeight: tn.Height, RotationDeg: tn.RotationDeg));
+        foreach (var dm in result.Dimensions)
+            list.Add(new CadSyncEntity(dm.Id, "DimensionAligned", LayerOf(dm.Bim),
+                Start: new CadPoint2(dm.Start.X, dm.Start.Y),
+                End: new CadPoint2(dm.End.X, dm.End.Y),
+                Bim: ToCadBim(dm.Bim), Text: dm.TextOverride, DimOffset: dm.Offset));
+        foreach (var h in result.Hatches)
+            list.Add(new CadSyncEntity(h.Id, "Hatch", LayerOf(h.Bim),
+                Points: h.Boundary.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                Closed: true, Bim: ToCadBim(h.Bim), Pattern: h.Pattern, PatternScale: h.Scale));
+        foreach (var bi in result.Blocks)
+            list.Add(new CadSyncEntity(bi.Id, "BlockInsert", LayerOf(bi.Bim),
+                Start: new CadPoint2(bi.Position.X, bi.Position.Y),
+                Bim: ToCadBim(bi.Bim), RotationDeg: bi.RotationDeg, PatternScale: bi.Scale,
+                BlockName: bi.BlockName,
+                Attributes: bi.Attributes.Count > 0 ? new Dictionary<string, string>(bi.Attributes, StringComparer.OrdinalIgnoreCase) : null));
         return list;
+    }
+
+    private static CadSyncEntity ToSyncSolid(SolidOp3 so, string layer)
+    {
+        var ops = new List<CadSyncEntity>();
+        foreach (var op in so.Operands)
+        {
+            if (op is Box3 b)
+                ops.Add(new CadSyncEntity(b.Id, "Box3D", layer,
+                    Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                    Width: b.Width, Depth: b.Depth, Height: b.Height));
+            else if (op is Extrusion3 e)
+                ops.Add(new CadSyncEntity(e.Id, "Extrusion3D", layer,
+                    Points: e.Profile.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                    Closed: true, Elevation: e.Elevation, Height: e.Height));
+            else if (op is SolidOp3 sub)
+                ops.Add(ToSyncSolid(sub, layer));
+        }
+        return new CadSyncEntity(so.Id, "SolidOp3D", layer,
+            Points: so.ProfileA?.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+            Closed: true, Elevation: so.ElevationA, Height: Math.Abs(so.ElevationB - so.ElevationA),
+            Bim: so.Bim == null ? null : new CadBimMetadata(so.Bim.Category, so.Bim.Mark, so.Bim.Material, so.Bim.Level),
+            SolidOp: so.Operation.ToString(),
+            BoundsMin3: new CadPoint3(so.BoundsMin.X, so.BoundsMin.Y, so.BoundsMin.Z),
+            BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z),
+            Operands: ops.Count > 0 ? ops : null);
     }
 
     public static IReadOnlyList<CadPreviewEntity> ToPreviewEntities(GraphResult? result)
     {
         if (result == null) return Array.Empty<CadPreviewEntity>();
         int total = result.Lines.Count + result.Circles.Count + result.Arcs.Count + result.Polylines.Count +
-                    result.Lines3D.Count + result.Polylines3D.Count + result.Boxes3D.Count + result.Extrusions3D.Count;
+                    result.Lines3D.Count + result.Polylines3D.Count + result.Boxes3D.Count + result.Extrusions3D.Count +
+                    result.Splines.Count + result.Arcs3D.Count + result.Solids3D.Count +
+                    result.Texts.Count + result.Dimensions.Count + result.Hatches.Count + result.Blocks.Count;
         if (total == 0) return Array.Empty<CadPreviewEntity>();
 
         var list = new List<CadPreviewEntity>(total);
@@ -261,6 +319,30 @@ internal sealed class CadLivePreviewController : IDisposable
             list.Add(new CadPreviewEntity("Extrusion3D",
                 Points: e.Profile.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
                 Closed: true, Elevation: e.Elevation, Height: e.Height));
+        foreach (var sp in result.Splines)
+            list.Add(new CadPreviewEntity("Spline",
+                Points: sp.ControlPoints.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(), Closed: sp.Closed));
+        foreach (var a3 in result.Arcs3D)
+            list.Add(new CadPreviewEntity("Arc3D",
+                Points3: a3.SamplePoints(24).Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray()));
+        foreach (var so in result.Solids3D)
+            list.Add(new CadPreviewEntity("SolidOp3D",
+                BoundsMin3: new CadPoint3(so.BoundsMin.X, so.BoundsMin.Y, so.BoundsMin.Z),
+                BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z)));
+        foreach (var tn in result.Texts)
+            list.Add(new CadPreviewEntity("Text",
+                Start: new CadPoint2(tn.Position.X, tn.Position.Y),
+                Text: tn.Content, TextHeight: tn.Height, RotationDeg: tn.RotationDeg));
+        foreach (var dm in result.Dimensions)
+            list.Add(new CadPreviewEntity("DimensionAligned",
+                Start: new CadPoint2(dm.Start.X, dm.Start.Y),
+                End: new CadPoint2(dm.End.X, dm.End.Y)));
+        foreach (var h in result.Hatches)
+            list.Add(new CadPreviewEntity("Hatch",
+                Points: h.Boundary.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(), Closed: true));
+        foreach (var bi in result.Blocks)
+            list.Add(new CadPreviewEntity("BlockInsert",
+                Start: new CadPoint2(bi.Position.X, bi.Position.Y), BlockName: bi.BlockName));
         return list;
     }
 

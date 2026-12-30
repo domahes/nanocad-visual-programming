@@ -57,6 +57,7 @@ internal static class Program
             ("CAD-узлы v1.2 и выборочная инвалидация кэша при смене ревизии снимка", CadNodesAndCache),
             ("CodeBlock, Formula и узлы-контролы v1.4", CodeBlockAndControls),
             ("Вложенные списки, Lacing (Auto/Shortest/Longest/CrossProduct), List@Level и узлы списков v1.5", NestedListsAndLacing),
+            ("Инженерная геометрия, 3D-операции, оформление и таблицы v1.6", EngineeringAndDraftingV16),
         };
 
         int failed = 0;
@@ -107,7 +108,7 @@ internal static class Program
 
     private static void CatalogMetadata()
     {
-        Check(NodeCatalog.All.Count == 77);
+        Check(NodeCatalog.All.Count == 94);
         var point = NodeCatalog.Describe("Point");
         Check(point.Category == "Геометрия" && point.DisplayName == "Точка");
         Check(NodeCatalog.InputType("Point", "x") == "Number");
@@ -121,7 +122,7 @@ internal static class Program
         var root = doc.RootElement;
         Check(root.GetProperty("schemaVersion").GetInt32() == 1);
         var nodes = root.GetProperty("nodes");
-        Check(nodes.GetArrayLength() == 77);
+        Check(nodes.GetArrayLength() == 94);
         var line = nodes.EnumerateArray().Single(n => n.GetProperty("type").GetString() == "Line");
         var inputs = line.GetProperty("inputs").EnumerateArray().ToList();
         Check(inputs.Count == 2 &&
@@ -460,6 +461,79 @@ internal static class Program
             var r = GraphEngine.Load(ex);
             Check(r.Lines.Count + r.Circles.Count + r.Arcs.Count + r.Polylines.Count + r.Lines3D.Count + r.Polylines3D.Count + r.Boxes3D.Count + r.Extrusions3D.Count > 0);
         }
+    }
+
+    private static void EngineeringAndDraftingV16()
+    {
+        string json = @"{
+          ""version"": 1,
+          ""nodes"": [
+            { ""id"": ""n0"", ""type"": ""Number"", ""value"": 0 },
+            { ""id"": ""n2"", ""type"": ""Number"", ""value"": 2 },
+            { ""id"": ""n4"", ""type"": ""Number"", ""value"": 4 },
+            { ""id"": ""n5"", ""type"": ""Number"", ""value"": 5 },
+            { ""id"": ""n10"", ""type"": ""Number"", ""value"": 10 },
+            { ""id"": ""n20"", ""type"": ""Number"", ""value"": 20 },
+            { ""id"": ""fFalse"", ""type"": ""Boolean"", ""value"": false },
+            { ""id"": ""sTxt"", ""type"": ""String"", ""value"": ""Колонна К1"" },
+            { ""id"": ""sPat"", ""type"": ""String"", ""value"": ""ANSI31"" },
+            { ""id"": ""sBlk"", ""type"": ""String"", ""value"": ""COL_MARK"" },
+            { ""id"": ""sTag"", ""type"": ""String"", ""value"": ""MARK"" },
+            { ""id"": ""sVal"", ""type"": ""String"", ""value"": ""K1"" },
+            { ""id"": ""sEmpty"", ""type"": ""String"", ""value"": """" },
+            { ""id"": ""sCat"", ""type"": ""String"", ""value"": ""Column"" },
+            { ""id"": ""sMat"", ""type"": ""String"", ""value"": ""Concrete B25"" },
+            { ""id"": ""sLvl"", ""type"": ""String"", ""value"": ""L1"" },
+            { ""id"": ""sLyr"", ""type"": ""String"", ""value"": ""BIM_Columns"" },
+            { ""id"": ""p0"", ""type"": ""Point"", ""inputs"": { ""x"": ""n0"", ""y"": ""n0"" } },
+            { ""id"": ""p1"", ""type"": ""Point"", ""inputs"": { ""x"": ""n10"", ""y"": ""n5"" } },
+            { ""id"": ""p2"", ""type"": ""Point"", ""inputs"": { ""x"": ""n20"", ""y"": ""n0"" } },
+            { ""id"": ""xs"", ""type"": ""CodeBlock"", ""value"": ""[0, 10, 20]"" },
+            { ""id"": ""ys"", ""type"": ""CodeBlock"", ""value"": ""[0, 5, 0]"" },
+            { ""id"": ""spts"", ""type"": ""PointsZip"", ""inputs"": { ""xs"": ""xs"", ""ys"": ""ys"" } },
+            { ""id"": ""sp"", ""type"": ""Spline"", ""inputs"": { ""points"": ""spts"", ""closed"": ""fFalse"" } },
+            { ""id"": ""q0"", ""type"": ""Point3D"", ""inputs"": { ""x"": ""n0"", ""y"": ""n0"", ""z"": ""n0"" } },
+            { ""id"": ""q1"", ""type"": ""Point3D"", ""inputs"": { ""x"": ""n5"", ""y"": ""n0"", ""z"": ""n5"" } },
+            { ""id"": ""q2"", ""type"": ""Point3D"", ""inputs"": { ""x"": ""n10"", ""y"": ""n0"", ""z"": ""n0"" } },
+            { ""id"": ""a3"", ""type"": ""Arc3D"", ""inputs"": { ""start"": ""q0"", ""mid"": ""q1"", ""end"": ""q2"" } },
+            { ""id"": ""cA"", ""type"": ""Circle"", ""inputs"": { ""center"": ""p0"", ""radius"": ""n4"" } },
+            { ""id"": ""cB"", ""type"": ""Circle"", ""inputs"": { ""center"": ""p0"", ""radius"": ""n2"" } },
+            { ""id"": ""lft"", ""type"": ""Loft"", ""inputs"": { ""profileA"": ""cA"", ""profileB"": ""cB"", ""elevationA"": ""n0"", ""elevationB"": ""n10"" } },
+            { ""id"": ""l3"", ""type"": ""Line3D"", ""inputs"": { ""start"": ""q0"", ""end"": ""q2"" } },
+            { ""id"": ""swp"", ""type"": ""Sweep"", ""inputs"": { ""profile"": ""cB"", ""path"": ""l3"" } },
+            { ""id"": ""bA"", ""type"": ""Box3D"", ""inputs"": { ""origin"": ""q0"", ""width"": ""n10"", ""depth"": ""n10"", ""height"": ""n10"" } },
+            { ""id"": ""qOff"", ""type"": ""Point3D"", ""inputs"": { ""x"": ""n5"", ""y"": ""n0"", ""z"": ""n0"" } },
+            { ""id"": ""bB"", ""type"": ""Box3D"", ""inputs"": { ""origin"": ""qOff"", ""width"": ""n10"", ""depth"": ""n10"", ""height"": ""n10"" } },
+            { ""id"": ""sUn"", ""type"": ""SolidUnion"", ""inputs"": { ""a"": ""bA"", ""b"": ""bB"" } },
+            { ""id"": ""sSb"", ""type"": ""SolidSubtract"", ""inputs"": { ""a"": ""bA"", ""b"": ""bB"" } },
+            { ""id"": ""sIn"", ""type"": ""SolidIntersect"", ""inputs"": { ""a"": ""bA"", ""b"": ""bB"" } },
+            { ""id"": ""bimSub"", ""type"": ""BimElement"", ""inputs"": { ""geometry"": ""sSb"", ""category"": ""sCat"", ""mark"": ""sVal"", ""material"": ""sMat"", ""level"": ""sLvl"", ""layer"": ""sLyr"" } },
+            { ""id"": ""tx"", ""type"": ""Text"", ""inputs"": { ""position"": ""p0"", ""text"": ""sTxt"", ""height"": ""n2"", ""rotationDeg"": ""n0"" } },
+            { ""id"": ""mtx"", ""type"": ""MText"", ""inputs"": { ""position"": ""p2"", ""text"": ""sTxt"", ""height"": ""n2"", ""width"": ""n20"" } },
+            { ""id"": ""dm"", ""type"": ""DimensionAligned"", ""inputs"": { ""start"": ""p0"", ""end"": ""p2"", ""offset"": ""n5"", ""textOverride"": ""sEmpty"" } },
+            { ""id"": ""ht"", ""type"": ""Hatch"", ""inputs"": { ""boundary"": ""cA"", ""pattern"": ""sPat"", ""scale"": ""n2"" } },
+            { ""id"": ""bi"", ""type"": ""BlockInsert"", ""inputs"": { ""name"": ""sBlk"", ""position"": ""p1"", ""scale"": ""n2"", ""rotationDeg"": ""n0"" } },
+            { ""id"": ""bs"", ""type"": ""BlockSetAttr"", ""inputs"": { ""block"": ""bi"", ""tag"": ""sTag"", ""value"": ""sVal"" } },
+            { ""id"": ""bg"", ""type"": ""BlockGetAttr"", ""inputs"": { ""block"": ""bs"", ""tag"": ""sTag"" } },
+            { ""id"": ""tb"", ""type"": ""TableFromBim"", ""inputs"": { ""geometry"": ""bimSub"" } },
+            { ""id"": ""csv"", ""type"": ""TableToCsv"", ""inputs"": { ""tableJson"": ""tb"" } },
+            { ""id"": ""tb2"", ""type"": ""TableFromCsv"", ""inputs"": { ""csv"": ""csv"" } }
+          ],
+          ""outputs"": [""sp"", ""a3"", ""lft"", ""swp"", ""sUn"", ""bimSub"", ""sIn"", ""tx"", ""mtx"", ""dm"", ""ht"", ""bs""]
+        }";
+        var res = GraphEngine.Evaluate(json);
+        Check(res.Splines.Count == 1 && res.Splines[0].ApproximateLength() > 20);
+        Check(res.Arcs3D.Count == 1 && res.Arcs3D[0].Length() > 14);
+        Check(res.Solids3D.Count == 5);
+        Check(Math.Abs(res.Solids3D.Single(s => s.Operation == SolidOpKind.Union).Volume - 1500.0) < 1e-6);
+        Check(Math.Abs(res.Solids3D.Single(s => s.Operation == SolidOpKind.Subtract).Volume - 500.0) < 1e-6);
+        Check(Math.Abs(res.Solids3D.Single(s => s.Operation == SolidOpKind.Intersect).Volume - 500.0) < 1e-6);
+        Check(res.Texts.Count == 2 && res.Dimensions.Count == 1 && res.Hatches.Count == 1 && res.Blocks.Count == 1);
+        Check((string)res.Nodes.Single(n => n.Id == "bg").Value! == "K1");
+        string csv = (string)res.Nodes.Single(n => n.Id == "csv").Value!;
+        Check(csv.Contains("Category,Mark,Material,Level,Layer,Count,Length,Volume") && csv.Contains("Column,K1,Concrete B25"));
+        string tb2 = (string)res.Nodes.Single(n => n.Id == "tb2").Value!;
+        Check(tb2.Contains("\"Column\"") && tb2.Contains("\"500\""));
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

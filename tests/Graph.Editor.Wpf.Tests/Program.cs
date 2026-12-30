@@ -584,6 +584,50 @@ internal static class Program
                 listWs.Graph.Result!.Circles.Count == 6
                 && watchTrees.Count == 1
                 && watchTrees[0].Items.Count == 3);
+
+            // v1.6: engineering + drafting entities render cleanly in WPF Projection
+            string v16Path = Path.Combine(folder.FullName, "v16-engineering.json");
+            File.WriteAllText(v16Path, @"{
+              ""version"": 1,
+              ""nodes"": [
+                { ""id"": ""n0"", ""type"": ""Number"", ""value"": 0 },
+                { ""id"": ""n5"", ""type"": ""Number"", ""value"": 5 },
+                { ""id"": ""n10"", ""type"": ""Number"", ""value"": 10 },
+                { ""id"": ""n20"", ""type"": ""Number"", ""value"": 20 },
+                { ""id"": ""fF"", ""type"": ""Boolean"", ""value"": false },
+                { ""id"": ""sT"", ""type"": ""String"", ""value"": ""К1"" },
+                { ""id"": ""sP"", ""type"": ""String"", ""value"": ""ANSI31"" },
+                { ""id"": ""sB"", ""type"": ""String"", ""value"": ""TAG_COL"" },
+                { ""id"": ""sE"", ""type"": ""String"", ""value"": """" },
+                { ""id"": ""xs"", ""type"": ""CodeBlock"", ""value"": ""[0, 10, 20]"" },
+                { ""id"": ""ys"", ""type"": ""CodeBlock"", ""value"": ""[0, 6, 0]"" },
+                { ""id"": ""pts"", ""type"": ""PointsZip"", ""inputs"": { ""xs"": ""xs"", ""ys"": ""ys"" } },
+                { ""id"": ""sp"", ""type"": ""Spline"", ""inputs"": { ""points"": ""pts"", ""closed"": ""fF"" } },
+                { ""id"": ""p0"", ""type"": ""Point"", ""inputs"": { ""x"": ""n0"", ""y"": ""n0"" } },
+                { ""id"": ""p1"", ""type"": ""Point"", ""inputs"": { ""x"": ""n20"", ""y"": ""n0"" } },
+                { ""id"": ""ci"", ""type"": ""Circle"", ""inputs"": { ""center"": ""p0"", ""radius"": ""n5"" } },
+                { ""id"": ""ha"", ""type"": ""Hatch"", ""inputs"": { ""boundary"": ""ci"", ""pattern"": ""sP"", ""scale"": ""n5"" } },
+                { ""id"": ""dm"", ""type"": ""DimensionAligned"", ""inputs"": { ""start"": ""p0"", ""end"": ""p1"", ""offset"": ""n5"", ""textOverride"": ""sE"" } },
+                { ""id"": ""tx"", ""type"": ""Text"", ""inputs"": { ""position"": ""p0"", ""text"": ""sT"", ""height"": ""n5"", ""rotationDeg"": ""n0"" } },
+                { ""id"": ""bi"", ""type"": ""BlockInsert"", ""inputs"": { ""name"": ""sB"", ""position"": ""p1"", ""scale"": ""n5"", ""rotationDeg"": ""n0"" } },
+                { ""id"": ""q0"", ""type"": ""Point3D"", ""inputs"": { ""x"": ""n0"", ""y"": ""n0"", ""z"": ""n0"" } },
+                { ""id"": ""q1"", ""type"": ""Point3D"", ""inputs"": { ""x"": ""n5"", ""y"": ""n0"", ""z"": ""n0"" } },
+                { ""id"": ""b1"", ""type"": ""Box3D"", ""inputs"": { ""origin"": ""q0"", ""width"": ""n10"", ""depth"": ""n10"", ""height"": ""n10"" } },
+                { ""id"": ""b2"", ""type"": ""Box3D"", ""inputs"": { ""origin"": ""q1"", ""width"": ""n10"", ""depth"": ""n10"", ""height"": ""n10"" } },
+                { ""id"": ""sb"", ""type"": ""SolidSubtract"", ""inputs"": { ""a"": ""b1"", ""b"": ""b2"" } }
+              ],
+              ""outputs"": [""sp"", ""ha"", ""dm"", ""tx"", ""bi"", ""sb""]
+            }");
+            var v16Ws = Workspace.Open(v16Path);
+            var v16View = new EditorView(v16Ws);
+            Render(v16View, folder, "v16-engineering", 1280, 760);
+            Check("WPF v1.6: рендер Spline, Hatch, DimensionAligned, Text, BlockInsert и SolidSubtract",
+                v16Ws.Graph.Result!.Splines.Count == 1
+                && v16Ws.Graph.Result.Hatches.Count == 1
+                && v16Ws.Graph.Result.Dimensions.Count == 1
+                && v16Ws.Graph.Result.Texts.Count == 1
+                && v16Ws.Graph.Result.Blocks.Count == 1
+                && v16Ws.Graph.Result.Solids3D.Count == 1);
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

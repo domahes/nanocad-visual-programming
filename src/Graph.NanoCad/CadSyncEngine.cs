@@ -120,7 +120,77 @@ internal static class CadSyncEngine
                 Elevation: e.Elevation,
                 Height: e.Height,
                 Bim: ToCadBim(e.Bim)));
+        foreach (var sp in plan.Splines)
+            list.Add(new CadSyncEntity(sp.Id, "Spline", LayerOf(sp.Bim, layer),
+                Points: sp.ControlPoints.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                Closed: sp.Closed,
+                Bim: ToCadBim(sp.Bim)));
+        foreach (var a3 in plan.Arcs3D)
+            list.Add(new CadSyncEntity(a3.Id, "Arc3D", LayerOf(a3.Bim, layer),
+                Points3: a3.SamplePoints(24).Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray(),
+                Closed: false,
+                Bim: ToCadBim(a3.Bim)));
+        foreach (var so in plan.Solids3D)
+            list.Add(ToSyncSolid(so, LayerOf(so.Bim, layer)));
+        foreach (var tn in plan.Texts)
+            list.Add(new CadSyncEntity(tn.Id, tn.IsMultiline ? "MText" : "Text", LayerOf(tn.Bim, layer),
+                Start: new CadPoint2(tn.Position.X, tn.Position.Y),
+                Width: tn.Width,
+                Bim: ToCadBim(tn.Bim),
+                Text: tn.Content,
+                TextHeight: tn.Height,
+                RotationDeg: tn.RotationDeg));
+        foreach (var dm in plan.Dimensions)
+            list.Add(new CadSyncEntity(dm.Id, "DimensionAligned", LayerOf(dm.Bim, layer),
+                Start: new CadPoint2(dm.Start.X, dm.Start.Y),
+                End: new CadPoint2(dm.End.X, dm.End.Y),
+                Bim: ToCadBim(dm.Bim),
+                Text: dm.TextOverride,
+                DimOffset: dm.Offset));
+        foreach (var h in plan.Hatches)
+            list.Add(new CadSyncEntity(h.Id, "Hatch", LayerOf(h.Bim, layer),
+                Points: h.Boundary.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                Closed: true,
+                Bim: ToCadBim(h.Bim),
+                Pattern: h.Pattern,
+                PatternScale: h.Scale));
+        foreach (var bi in plan.Blocks)
+            list.Add(new CadSyncEntity(bi.Id, "BlockInsert", LayerOf(bi.Bim, layer),
+                Start: new CadPoint2(bi.Position.X, bi.Position.Y),
+                Bim: ToCadBim(bi.Bim),
+                RotationDeg: bi.RotationDeg,
+                PatternScale: bi.Scale,
+                BlockName: bi.BlockName,
+                Attributes: bi.Attributes.Count > 0 ? new Dictionary<string, string>(bi.Attributes, StringComparer.OrdinalIgnoreCase) : null));
         return list;
+    }
+
+    internal static CadSyncEntity ToSyncSolid(SolidOp3 so, string layer)
+    {
+        var ops = new List<CadSyncEntity>();
+        foreach (var op in so.Operands)
+        {
+            if (op is Box3 b)
+                ops.Add(new CadSyncEntity(b.Id, "Box3D", layer,
+                    Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                    Width: b.Width, Depth: b.Depth, Height: b.Height));
+            else if (op is Extrusion3 e)
+                ops.Add(new CadSyncEntity(e.Id, "Extrusion3D", layer,
+                    Points: e.Profile.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                    Closed: true, Elevation: e.Elevation, Height: e.Height));
+            else if (op is SolidOp3 sub)
+                ops.Add(ToSyncSolid(sub, layer));
+        }
+        return new CadSyncEntity(so.Id, "SolidOp3D", layer,
+            Points: so.ProfileA?.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+            Closed: true,
+            Elevation: so.ElevationA,
+            Height: Math.Abs(so.ElevationB - so.ElevationA),
+            Bim: so.Bim == null ? null : new CadBimMetadata(so.Bim.Category, so.Bim.Mark, so.Bim.Material, so.Bim.Level),
+            SolidOp: so.Operation.ToString(),
+            BoundsMin3: new CadPoint3(so.BoundsMin.X, so.BoundsMin.Y, so.BoundsMin.Z),
+            BoundsMax3: new CadPoint3(so.BoundsMax.X, so.BoundsMax.Y, so.BoundsMax.Z),
+            Operands: ops.Count > 0 ? ops : null);
     }
 
     public static CadChangePlan Plan(
@@ -206,9 +276,13 @@ internal static class CadSyncEngine
             {
                 string layerName = string.IsNullOrWhiteSpace(change.Target.Layer) ? "0" : change.Target.Layer;
                 EnsureLayerExists(db, tr, layerName);
-                var createdEntity = CreateEntity(db, change.Target, layerName);
-                model.AppendEntity(createdEntity);
-                tr.AddNewlyCreatedDBObject(createdEntity, true);
+                var createdEntity = CreateEntity(db, tr, model, change.Target, layerName);
+                if (createdEntity.Database == null || createdEntity.ObjectId.IsNull)
+                {
+                    model.AppendEntity(createdEntity);
+                    tr.AddNewlyCreatedDBObject(createdEntity, true);
+                }
+                AttachBlockAttributes(createdEntity, tr, change.Target);
                 if (NeedsBimRecord(change.Target))
                     EntityBimRecord.WriteInTransaction(createdEntity, tr, new EntityBimRecord(change.Target.Type, change.Target.Bim));
                 string handle = createdEntity.Handle.ToString();
@@ -270,7 +344,7 @@ internal static class CadSyncEngine
     }
 
     private static bool NeedsBimRecord(CadSyncEntity e) =>
-        e.Bim != null || e.Type is "Line3D" or "Polyline3D" or "Box3D" or "Extrusion3D";
+        e.Bim != null || e.Type is "Line3D" or "Polyline3D" or "Box3D" or "Extrusion3D" or "Arc3D" or "SolidOp3D" or "BlockInsert";
 
     private static void EnsureLayerExists(Database db, Transaction tr, string layerName)
     {
@@ -313,9 +387,13 @@ internal static class CadSyncEngine
             existing.Erase(true);
         }
 
-        var replacement = CreateEntity(db, target, layerName);
-        model.AppendEntity(replacement);
-        tr.AddNewlyCreatedDBObject(replacement, true);
+        var replacement = CreateEntity(db, tr, model, target, layerName);
+        if (replacement.Database == null || replacement.ObjectId.IsNull)
+        {
+            model.AppendEntity(replacement);
+            tr.AddNewlyCreatedDBObject(replacement, true);
+        }
+        AttachBlockAttributes(replacement, tr, target);
         if (NeedsBimRecord(target))
             EntityBimRecord.WriteInTransaction(replacement, tr, new EntityBimRecord(target.Type, target.Bim));
         return replacement.Handle.ToString();
@@ -377,7 +455,7 @@ internal static class CadSyncEngine
         }
     }
 
-    private static Entity CreateEntity(Database db, CadSyncEntity target, string layerName)
+    private static Entity CreateEntity(Database db, Transaction tr, BlockTableRecord model, CadSyncEntity target, string layerName)
     {
         Entity entity = target.Type switch
         {
@@ -394,17 +472,201 @@ internal static class CadSyncEngine
                 BuildPolyline(target),
             "Polyline3D" when target.Points3 is { Count: >= 2 } =>
                 BuildPolyline3d(target),
+            "Arc3D" when target.Points3 is { Count: >= 2 } =>
+                BuildPolyline3d(target),
+            "Spline" when target.Points is { Count: >= 2 } =>
+                BuildSpline(target),
             "Box3D" when target.Origin3 != null && target.Width is > 0 && target.Depth is > 0 && target.Height is > 0 =>
                 CreateBoxSolid(db, target),
             "Extrusion3D" when target.Points is { Count: >= 3 } && target.Elevation.HasValue && target.Height is > 0 =>
                 CreateExtrusionSolid(db, target),
+            "SolidOp3D" =>
+                CreateSolidOp(db, target),
+            "Text" when target.Start != null =>
+                BuildDbText(target),
+            "MText" when target.Start != null =>
+                BuildMText(target),
+            "DimensionAligned" when target.Start != null && target.End != null =>
+                BuildAlignedDim(db, target),
+            "Hatch" when target.Points is { Count: >= 3 } =>
+                BuildHatch(db, target),
+            "BlockInsert" when target.Start != null && !string.IsNullOrWhiteSpace(target.BlockName) =>
+                BuildBlockReference(db, tr, target),
             _ => throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest,
                 $"Unsupported or invalid sync entity '{target.OutputId}' ({target.Type}).")
         };
-        if (entity is not Solid3d) entity.SetDatabaseDefaults(db);
+        if (entity is not Solid3d && entity is not BlockReference && entity is not Teigha.DatabaseServices.Hatch)
+            entity.SetDatabaseDefaults(db);
         entity.Layer = layerName;
         return entity;
     }
+
+    private static Entity BuildSpline(CadSyncEntity target)
+    {
+        var pts = new Point3dCollection();
+        foreach (var p in target.Points!) pts.Add(ToWorld(p));
+        if (target.Closed && target.Points.Count >= 3)
+            pts.Add(ToWorld(target.Points[0]));
+        return new Spline(pts, Math.Min(3, pts.Count - 1), 0.0);
+    }
+
+    private static Entity BuildDbText(CadSyncEntity target)
+    {
+        var txt = new DBText
+        {
+            Position = ToWorld(target.Start!),
+            TextString = target.Text ?? "",
+            Height = Math.Max(0.1, target.TextHeight ?? 2.5),
+            Rotation = (target.RotationDeg ?? 0) * Math.PI / 180.0
+        };
+        return txt;
+    }
+
+    private static Entity BuildMText(CadSyncEntity target)
+    {
+        var mtxt = new MText
+        {
+            Location = ToWorld(target.Start!),
+            Contents = target.Text ?? "",
+            TextHeight = Math.Max(0.1, target.TextHeight ?? 2.5),
+            Width = Math.Max(0, target.Width ?? 0)
+        };
+        return mtxt;
+    }
+
+    private static Entity BuildAlignedDim(Database db, CadSyncEntity target)
+    {
+        var a = ToWorld(target.Start!);
+        var b = ToWorld(target.End!);
+        var dir = b - a;
+        var perp = dir.Length > 1e-9 ? new Vector3d(-dir.Y, dir.X, 0).GetNormal() : Vector3d.YAxis;
+        var dimPt = a + dir * 0.5 + perp * (target.DimOffset ?? 10.0);
+        return new AlignedDimension(a, b, dimPt, target.Text ?? "", db.Dimstyle);
+    }
+
+    private static Entity BuildHatch(Database db, CadSyncEntity target)
+    {
+        var hatch = new Teigha.DatabaseServices.Hatch();
+        hatch.SetDatabaseDefaults(db);
+        string pat = string.IsNullOrWhiteSpace(target.Pattern) ? "ANSI31" : target.Pattern!;
+        hatch.SetHatchPattern(HatchPatternType.PreDefined, pat);
+        if (!string.Equals(pat, "SOLID", StringComparison.OrdinalIgnoreCase))
+            hatch.PatternScale = Math.Max(0.01, target.PatternScale ?? 1.0);
+        var pts = new Point2dCollection();
+        var bulges = new DoubleCollection();
+        foreach (var p in target.Points!)
+        {
+            pts.Add(new Point2d(p.X, p.Y));
+            bulges.Add(0.0);
+        }
+        pts.Add(new Point2d(target.Points[0].X, target.Points[0].Y));
+        bulges.Add(0.0);
+        hatch.AppendLoop(HatchLoopTypes.External, pts, bulges);
+        hatch.EvaluateHatch(true);
+        return hatch;
+    }
+
+    private static Entity BuildBlockReference(Database db, Transaction tr, CadSyncEntity target)
+    {
+        var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+        string name = target.BlockName!.Trim();
+        ObjectId btrId;
+        if (bt.Has(name))
+        {
+            btrId = bt[name];
+        }
+        else
+        {
+            bt.UpgradeOpen();
+            var btr = new BlockTableRecord { Name = name, Origin = Point3d.Origin };
+            btrId = bt.Add(btr);
+            tr.AddNewlyCreatedDBObject(btr, true);
+            var marker = new Circle(Point3d.Origin, Vector3d.ZAxis, 1.0);
+            marker.SetDatabaseDefaults(db);
+            btr.AppendEntity(marker);
+            tr.AddNewlyCreatedDBObject(marker, true);
+            if (target.Attributes != null)
+            {
+                double yOff = 1.5;
+                foreach (var kv in target.Attributes)
+                {
+                    var attDef = new AttributeDefinition(new Point3d(1.5, yOff, 0), kv.Value ?? "", kv.Key, kv.Key, db.Textstyle)
+                    {
+                        Height = 1.5
+                    };
+                    btr.AppendEntity(attDef);
+                    tr.AddNewlyCreatedDBObject(attDef, true);
+                    yOff += 2.0;
+                }
+            }
+        }
+        var br = new BlockReference(ToWorld(target.Start!), btrId)
+        {
+            Rotation = (target.RotationDeg ?? 0) * Math.PI / 180.0
+        };
+        double sc = Math.Max(0.001, target.PatternScale ?? 1.0);
+        br.ScaleFactors = new Scale3d(sc, sc, sc);
+        br.SetDatabaseDefaults(db);
+        return br;
+    }
+
+    private static void AttachBlockAttributes(Entity created, Transaction tr, CadSyncEntity target)
+    {
+        if (created is not BlockReference br || target.Attributes == null || target.Attributes.Count == 0) return;
+        if (tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) is not BlockTableRecord btr) return;
+        foreach (ObjectId id in btr)
+        {
+            if (tr.GetObject(id, OpenMode.ForRead) is AttributeDefinition ad && !ad.Constant)
+            {
+                using var ar = new AttributeReference();
+                ar.SetAttributeFromBlock(ad, br.BlockTransform);
+                if (target.Attributes.TryGetValue(ad.Tag, out string? val))
+                    ar.TextString = val ?? "";
+                br.AttributeCollection.AppendAttribute(ar);
+                tr.AddNewlyCreatedDBObject(ar, true);
+            }
+        }
+    }
+
+    internal static Solid3d CreateSolidOp(Database? db, CadSyncEntity target)
+    {
+        if (target.Operands is { Count: 2 } ops &&
+            target.SolidOp is "Union" or "Subtract" or "Intersect")
+        {
+            try
+            {
+                var sa = BuildOperandSolid(db, ops[0]);
+                using var sb = BuildOperandSolid(db, ops[1]);
+                var opType = target.SolidOp switch
+                {
+                    "Union" => BooleanOperationType.BoolUnite,
+                    "Subtract" => BooleanOperationType.BoolSubtract,
+                    _ => BooleanOperationType.BoolIntersect
+                };
+                sa.BooleanOperation(opType, sb);
+                return sa;
+            }
+            catch
+            {
+                // Fallback to exact AABB solid if host solid kernel rejects degenerate operand.
+            }
+        }
+        var min = target.BoundsMin3 ?? new CadPoint3(0, 0, 0);
+        var max = target.BoundsMax3 ?? new CadPoint3(min.X + 1, min.Y + 1, min.Z + 1);
+        return CreateBoxSolid(db, new CadSyncEntity(target.OutputId, "Box3D", target.Layer,
+            Origin3: min,
+            Width: Math.Max(0.01, max.X - min.X),
+            Depth: Math.Max(0.01, max.Y - min.Y),
+            Height: Math.Max(0.01, max.Z - min.Z)));
+    }
+
+    private static Solid3d BuildOperandSolid(Database? db, CadSyncEntity op) => op.Type switch
+    {
+        "Box3D" => CreateBoxSolid(db, op),
+        "Extrusion3D" => CreateExtrusionSolid(db, op),
+        "SolidOp3D" => CreateSolidOp(db, op),
+        _ => throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest, $"Unsupported solid operand '{op.Type}'.")
+    };
 
     internal static Solid3d CreateBoxSolid(Database? db, CadSyncEntity target)
     {

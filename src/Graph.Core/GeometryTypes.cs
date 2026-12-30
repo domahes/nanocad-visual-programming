@@ -173,7 +173,10 @@ public static class GeometryOps
         Polyline2 p => PolylineLength(p),
         Segment3 s3 => Distance3(s3.Start, s3.End),
         Polyline3 p3 => Polyline3Length(p3),
-        Box3 or Extrusion3 => 0.0,
+        Spline2 sp => sp.ApproximateLength(),
+        Arc3 a3 => a3.Length(),
+        Dimension2 dm => dm.MeasuredLength,
+        Box3 or Extrusion3 or SolidOp3 or TextNote2 or Hatch2 or BlockInsert2 => 0.0,
         IReadOnlyList<object> list => list.Sum(Length),
         _ => throw new GraphException("Ожидался геометрический объект.", "type_mismatch")
     };
@@ -182,7 +185,9 @@ public static class GeometryOps
     {
         Box3 b => b.Volume,
         Extrusion3 e => e.Volume,
-        Segment or Circle2 or Arc2 or Polyline2 or Segment3 or Polyline3 => 0.0,
+        SolidOp3 so => so.Volume,
+        Segment or Circle2 or Arc2 or Polyline2 or Segment3 or Polyline3
+            or Spline2 or Arc3 or TextNote2 or Dimension2 or Hatch2 or BlockInsert2 => 0.0,
         IReadOnlyList<object> list => list.Sum(Volume),
         _ => throw new GraphException("Ожидался геометрический объект.", "type_mismatch")
     };
@@ -197,6 +202,13 @@ public static class GeometryOps
         Polyline3 p3 => p3.Bim,
         Box3 b => b.Bim,
         Extrusion3 e => e.Bim,
+        Spline2 sp => sp.Bim,
+        Arc3 a3 => a3.Bim,
+        SolidOp3 so => so.Bim,
+        TextNote2 tn => tn.Bim,
+        Dimension2 dm => dm.Bim,
+        Hatch2 h => h.Bim,
+        BlockInsert2 bi => bi.Bim,
         _ => null
     };
 
@@ -259,7 +271,8 @@ public static class GeometryOps
         {
             switch (item)
             {
-                case Segment or Circle2 or Arc2 or Polyline2 or Segment3 or Polyline3 or Box3 or Extrusion3:
+                case Segment or Circle2 or Arc2 or Polyline2 or Segment3 or Polyline3 or Box3 or Extrusion3
+                    or Spline2 or Arc3 or SolidOp3 or TextNote2 or Dimension2 or Hatch2 or BlockInsert2:
                     output.Add(item);
                     break;
                 case IReadOnlyList<object> list:
@@ -289,6 +302,13 @@ public static class GeometryOps
                 Polyline3 p3 => p3 with { Id = id, Bim = bim },
                 Box3 b => b with { Id = id, Bim = bim },
                 Extrusion3 e => e with { Id = id, Bim = bim },
+                Spline2 sp => sp with { Id = id, Bim = bim },
+                Arc3 a3 => a3 with { Id = id, Bim = bim },
+                SolidOp3 so => so with { Id = id, Bim = bim },
+                TextNote2 tn => tn with { Id = id, Bim = bim },
+                Dimension2 dm => dm with { Id = id, Bim = bim },
+                Hatch2 h => h with { Id = id, Bim = bim },
+                BlockInsert2 bi => bi with { Id = id, Bim = bim },
                 _ => throw new GraphException($"Узел «{idPrefix}» ожидает геометрический объект.", "type_mismatch", idPrefix)
             });
         }

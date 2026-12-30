@@ -6,6 +6,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using Graph.CadBridge;
 using Graph.Core;
+using Graph.Editing;
 
 namespace Graph.Cli;
 
@@ -74,6 +75,10 @@ internal static class Program
             return RunCadSyncCommand(args, requestApply: false);
         if (args.Length > 0 && string.Equals(args[0], "cad-request-apply", StringComparison.OrdinalIgnoreCase))
             return RunCadSyncCommand(args, requestApply: true);
+        if (args.Length > 0 && string.Equals(args[0], "table-export", StringComparison.OrdinalIgnoreCase))
+            return RunTableExport(args);
+        if (args.Length > 0 && string.Equals(args[0], "table-import", StringComparison.OrdinalIgnoreCase))
+            return RunTableImport(args);
 
         if (args.Length != 1 && (args.Length != 3 || args[1] != "--svg"))
         {
@@ -84,6 +89,8 @@ internal static class Program
             Console.Error.WriteLine("Graph.Cli cad-bindings [--pipe <name>] [--doc <documentId>] [--json]");
             Console.Error.WriteLine("Graph.Cli cad-plan <graph.json> [--key <name>] [--pipe <name>] [--doc <documentId>] [--json] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
             Console.Error.WriteLine("Graph.Cli cad-request-apply <graph.json> --request-id <id> [--key <name>] [--overwrite] [--pipe <name>] [--doc <documentId>] [--json] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
+            Console.Error.WriteLine("Graph.Cli table-export <graph.json> --out <path.csv|json|xlsx> [--root <dir>] [--approve]");
+            Console.Error.WriteLine("Graph.Cli table-import <path.csv|json|xlsx> [--root <dir>]");
             return 2;
         }
         try
@@ -97,6 +104,13 @@ internal static class Program
             if (graph.Polylines3D.Count > 0) Console.WriteLine($"Полилиний 3D {graph.Polylines3D.Count}");
             if (graph.Boxes3D.Count > 0) Console.WriteLine($"Box3D {graph.Boxes3D.Count}");
             if (graph.Extrusions3D.Count > 0) Console.WriteLine($"Extrusion3D {graph.Extrusions3D.Count}");
+            if (graph.Splines.Count > 0) Console.WriteLine($"Сплайнов {graph.Splines.Count}");
+            if (graph.Arcs3D.Count > 0) Console.WriteLine($"Дуг 3D {graph.Arcs3D.Count}");
+            if (graph.Solids3D.Count > 0) Console.WriteLine($"SolidOp3D {graph.Solids3D.Count}");
+            if (graph.Texts.Count > 0) Console.WriteLine($"Текстов {graph.Texts.Count}");
+            if (graph.Dimensions.Count > 0) Console.WriteLine($"Размеров {graph.Dimensions.Count}");
+            if (graph.Hatches.Count > 0) Console.WriteLine($"Штриховок {graph.Hatches.Count}");
+            if (graph.Blocks.Count > 0) Console.WriteLine($"Блоков {graph.Blocks.Count}");
             if (graph.TotalVolume > 0) Console.WriteLine($"Суммарный объём {graph.TotalVolume:0.####}");
             foreach (var line in graph.Lines)
                 Console.WriteLine($"{line.Id}  {line}");
@@ -476,5 +490,75 @@ internal static class Program
             return 0;
         }
         catch (CadBridgeException ex) { Console.Error.WriteLine($"[{ex.Code}] {ex.Message}"); return 1; }
+    }
+
+    private static int RunTableExport(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("Graph.Cli table-export <graph.json> --out <path.csv|json|xlsx> [--root <dir>] [--approve]");
+            return 2;
+        }
+        string graphPath = args[1];
+        string? outPath = null;
+        string rootDir = Directory.GetCurrentDirectory();
+        bool approve = false;
+        for (int i = 2; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--out" when i + 1 < args.Length: outPath = args[++i]; break;
+                case "--root" when i + 1 < args.Length: rootDir = args[++i]; break;
+                case "--approve": approve = true; break;
+                default:
+                    Console.Error.WriteLine($"Неизвестный аргумент: {args[i]}");
+                    return 2;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(outPath))
+        {
+            Console.Error.WriteLine("Укажите --out <path.csv|json|xlsx>.");
+            return 2;
+        }
+        try
+        {
+            var result = GraphEngine.Load(graphPath);
+            var table = TableExchange.FromGraphResult(result);
+            TableExchange.Export(table, outPath, new[] { rootDir }, userApprovedPath: approve);
+            Console.WriteLine($"Экспортировано строк: {table.Rows.Count} -> {outPath}");
+            return 0;
+        }
+        catch (Exception ex) when (ex is GraphException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
+    }
+
+    private static int RunTableImport(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("Graph.Cli table-import <path.csv|json|xlsx> [--root <dir>]");
+            return 2;
+        }
+        string path = args[1];
+        string rootDir = Directory.GetCurrentDirectory();
+        for (int i = 2; i < args.Length; i++)
+        {
+            if (args[i] == "--root" && i + 1 < args.Length) rootDir = args[++i];
+            else { Console.Error.WriteLine($"Неизвестный аргумент: {args[i]}"); return 2; }
+        }
+        try
+        {
+            var table = TableExchange.Import(path, new[] { rootDir });
+            Console.WriteLine(TableExchange.ToJson(table));
+            return 0;
+        }
+        catch (Exception ex) when (ex is GraphException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
     }
 }

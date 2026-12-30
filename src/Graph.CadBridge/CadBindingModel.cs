@@ -29,7 +29,19 @@ public sealed record CadSyncEntity(
     double? Depth = null,
     double? Height = null,
     double? Elevation = null,
-    CadBimMetadata? Bim = null);
+    CadBimMetadata? Bim = null,
+    string? Text = null,
+    double? TextHeight = null,
+    double? RotationDeg = null,
+    double? DimOffset = null,
+    string? Pattern = null,
+    double? PatternScale = null,
+    string? BlockName = null,
+    IReadOnlyDictionary<string, string>? Attributes = null,
+    string? SolidOp = null,
+    CadPoint3? BoundsMin3 = null,
+    CadPoint3? BoundsMax3 = null,
+    IReadOnlyList<CadSyncEntity>? Operands = null);
 
 public sealed record CadObjectBinding(
     string GraphKey,
@@ -203,6 +215,21 @@ public static class CadGeometryFingerprint
             min3 = new CadPoint3(e.Points.Min(p => p.X), e.Points.Min(p => p.Y), e.Elevation.Value);
             max3 = new CadPoint3(e.Points.Max(p => p.X), e.Points.Max(p => p.Y), e.Elevation.Value + e.Height.Value);
         }
+        else if (e.Type == "SolidOp3D")
+        {
+            min3 = e.BoundsMin3;
+            max3 = e.BoundsMax3;
+        }
+        string extra = e.Type switch
+        {
+            "Text" or "MText" => $"|T:{e.Text ?? ""}|{e.TextHeight?.ToString("R", CultureInfo.InvariantCulture) ?? ""}|{e.RotationDeg?.ToString("R", CultureInfo.InvariantCulture) ?? ""}|{e.Width?.ToString("R", CultureInfo.InvariantCulture) ?? ""}",
+            "DimensionAligned" => $"|D:{e.DimOffset?.ToString("R", CultureInfo.InvariantCulture) ?? ""}|{e.Text ?? ""}",
+            "Hatch" => $"|H:{e.Pattern ?? ""}|{e.PatternScale?.ToString("R", CultureInfo.InvariantCulture) ?? ""}",
+            "BlockInsert" => $"|B:{e.BlockName ?? ""}|{e.RotationDeg?.ToString("R", CultureInfo.InvariantCulture) ?? ""}|{e.PatternScale?.ToString("R", CultureInfo.InvariantCulture) ?? ""}|" +
+                (e.Attributes == null ? "" : string.Join(";", e.Attributes.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase).Select(k => k.Key + "=" + k.Value))),
+            "SolidOp3D" => $"|SO:{e.SolidOp ?? ""}",
+            _ => ""
+        };
         return HashCanonical(
             e.Type,
             e.Layer,
@@ -219,7 +246,8 @@ public static class CadGeometryFingerprint
             e.Points3,
             min3,
             max3,
-            e.Bim);
+            e.Bim,
+            extra);
     }
 
     public static string Compute(CadEntitySnapshot s) => HashCanonical(
@@ -256,7 +284,8 @@ public static class CadGeometryFingerprint
         IReadOnlyList<CadPoint3>? points3,
         CadPoint3? boundsMin,
         CadPoint3? boundsMax,
-        CadBimMetadata? bim)
+        CadBimMetadata? bim,
+        string extra = "")
     {
         var sb = new StringBuilder(220);
         sb.Append(type).Append('|').Append(layer ?? "0");
@@ -299,10 +328,37 @@ public static class CadGeometryFingerprint
             case "Box3D":
             case "Extrusion3D":
             case "Solid3d":
+            case "SolidOp3D":
                 AppendPt3(sb, boundsMin);
                 AppendPt3(sb, boundsMax);
                 break;
+            case "Spline":
+            case "Hatch":
+                sb.Append('|').Append(closed ? '1' : '0');
+                if (points != null)
+                {
+                    sb.Append('|').Append(points.Count);
+                    foreach (var p in points) AppendPt(sb, p);
+                }
+                break;
+            case "Arc3D":
+                if (points3 != null)
+                {
+                    sb.Append('|').Append(points3.Count);
+                    foreach (var p in points3) AppendPt3(sb, p);
+                }
+                break;
+            case "Text":
+            case "MText":
+            case "BlockInsert":
+                AppendPt(sb, start);
+                break;
+            case "DimensionAligned":
+                AppendPt(sb, start);
+                AppendPt(sb, end);
+                break;
         }
+        if (extra.Length > 0) sb.Append(extra);
         if (bim != null)
         {
             sb.Append("|BIM:")

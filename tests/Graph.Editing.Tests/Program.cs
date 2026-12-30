@@ -43,7 +43,8 @@ internal static class Program
             ("Неподдерживаемый запрос и ошибочная замена графа", InvalidProposal),
             ("Предложения: diff геометрии, отклонение, принятие (1 Undo) и устаревшая ревизия", ProposalLifecycle),
             ("Проект NVP: группы и заметки (round-trip и совместимость)", ProjectGroupsAndNotes),
-            ("Lacing и List@Level: команды, Undo, кэш, JSON/NVP/миграция и отказ", LacingAndLevels)
+            ("Lacing и List@Level: команды, Undo, кэш, JSON/NVP/миграция и отказ", LacingAndLevels),
+            ("Таблицы CSV/JSON/XLSX и политика L2 (TableExchange)", TableExchangeAndSecurity)
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -57,7 +58,7 @@ internal static class Program
 
     private static void Catalog()
     {
-        Check(NodeCatalog.Types.Count == 77 && NodeCatalog.Ports("Number").Count == 0);
+        Check(NodeCatalog.Types.Count == 94 && NodeCatalog.Ports("Number").Count == 0);
         Check(NodeCatalog.Ports("Point").SequenceEqual(new[] { "x", "y" }));
         Check(NodeCatalog.OutputType("Add") == NodeCatalog.InputType("Point", "x"));
         Check(NodeCatalog.OutputType("Point") == NodeCatalog.InputType("Line", "end"));
@@ -564,6 +565,40 @@ internal static class Program
         Reject("invalid_input_level", () => doc.Apply(Change(doc, new SetInputLevel("pts", "x", new InputLevelSpec(4)))));
         Reject("invalid_lacing", () => GraphDocument.Parse(json.Replace("crossProduct", "bogus")));
         Reject("invalid_input_level", () => GraphDocument.Parse(json.Replace("\"level\": 1", "\"level\": 9")));
+    }
+
+    private static void TableExchangeAndSecurity()
+    {
+        var table = new TabularData(
+            new[] { "Category", "Mark", "Volume" },
+            new IReadOnlyList<string>[] { new[] { "Column", "К1, угл.", "12.5" }, new[] { "Slab", "П1", "48.25" } },
+            "BIM");
+
+        string dir = Path.Combine(Path.GetTempPath(), $"nvp_tbl_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string csvPath = Path.Combine(dir, "spec.csv");
+            string jsonPath = Path.Combine(dir, "spec.json");
+            string xlsxPath = Path.Combine(dir, "spec.xlsx");
+            var roots = new[] { dir };
+
+            // L2: must reject without userApprovedPath and outside allowedRoots.
+            Reject("approval_required", () => TableExchange.Export(table, csvPath, roots, userApprovedPath: false));
+            Reject("access_denied", () => TableExchange.Export(table, Path.Combine(Path.GetTempPath(), "outside.csv"), roots, userApprovedPath: true));
+
+            foreach (string path in new[] { csvPath, jsonPath, xlsxPath })
+            {
+                TableExchange.Export(table, path, roots, userApprovedPath: true);
+                var back = TableExchange.Import(path, roots);
+                Check(back.Columns.SequenceEqual(table.Columns));
+                Check(back.Rows.Count == 2 && back.Rows[0][1] == "К1, угл." && back.Rows[1][2] == "48.25");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
     }
 
     private static void Reject(string code, Action action)

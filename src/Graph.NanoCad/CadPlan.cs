@@ -17,8 +17,17 @@ internal sealed class CadPlan
     public IReadOnlyList<Polyline3> Polylines3D { get; }
     public IReadOnlyList<Box3> Boxes3D { get; }
     public IReadOnlyList<Extrusion3> Extrusions3D { get; }
+    public IReadOnlyList<Spline2> Splines { get; }
+    public IReadOnlyList<Arc3> Arcs3D { get; }
+    public IReadOnlyList<SolidOp3> Solids3D { get; }
+    public IReadOnlyList<TextNote2> Texts { get; }
+    public IReadOnlyList<Dimension2> Dimensions { get; }
+    public IReadOnlyList<Hatch2> Hatches { get; }
+    public IReadOnlyList<BlockInsert2> Blocks { get; }
     public int Count => Lines.Count + Circles.Count + Arcs.Count + Polylines.Count
-        + Lines3D.Count + Polylines3D.Count + Boxes3D.Count + Extrusions3D.Count;
+        + Lines3D.Count + Polylines3D.Count + Boxes3D.Count + Extrusions3D.Count
+        + Splines.Count + Arcs3D.Count + Solids3D.Count + Texts.Count
+        + Dimensions.Count + Hatches.Count + Blocks.Count;
 
     private readonly int nodeCount;
 
@@ -31,6 +40,13 @@ internal sealed class CadPlan
         Polylines3D = graph.Polylines3D;
         Boxes3D = graph.Boxes3D;
         Extrusions3D = graph.Extrusions3D;
+        Splines = graph.Splines;
+        Arcs3D = graph.Arcs3D;
+        Solids3D = graph.Solids3D;
+        Texts = graph.Texts;
+        Dimensions = graph.Dimensions;
+        Hatches = graph.Hatches;
+        Blocks = graph.Blocks;
 
         foreach (var line in Lines)
         {
@@ -111,6 +127,13 @@ internal sealed class CadPlan
             if (Polylines3D.Count > 0) parts.Add($"полилиний 3D {Polylines3D.Count}");
             if (Boxes3D.Count > 0) parts.Add($"параллелепипедов 3D {Boxes3D.Count}");
             if (Extrusions3D.Count > 0) parts.Add($"выдавливаний 3D {Extrusions3D.Count}");
+            if (Splines.Count > 0) parts.Add($"сплайнов {Splines.Count}");
+            if (Arcs3D.Count > 0) parts.Add($"дуг 3D {Arcs3D.Count}");
+            if (Solids3D.Count > 0) parts.Add($"тел SolidOp {Solids3D.Count}");
+            if (Texts.Count > 0) parts.Add($"текстов {Texts.Count}");
+            if (Dimensions.Count > 0) parts.Add($"размеров {Dimensions.Count}");
+            if (Hatches.Count > 0) parts.Add($"штриховок {Hatches.Count}");
+            if (Blocks.Count > 0) parts.Add($"блоков {Blocks.Count}");
             return parts.Count > 0 ? string.Join(", ", parts) : "объектов 0";
         }
     }

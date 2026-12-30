@@ -62,7 +62,7 @@ function Build-GraphAssembly(
     if ($Release) {
         $options = $options.WithOptimizationLevel([OptimizationLevel]::Release).WithGeneralDiagnosticOption([ReportDiagnostic]::Error)
     }
-    if ($name -eq 'Graph.NanoCad') { $options = $options.WithPlatform([Platform]::X64) }
+    if ($name -in 'Graph.NanoCad', 'Graph.NanoCad.Bim') { $options = $options.WithPlatform([Platform]::X64) }
     $names = [string[]]$references.Keys
     [Array]::Sort($names, [StringComparer]::Ordinal)
     $refs = [MetadataReference[]]@($names | ForEach-Object { $references[$_] })
@@ -143,6 +143,18 @@ if ($SdkZip) {
                 $references[$dll] = [MetadataReference]::CreateFromStream($buffer)
             } finally { $source.Dispose(); $buffer.Dispose() }
         }
+        Build-GraphAssembly 'src/Graph.NanoCad' 'DynamicallyLinkedLibrary' -LinkCore
+        foreach ($dll in 'mapimgd.dll', 'mapibasetypes.dll', 'imapimgd.dll') {
+            $entry = $archive.GetEntry("include-x64/$dll")
+            if (!$entry) { continue }
+            $buffer = [IO.MemoryStream]::new()
+            $source = $entry.Open()
+            try {
+                $source.CopyTo($buffer)
+                $buffer.Position = 0
+                $references[$dll] = [MetadataReference]::CreateFromStream($buffer)
+            } finally { $source.Dispose(); $buffer.Dispose() }
+        }
+        Build-GraphAssembly 'src/Graph.NanoCad.Bim' 'DynamicallyLinkedLibrary'
     } finally { $archive.Dispose() }
-    Build-GraphAssembly 'src/Graph.NanoCad' 'DynamicallyLinkedLibrary' -LinkCore
 }
