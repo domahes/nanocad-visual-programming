@@ -25,6 +25,7 @@ internal static class Program
     {
         var app = new Application();
         string? graphArg = null;
+        bool liveCad = false;
         var extFiles = new System.Collections.Generic.List<string>();
         var extDirs = new System.Collections.Generic.List<string>();
         var subgraphDirs = new System.Collections.Generic.List<string>();
@@ -35,6 +36,8 @@ internal static class Program
                 case "--ext" when i + 1 < args.Length: extFiles.Add(args[++i]); break;
                 case "--ext-dir" when i + 1 < args.Length: extDirs.Add(args[++i]); break;
                 case "--subgraphs" when i + 1 < args.Length: subgraphDirs.Add(args[++i]); break;
+                case "--pipe" when i + 1 < args.Length: Environment.SetEnvironmentVariable("NVP_CAD_PIPE", args[++i]); break;
+                case "--live-cad": liveCad = true; break;
                 default:
                     if (!args[i].StartsWith("--", StringComparison.Ordinal) && graphArg == null)
                         graphArg = args[i];
@@ -74,11 +77,13 @@ internal static class Program
         var editor = new EditorView(workspace);
         var window = new Window
         {
-            Title = "Graph Editor  ·  1.0", Content = editor, Background = Ui.Panel,
+            Title = "Graph Editor  ·  2.0", Content = editor, Background = Ui.Panel,
             Width = Math.Min(1480, SystemParameters.WorkArea.Width * .94),
             Height = Math.Min(910, SystemParameters.WorkArea.Height * .92),
             MinWidth = 920, MinHeight = 580, WindowStartupLocation = WindowStartupLocation.CenterScreen
         };
+        if (liveCad)
+            window.Loaded += (_, _) => editor.StartLiveCadOnLaunch();
         window.Closing += (_, e) => e.Cancel = !editor.MayClose();
         app.Run(window);
     }

@@ -84,6 +84,112 @@ internal sealed partial class EditorView
         }
     }
 
+    internal void StartLiveCadOnLaunch()
+    {
+        if (cadLive.Snapshot.State is CadLiveState.Off or CadLiveState.Disconnected)
+            _ = ToggleLiveCadOnAsync(Document.Result);
+    }
+
+    internal void OpenPackageManager()
+    {
+        string storeDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "NanoCadVisualProgramming", "packages");
+        var repo = new PackageRepository(storeDir);
+
+        var list = new ListBox
+        {
+            Background = Board,
+            Foreground = Text,
+            BorderBrush = Line,
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 8, 0, 8),
+            MinHeight = 160
+        };
+        var msg = Label("", 12, Muted);
+        void Reload()
+        {
+            list.Items.Clear();
+            foreach (var p in repo.ListInstalled())
+            {
+                list.Items.Add(new ListBoxItem
+                {
+                    Content = $"{p.Id}  {p.Version}  ·  {(p.Enabled ? "включён" : "отключён")}  ·  {p.Name}",
+                    Tag = p,
+                    Foreground = p.Enabled ? Text : Muted
+                });
+            }
+            if (list.Items.Count == 0) msg.Text = "Установленные пакеты отсутствуют.";
+        }
+        Reload();
+
+        var installBtn = Tool("plus", "Установить пакет из каталога с nvp-package.json", () =>
+        {
+            var dlg = new OpenFileDialog { Filter = "Манифест пакета (nvp-package.json)|nvp-package.json" };
+            if (dlg.ShowDialog(Host) != true) return;
+            try
+            {
+                var rec = repo.Install(Path.GetDirectoryName(dlg.FileName)!, trustedSource: true);
+                _ = repo.LoadEnabledModules();
+                RebuildLibraryList();
+                Reload();
+                msg.Text = $"Установлен {rec.Id} {rec.Version}";
+            }
+            catch (Exception ex) { msg.Text = ex.Message; }
+        }, "Установить", Green);
+
+        var toggleBtn = Tool("auto", "Включить или отключить выбранный пакет", () =>
+        {
+            if (list.SelectedItem is not ListBoxItem { Tag: InstalledPackageRecord rec }) return;
+            repo.SetEnabled(rec.Id, !rec.Enabled);
+            Reload();
+            msg.Text = $"{rec.Id}: {(rec.Enabled ? "отключён" : "включён")} (перезапустите редактор для выгрузки).";
+        }, "Вкл/Выкл", Gold);
+
+        var verifyBtn = Tool("check", "Проверить SHA-256 целостность выбранного пакета", () =>
+        {
+            if (list.SelectedItem is not ListBoxItem { Tag: InstalledPackageRecord rec }) return;
+            try
+            {
+                repo.VerifyIntegrity(rec.Id);
+                msg.Text = $"SHA-256 OK: {rec.Id} {rec.Version}";
+            }
+            catch (Exception ex) { msg.Text = ex.Message; }
+        }, "Проверить", Blue);
+
+        var uninstallBtn = Tool("trash", "Удалить выбранный пакет", () =>
+        {
+            if (list.SelectedItem is not ListBoxItem { Tag: InstalledPackageRecord rec }) return;
+            try
+            {
+                repo.Uninstall(rec.Id);
+                Reload();
+                msg.Text = $"Удалён пакет {rec.Id}";
+            }
+            catch (Exception ex) { msg.Text = ex.Message; }
+        }, "Удалить", Red);
+
+        var panel = new StackPanel { Margin = new Thickness(14) };
+        panel.Children.Add(Label("Менеджер пакетов расширений NVP", 15, Text, true));
+        panel.Children.Add(Label($"Хранилище: {storeDir}", 11, Muted));
+        panel.Children.Add(list);
+        panel.Children.Add(Row(installBtn, toggleBtn, verifyBtn, uninstallBtn));
+        msg.Margin = new Thickness(0, 8, 0, 0);
+        panel.Children.Add(msg);
+
+        var win = new Window
+        {
+            Title = "Пакеты расширений NVP",
+            Content = panel,
+            Background = Ui.Panel,
+            Owner = Host,
+            Width = 540,
+            Height = 360,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        win.ShowDialog();
+    }
+
     private void ToggleLiveCad()
     {
         var activePreview = workspace.PendingProposal != null && !workspace.IsProposalStale

@@ -47,6 +47,8 @@ public sealed record GraphResult(
     public bool Has3D => Lines3D.Count > 0 || Polylines3D.Count > 0 || Boxes3D.Count > 0 || Extrusions3D.Count > 0
         || Arcs3D.Count > 0 || Solids3D.Count > 0;
     public double TotalVolume => Boxes3D.Sum(b => b.Volume) + Extrusions3D.Sum(e => e.Volume) + Solids3D.Sum(s => s.Volume);
+    public int ComputedNodeCount => Nodes.Count(n => !n.FromCache);
+    public int CachedNodeCount => Nodes.Count(n => n.FromCache);
 }
 
 /// <summary>Thread-safe content-addressed cache for unchanged graph subtrees across evaluations.</summary>
@@ -198,7 +200,9 @@ public static class GraphEngine
         CancellationToken cancellationToken = default,
         IDictionary<string, EvaluatedNode>? trace = null,
         Action<int, int, string>? onProgress = null,
-        CadContextSnapshot? cadContext = null)
+        CadContextSnapshot? cadContext = null,
+        IReadOnlyDictionary<string, EvaluatedNode>? previousTrace = null,
+        IReadOnlySet<string>? dirtyNodes = null)
     {
         var totalSw = Stopwatch.StartNew();
         var visiting = new HashSet<string>();
@@ -325,12 +329,21 @@ public static class GraphEngine
 
             object result;
             GraphEvaluationCache.Entry? entry = null;
-            bool fromCache = cache != null && cache.TryGet(key, out entry);
+            bool fromCache = false;
             double durationMs = 0;
 
-            if (fromCache)
+            if (previousTrace != null && dirtyNodes != null && !dirtyNodes.Contains(node.Id) &&
+                previousTrace.TryGetValue(node.Id, out var prevEval) && prevEval.Value != null)
+            {
+                result = prevEval.Value;
+                fromCache = true;
+                if (cache != null)
+                    entry = cache.GetOrAdd(key, result);
+            }
+            else if (cache != null && cache.TryGet(key, out entry))
             {
                 result = entry!.Value;
+                fromCache = true;
             }
             else
             {

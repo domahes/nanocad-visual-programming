@@ -37,7 +37,8 @@ internal static class Program
             ("McpToolNode: запуск разрешённого инструмента MCP и отказ неразрешённого", () => McpToolManualRun(tempDir)),
             ("Безопасность: отказ при секретах/API-ключах в запросе, аргументах и ответе", SecretsRejected),
             ("Сериализация: JSON v1 и NVP сохраняют настройки и фиксацию AI/MCP-узлов", () => ManualNodeSerializationRoundTrip(tempDir)),
-            ("WPF: GraphCanvas и EditorView без ошибок с подграфом, .dll и AiPromptNode", WpfSmokeWithExtensions)
+            ("WPF: GraphCanvas и EditorView без ошибок с подграфом, .dll и AiPromptNode", WpfSmokeWithExtensions),
+            ("Менеджер пакетов v2.0: SemVer, SHA-256, доверие, Install/Update/Enable/Uninstall", () => PackageManagerV20(tempDir))
         };
 
         int failed = 0;
@@ -490,6 +491,77 @@ internal static class Program
         thread.Start();
         thread.Join();
         if (failure != null) throw new InvalidOperationException("WPF smoke failed", failure);
+    }
+
+    private static void PackageManagerV20(string tempDir)
+    {
+        Check(SemVer.TryParse("2.0.0", out var v2) && v2.Satisfies(">=1.5.0") && v2.Satisfies("^2.0.0") && !v2.Satisfies("^1.0.0") && v2.Satisfies("~2.0.0"));
+
+        string pkgDir = Path.Combine(tempDir, "pkg-sample");
+        string storeDir = Path.Combine(tempDir, "pkg-store");
+        Directory.CreateDirectory(pkgDir);
+        string srcDll = Path.Combine(AppContext.BaseDirectory, "extensions", "SampleNodeLibrary.dll");
+        string dstDll = Path.Combine(pkgDir, "SampleNodeLibrary.dll");
+        File.Copy(srcDll, dstDll);
+        string sha = PackageManifest.ComputeFileSha256(dstDll);
+
+        string manifestJson = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            id = "nvp.sample.testpkg",
+            name = "Sample Test Package",
+            version = "1.0.0",
+            contractVersion = 1,
+            entryAssembly = "SampleNodeLibrary.dll",
+            sha256 = sha,
+            dependencies = new Dictionary<string, string> { ["nvp.core"] = ">=1.0.0" }
+        });
+        File.WriteAllText(Path.Combine(pkgDir, PackageManifest.FileName), manifestJson);
+
+        var repo = new PackageRepository(storeDir, "2.0.0");
+        Reject("untrusted_source", () => repo.Install(pkgDir, trustedSource: false));
+
+        var rec = repo.Install(pkgDir, trustedSource: true);
+        Check(rec.Enabled && rec.Version == "1.0.0");
+        Check(repo.VerifyIntegrity(rec.Id));
+        // If sample.geometry was already loaded by the earlier test in this process, confirm
+        // LoadEnabledModules still runs SHA-256 verification and delegates to NodeModuleLoader.
+        try
+        {
+            var loaded = repo.LoadEnabledModules();
+            Check(loaded.Count == 1 && loaded[0].ModuleId == "sample.geometry");
+        }
+        catch (GraphException ex) when (ex.Message.Contains("уже загружен", StringComparison.Ordinal))
+        {
+            Check(NodeModuleLoader.Loaded.Any(m => m.ModuleId == "sample.geometry"));
+        }
+
+        // Tamper detection
+        File.AppendAllText(dstDll, "X");
+        Reject("integrity_error", () => PackageManifest.Parse(manifestJson).Validate(pkgDir));
+        File.Copy(srcDll, dstDll, overwrite: true);
+
+        // Update 1.0.0 -> 1.1.0
+        string manifest11 = JsonSerializer.Serialize(new
+        {
+            schemaVersion = 1,
+            id = "nvp.sample.testpkg",
+            name = "Sample Test Package",
+            version = "1.1.0",
+            contractVersion = 1,
+            entryAssembly = "SampleNodeLibrary.dll",
+            sha256 = sha,
+            dependencies = new Dictionary<string, string> { ["nvp.core"] = ">=1.0.0" }
+        });
+        File.WriteAllText(Path.Combine(pkgDir, PackageManifest.FileName), manifest11);
+        var updated = repo.Update(pkgDir, trustedSource: true);
+        Check(updated.Version == "1.1.0");
+
+        // Disable, enable, uninstall
+        Check(!repo.SetEnabled(rec.Id, false).Enabled);
+        Check(repo.SetEnabled(rec.Id, true).Enabled);
+        repo.Uninstall(rec.Id);
+        Check(repo.ListInstalled().Count == 0);
     }
 
     private static (int ExitCode, string StdOut, string StdErr) RunProcess(string file, string args)

@@ -1,0 +1,40 @@
+name: NVP CI (Windows x64)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 6 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 6.0.x
+
+      - name: Build solution (Release)
+        run: dotnet build NanoCadVisualProgramming.sln -c Release --nologo
+
+      - name: Run all test suites
+        shell: pwsh
+        run: ./tools/run-all-tests.ps1 -BuildDir artifacts/ci
+
+      - name: Build fallback Roslyn package without nanoCAD SDK
+        shell: pwsh
+        run: ./tools/build-local.ps1 -Editor -Mcp -OutDir artifacts/ci-fallback -Release
+
+      - name: Run fallback test suites
+        shell: pwsh
+        run: ./tools/run-all-tests.ps1 -BuildDir artifacts/ci-fallback
+
+      - name: Upload CI build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvp-win-x64-ci
+          path: artifacts/ci-fallback/

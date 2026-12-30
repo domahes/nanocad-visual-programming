@@ -1,4 +1,4 @@
-#requires -Version 7.3
+﻿#requires -Version 7.3
 using namespace Microsoft.CodeAnalysis
 using namespace Microsoft.CodeAnalysis.CSharp
 
@@ -100,6 +100,20 @@ Build-GraphAssembly 'tests/Graph.Cli.Tests' -ProjectReferences 'Graph.Core', 'Gr
 $extOut = Join-Path $output 'extensions'
 [void][IO.Directory]::CreateDirectory($extOut)
 Build-GraphAssembly 'examples/extensions/SampleNodeLibrary' 'DynamicallyLinkedLibrary' -ProjectReferences 'Graph.Core' -Destination $extOut
+$sampleDll = Join-Path $extOut 'SampleNodeLibrary.dll'
+$sampleHash = (Get-FileHash -LiteralPath $sampleDll -Algorithm SHA256).Hash.ToLowerInvariant()
+[ordered]@{
+    schemaVersion = 1
+    id = 'nvp.sample.library'
+    name = 'Sample Node Library'
+    version = '1.0.0'
+    contractVersion = 1
+    entryAssembly = 'SampleNodeLibrary.dll'
+    sha256 = $sampleHash
+    description = 'Пример доверенного внешнего пакета узлов NVP'
+    author = 'NVP'
+    dependencies = [ordered]@{ 'nvp.core' = '>=1.0.0' }
+} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $extOut 'nvp-package.json') -Encoding utf8
 
 $sharedRefs = 'Graph.Core', 'Graph.Editing'
 if ($Editor) {

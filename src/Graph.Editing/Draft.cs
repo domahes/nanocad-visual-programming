@@ -26,9 +26,31 @@ internal sealed class Draft
         bool evaluate = true,
         GraphEvaluationCache? cache = null,
         CancellationToken cancellationToken = default,
-        CadContextSnapshot? cadContext = null)
+        CadContextSnapshot? cadContext = null,
+        IReadOnlyDictionary<string, EvaluatedNode>? previousTrace = null,
+        bool useIncrementalDirtyCone = false)
     {
-        foreach (var command in commands) Execute(command);
+        var touched = new HashSet<string>(StringComparer.Ordinal);
+        bool disableIncremental = false;
+        foreach (var command in commands)
+        {
+            switch (command)
+            {
+                case AddNode a: touched.Add(a.Id); break;
+                case SetNumber sn: touched.Add(sn.Id); break;
+                case SetBoolean sb: touched.Add(sb.Id); break;
+                case SetString ss: touched.Add(ss.Id); break;
+                case SetManualSettings sm: touched.Add(sm.Id); break;
+                case SetLacing sl: touched.Add(sl.Id); break;
+                case SetInputLevel sil: touched.Add(sil.Id); break;
+                case Connect c: touched.Add(c.Target); break;
+                case Disconnect d: touched.Add(d.Target); break;
+                case RenameNode or RemoveNode or SetOutput:
+                    disableIncremental = true;
+                    break;
+            }
+            Execute(command);
+        }
 
         var nodes = _nodes.Values.ToList().AsReadOnly();
         var outputs = _outputs.AsReadOnly();
@@ -38,7 +60,39 @@ internal sealed class Draft
         if (!evaluate)
             return new(nodes, outputs, null, Array.Empty<Diagnostic>(), IsStale: true, Watch: null);
 
-        return EvaluateNodes(nodes, outputs, cache, cancellationToken, cadContext);
+        IReadOnlySet<string>? dirtyCone = null;
+        if (useIncrementalDirtyCone && !disableIncremental && previousTrace != null && previousTrace.Count > 0 && touched.Count > 0)
+            dirtyCone = ComputeDirtyCone(nodes, touched);
+
+        return EvaluateNodes(nodes, outputs, cache, cancellationToken, cadContext,
+            dirtyCone != null ? previousTrace : null, dirtyCone);
+    }
+
+    internal static IReadOnlySet<string> ComputeDirtyCone(IReadOnlyList<EditorNode> nodes, IReadOnlySet<string> seeds)
+    {
+        var reverse = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var n in nodes)
+        {
+            foreach (string src in n.Inputs.Values)
+            {
+                if (!reverse.TryGetValue(src, out var list))
+                {
+                    list = new List<string>();
+                    reverse[src] = list;
+                }
+                list.Add(n.Id);
+            }
+        }
+        var dirty = new HashSet<string>(seeds, StringComparer.Ordinal);
+        var queue = new Queue<string>(seeds);
+        while (queue.Count > 0)
+        {
+            string cur = queue.Dequeue();
+            if (!reverse.TryGetValue(cur, out var deps)) continue;
+            foreach (string dep in deps)
+                if (dirty.Add(dep)) queue.Enqueue(dep);
+        }
+        return dirty;
     }
 
     internal static GraphPreview EvaluateNodes(
@@ -46,7 +100,9 @@ internal sealed class Draft
         IReadOnlyList<string> outputs,
         GraphEvaluationCache? cache = null,
         CancellationToken cancellationToken = default,
-        CadContextSnapshot? cadContext = null)
+        CadContextSnapshot? cadContext = null,
+        IReadOnlyDictionary<string, EvaluatedNode>? previousTrace = null,
+        IReadOnlySet<string>? dirtyNodes = null)
     {
         var diagnostics = CollectStructuralDiagnostics(nodes, outputs);
         if (diagnostics.Count > 0)
@@ -56,7 +112,7 @@ internal sealed class Draft
         var trace = new Dictionary<string, EvaluatedNode>(StringComparer.Ordinal);
         try
         {
-            var result = GraphEngine.Evaluate(new GraphDefinition(model, outputs.ToList()), cache, cancellationToken, trace, onProgress: null, cadContext);
+            var result = GraphEngine.Evaluate(new GraphDefinition(model, outputs.ToList()), cache, cancellationToken, trace, onProgress: null, cadContext, previousTrace, dirtyNodes);
             return new(nodes, outputs, result, Array.Empty<Diagnostic>(), IsStale: false,
                 Watch: new ReadOnlyDictionary<string, EvaluatedNode>(trace));
         }

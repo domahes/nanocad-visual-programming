@@ -315,7 +315,7 @@ internal static class McpCompatibilityTests
     {
         var result = init["result"];
         Check((string?)result?["protocolVersion"] == version &&
-            (string?)result?["serverInfo"]?["version"] == "1.0.0", $"{transport} handshake {version}");
+            (string?)result?["serverInfo"]?["version"] == "2.0.0", $"{transport} handshake {version}");
     }
 
     private static void CheckToolList(JsonNode result, string transport)

@@ -251,7 +251,7 @@ public sealed class McpServer
                 resources = new { subscribe = false, listChanged = false },
                 prompts = new { listChanged = false }
             },
-            serverInfo = new { name = "nanocad-graph-mcp", version = "1.0.0" }
+            serverInfo = new { name = "nanocad-graph-mcp", version = "2.0.0" }
         };
     }
 

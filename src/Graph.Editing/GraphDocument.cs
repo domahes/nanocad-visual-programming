@@ -146,7 +146,8 @@ public sealed class GraphDocument
     {
         ValidateChangeSet(changes);
         var next = Mode == ExecutionMode.Auto
-            ? new Draft(_current).Build(changes.Commands, evaluate: true, cache: _cache, CancellationToken.None, _cadContext)
+            ? new Draft(_current).Build(changes.Commands, evaluate: true, cache: _cache, CancellationToken.None, _cadContext,
+                previousTrace: _current.Watch, useIncrementalDirtyCone: true)
             : new Draft(_current).Build(changes.Commands, evaluate: false);
         if (_undo.Count == HistoryLimit) _undo.RemoveAt(0);
         _undo.Add(_current);

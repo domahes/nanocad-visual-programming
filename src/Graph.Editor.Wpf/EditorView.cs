@@ -144,6 +144,7 @@ internal sealed partial class EditorView : DockPanel
         DockItem(bar, sessionButton, Dock.Left);
         DockItem(bar, liveCadButton, Dock.Left);
         DockItem(bar, autoSyncButton, Dock.Left);
+        DockItem(bar, Tool("module", "Менеджер пакетов расширений NVP (nvp-package.json)", OpenPackageManager, "Пакеты", Blue), Dock.Left);
         export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
             "Экспорт JSON", Gold, Ink("413627"));
         export.Padding = new Thickness(14, 9, 14, 9);

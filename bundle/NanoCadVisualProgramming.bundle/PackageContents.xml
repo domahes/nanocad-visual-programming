@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage
+  SchemaVersion="1.0"
+  AppVersion="2.0.0"
+  Author="NanoCAD Visual Programming"
+  Name="NanoCAD Visual Programming (NVP)"
+  Description="Parametric visual programming environment, live DWG sync, and MCP integration for nanoCAD 26."
+  ProductCode="{D2A87F2C-5E41-4A9E-9B0C-710203040506}"
+  UpgradeCode="{A19B4C3D-7F10-4D62-8C22-610203040506}">
+  <CompanyDetails Name="NanoCAD Visual Programming" />
+  <RuntimeRequirements OS="Win64" Platform="nanoCAD*" SeriesMin="NC23" SeriesMax="NC27" />
+  <Components Description="NVP Core nanoCAD Host">
+    <RuntimeRequirements OS="Win64" Platform="nanoCAD*" SeriesMin="NC23" SeriesMax="NC27" />
+    <ComponentEntry
+      AppName="Graph.NanoCad"
+      Version="2.0.0"
+      ModuleName="./Contents/Graph.NanoCad.dll"
+      LoadOnAutoCADStartup="True">
+      <Commands GroupName="NVP">
+        <Command Local="NVPEDITOR" Global="NVPEDITOR" />
+        <Command Local="NVPRIBBON" Global="NVPRIBBON" />
+        <Command Local="NVPBRIDGE" Global="NVPBRIDGE" />
+        <Command Local="NVPBRIDGESTOP" Global="NVPBRIDGESTOP" />
+        <Command Local="NVPLIVESYNC" Global="NVPLIVESYNC" />
+        <Command Local="NVPLIVESYNCSTOP" Global="NVPLIVESYNCSTOP" />
+        <Command Local="NVPSYNC" Global="NVPSYNC" />
+        <Command Local="NVPSYNCFORCE" Global="NVPSYNCFORCE" />
+        <Command Local="NVPAPPLY" Global="NVPAPPLY" />
+        <Command Local="NVPPREVIEW" Global="NVPPREVIEW" />
+        <Command Local="NVPCLEAR" Global="NVPCLEAR" />
+        <Command Local="NVPDRAW" Global="NVPDRAW" />
+        <Command Local="NVPDIAG3D" Global="NVPDIAG3D" />
+      </Commands>
+    </ComponentEntry>
+  </Components>
+  <Components Description="NVP Optional MultiCAD/BIM Adapter">
+    <RuntimeRequirements OS="Win64" Platform="nanoCAD*" SeriesMin="NC23" SeriesMax="NC27" />
+    <ComponentEntry
+      AppName="Graph.NanoCad.Bim"
+      Version="2.0.0"
+      ModuleName="./Contents/Graph.NanoCad.Bim.dll"
+      LoadOnCommandInvocation="True">
+      <Commands GroupName="NVP_BIM">
+        <Command Local="NVPBIMDIAG" Global="NVPBIMDIAG" />
+        <Command Local="NVPBIMEXPORT" Global="NVPBIMEXPORT" />
+      </Commands>
+    </ComponentEntry>
+  </Components>
+</ApplicationPackage>

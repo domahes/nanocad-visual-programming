@@ -79,6 +79,8 @@ internal static class Program
             return RunTableExport(args);
         if (args.Length > 0 && string.Equals(args[0], "table-import", StringComparison.OrdinalIgnoreCase))
             return RunTableImport(args);
+        if (args.Length > 0 && string.Equals(args[0], "packages", StringComparison.OrdinalIgnoreCase))
+            return RunPackagesCommand(args);
 
         if (args.Length != 1 && (args.Length != 3 || args[1] != "--svg"))
         {
@@ -91,6 +93,7 @@ internal static class Program
             Console.Error.WriteLine("Graph.Cli cad-request-apply <graph.json> --request-id <id> [--key <name>] [--overwrite] [--pipe <name>] [--doc <documentId>] [--json] [--ext <module.dll>] [--ext-dir <dir>] [--subgraphs <dir>]");
             Console.Error.WriteLine("Graph.Cli table-export <graph.json> --out <path.csv|json|xlsx> [--root <dir>] [--approve]");
             Console.Error.WriteLine("Graph.Cli table-import <path.csv|json|xlsx> [--root <dir>]");
+            Console.Error.WriteLine("Graph.Cli packages <list|discover|install|update|enable|disable|uninstall|verify> [args] [--store <dir>] [--trust]");
             return 2;
         }
         try
@@ -540,6 +543,7 @@ internal static class Program
         if (args.Length < 2)
         {
             Console.Error.WriteLine("Graph.Cli table-import <path.csv|json|xlsx> [--root <dir>]");
+            Console.Error.WriteLine("Graph.Cli packages <list|discover|install|update|enable|disable|uninstall|verify> [args] [--store <dir>] [--trust]");
             return 2;
         }
         string path = args[1];
@@ -554,6 +558,84 @@ internal static class Program
             var table = TableExchange.Import(path, new[] { rootDir });
             Console.WriteLine(TableExchange.ToJson(table));
             return 0;
+        }
+        catch (Exception ex) when (ex is GraphException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
+    }
+
+    private static int RunPackagesCommand(string[] args)
+    {
+        if (args.Length < 2)
+        {
+            Console.Error.WriteLine("Graph.Cli packages <list|discover|install|update|enable|disable|uninstall|verify> [arg] [--store <dir>] [--trust]");
+            return 2;
+        }
+        string action = args[1].ToLowerInvariant();
+        string storeDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NanoCadVisualProgramming", "packages");
+        bool trust = false;
+        var positional = new List<string>();
+        for (int i = 2; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--store" when i + 1 < args.Length: storeDir = args[++i]; break;
+                case "--trust": trust = true; break;
+                default: positional.Add(args[i]); break;
+            }
+        }
+        try
+        {
+            var repo = new PackageRepository(storeDir);
+            switch (action)
+            {
+                case "list":
+                    var all = repo.ListInstalled();
+                    if (all.Count == 0) Console.WriteLine("Установленных пакетов нет.");
+                    foreach (var p in all)
+                        Console.WriteLine($"{p.Id} {p.Version} [{(p.Enabled ? "enabled" : "disabled")}] sha256={p.Sha256.Substring(0, 12)}...");
+                    return 0;
+                case "discover":
+                    if (positional.Count < 1) { Console.Error.WriteLine("Укажите каталог репозитория."); return 2; }
+                    foreach (var (dir, m) in repo.Discover(positional[0]))
+                        Console.WriteLine($"{m.Id} {m.Version} ({m.Name}) -> {dir}");
+                    return 0;
+                case "install":
+                    if (positional.Count < 1) { Console.Error.WriteLine("Укажите каталог пакета."); return 2; }
+                    var inst = repo.Install(positional[0], trust);
+                    Console.WriteLine($"Установлен пакет {inst.Id} {inst.Version} ({inst.InstalledDir})");
+                    return 0;
+                case "update":
+                    if (positional.Count < 1) { Console.Error.WriteLine("Укажите каталог новой версии пакета."); return 2; }
+                    var upd = repo.Update(positional[0], trust);
+                    Console.WriteLine($"Обновлён пакет {upd.Id} {upd.Version}");
+                    return 0;
+                case "enable":
+                    if (positional.Count < 1) { Console.Error.WriteLine("Укажите id пакета."); return 2; }
+                    repo.SetEnabled(positional[0], true);
+                    Console.WriteLine($"Пакет {positional[0]} включён.");
+                    return 0;
+                case "disable":
+                    if (positional.Count < 1) { Console.Error.WriteLine("Укажите id пакета."); return 2; }
+                    repo.SetEnabled(positional[0], false);
+                    Console.WriteLine($"Пакет {positional[0]} отключён.");
+                    return 0;
+                case "uninstall":
+                    if (positional.Count < 1) { Console.Error.WriteLine("Укажите id пакета."); return 2; }
+                    repo.Uninstall(positional[0]);
+                    Console.WriteLine($"Пакет {positional[0]} удалён.");
+                    return 0;
+                case "verify":
+                    if (positional.Count < 1) { Console.Error.WriteLine("Укажите id пакета."); return 2; }
+                    repo.VerifyIntegrity(positional[0]);
+                    Console.WriteLine($"Целостность пакета {positional[0]} подтверждена (SHA-256 OK).");
+                    return 0;
+                default:
+                    Console.Error.WriteLine($"Неизвестное действие packages: {action}");
+                    return 2;
+            }
         }
         catch (Exception ex) when (ex is GraphException or IOException or UnauthorizedAccessException or ArgumentException)
         {

@@ -1,4 +1,4 @@
-#requires -Version 7.3
+﻿#requires -Version 7.3
 param(
     [Parameter(Mandatory)] [string] $SdkZip,
     [string] $ReleaseRoot = 'artifacts/release',
@@ -34,7 +34,7 @@ $files = @(
     'Graph.Core.dll', 'Graph.Editing.dll', 'Graph.CadBridge.dll', 'Graph.Cli.dll',
     'Graph.Cli.runtimeconfig.json', 'Graph.Mcp.Server.dll', 'Graph.Mcp.Server.runtimeconfig.json',
     'Graph.Editor.Wpf.dll', 'Graph.Editor.Wpf.runtimeconfig.json', 'Graph.NanoCad.dll',
-    'Start-Editor.cmd', 'extensions/SampleNodeLibrary.dll'
+    'Graph.NanoCad.Bim.dll', 'Start-Editor.cmd', 'extensions/SampleNodeLibrary.dll', 'extensions/nvp-package.json'
 )
 foreach ($file in $files) {
     $target = Join-Path $stage $file
@@ -43,9 +43,11 @@ foreach ($file in $files) {
 }
 
 $docs = @('README.md', 'ROADMAP.md', 'docs/architecture.md', 'docs/compatibility-matrix.md',
+    'docs/roadmap-v2.0.md', 'docs/v2.0-benchmarks.md',
     'docs/release-v1.0.md', 'docs/skydive-v1.0.md', 'docs/editor.png', 'docs/truss.svg',
     'docs/task-v1.0.md', 'docs/v0.9-perf-report.md', 'docs/v0.8-agents-report.md',
-    'docs/skydive-v0.2.1.md', 'docs/skydive-v0.4.2.md')
+    'docs/skydive-v0.2.1.md', 'docs/skydive-v0.4.2.md',
+    'bundle/NanoCadVisualProgramming.bundle/PackageContents.xml')
 $examples = Get-ChildItem -LiteralPath (Join-Path $repo 'examples') -Recurse -File | ForEach-Object {
     $relative = [IO.Path]::GetRelativePath($repo, $_.FullName).Replace('\', '/')
     if ($relative -notmatch '/(?:bin|obj)/' -and $_.Extension -in '.json', '.md') { $relative }

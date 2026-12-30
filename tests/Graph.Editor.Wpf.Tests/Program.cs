@@ -628,6 +628,10 @@ internal static class Program
                 && v16Ws.Graph.Result.Texts.Count == 1
                 && v16Ws.Graph.Result.Blocks.Count == 1
                 && v16Ws.Graph.Result.Solids3D.Count == 1);
+
+            Check("WPF v2.0: кнопка «Пакеты» присутствует и автономный режим работает без nanoCAD",
+                Find<Button>(v16View).Any(b => b.ToolTip is string t && t.Contains("Менеджер пакетов", StringComparison.Ordinal))
+                && v16View.LivePreview.Snapshot.State == CadLiveState.Off);
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

@@ -18,7 +18,7 @@ namespace Graph.Release.Tests;
 internal static class Program
 {
     private static readonly JsonSerializerOptions CamelCase = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-    private const string ReleaseVersion = "1.0.0";
+    private const string ReleaseVersion = "2.0.0";
 
     [STAThread]
     private static int Main(string[] args)
@@ -117,7 +117,7 @@ internal static class Program
         foreach (string file in required)
             Check(File.Exists(Path.Combine(package, file)), $"Missing package file {file}");
         foreach (string file in assemblies)
-            Check(AssemblyName.GetAssemblyName(Path.Combine(package, file)).Version == new Version(1, 0, 0, 0),
+            Check(AssemblyName.GetAssemblyName(Path.Combine(package, file)).Version == new Version(2, 0, 0, 0),
                 $"Wrong assembly version in {file}");
 
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(package, "release-manifest.json")));

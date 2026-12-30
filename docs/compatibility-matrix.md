@@ -1,6 +1,6 @@
-# Матрица совместимости 1.0.0
+# Матрица совместимости `2.0.0`
 
-Проверки относятся к локальному комплекту Windows x64 на базе `ac69996` (с локальным исправлением маппинга 3D/BIM в `McpServer.ToSyncEntities`). Финальная живая приёмка сборки 1.0.0 в nanoCAD 26 (`R01`–`R04`) пройдена — [отчёт](skydive-v1.0.md) · [результаты](../artifacts/skydive-v10/report-v1.0.0.md).
+Проверки относятся к локальному комплекту Windows x64 `2.0.0` (этапы `v1.1`–`v2.0`). Финальная живая приёмка `1.0.0` (`R01`–`R04`) сохранена в [отчёте](skydive-v1.0.md) · [результатах](../artifacts/skydive-v10/report-v1.0.0.md). Бенчмарки масштабирования `2.0.0` — в [v2.0-benchmarks.md](v2.0-benchmarks.md).
 
 | Компонент | Конфигурация | Статус |
 | --- | --- | --- |
@@ -19,6 +19,16 @@
 | Объекты DWG `v1.6` | `Spline`, `Arc3D`, `SolidOp3D` (`Union`/`Subtract`/`Intersect`/`Loft`/`Sweep`), `Text` (`DBText`), `MText`, `DimensionAligned`, `Hatch` (`ANSI31`), `BlockInsert` (с атрибутами) | Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 36592`): `created=7, uniqueHandles=7`, `1× Ctrl+Z` подтверждён |
 | Обмен таблицами | `CSV` (RFC-4180), `JSON` (`{columns, rows}`), OpenXML `XLSX` (`TableExchange` и CLI `table-export`/`table-import`) | Круговой тест `CSV`/`JSON`/`XLSX` OK; политика L2 (отказ без `--approve` / вне `allowedRoots`) подтверждена |
 | Опциональный адаптер `Graph.NanoCad.Bim.dll` | Отдельная x64-сборка (`mapimgd.dll`, `mapibasetypes.dll`, `imapimgd.dll`), не влияет на `Graph.NanoCad.dll` | `NETLOAD` + `NVPBIMDIAG` OK: `7` сборок (`hostAecBaseMgd`, `hostAeccDbMgd`, `hostAecExtMgd`, `mapimgd`, `McBimUI`), `MULTICAD=AVAILABLE (mapimgd)`, `BIM_ACCESS=UNAVAILABLE`, `IFC_TYPE=UNAVAILABLE`, `nvpBim=2` после синхронизации |
+
+## Дополнения `v2.0` (встроенный хостинг, пакеты, масштаб и CI)
+
+| Компонент | Конфигурация | Статус |
+| --- | --- | --- |
+| Автозагрузка `.bundle` | `bundle/NanoCadVisualProgramming.bundle/PackageContents.xml` + `tools/install-bundle.ps1` | Проверена установка структуры `PackageContents.xml` + `Contents/` (`BUNDLE_OK=True`) |
+| Встроенный хостинг `IExtensionApplication` | `NVPEDITOR` (автозапуск `CadReadBridge` + `Graph.Editor.Wpf --live-cad`) и `NVPRIBBON` | Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 11744`): `NVPEDITOR\|OK`, `AUTO_BRIDGE_PING` OK; `NVPRIBBON\|FALLBACK` (безопасный отказ без падения при `mt.dll`) |
+| Менеджер пакетов `nvp-package.json` | `PackageManifest`, `PackageRepository`, CLI `packages`, диалог «Пакеты» в WPF | Полный цикл `install`/`list`/`verify`/`disable`/`enable`/`uninstall` с реальным SHA-256 (`PACKAGES_OK=True`) |
+| Масштабирование и инкрементальный пересчёт | `10 800` объектов (`76` узлов, `4` пересчитано / `72` кэш, `8.92 мс`) | Подтверждено `Graph.Reliability.Tests` (`9/9 PASS`) |
+| MSBuild `.sln` и CI | `NanoCadVisualProgramming.sln`, `.github/workflows/ci.yml` | Файлы созданы; сборка/тесты без локального .NET SDK не выполнялись в этой среде (используется `tools/build-local.ps1`) |
 
 ## Форматы данных
 

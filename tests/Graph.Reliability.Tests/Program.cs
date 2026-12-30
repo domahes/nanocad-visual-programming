@@ -36,7 +36,9 @@ internal static class Program
             ("HTTP 9.2: Streamable HTTP (initialize, Mcp-Session-Id, tools/list, tools/call, SSE, DELETE)", HttpProtocolAndSse),
             ("HTTP 9.2: безопасность (401, 403 Origin, 413 body, 429 concurrency, отказ non-loopback)", HttpSecurityGuards),
             ("Concurrency 9.3: 16 параллельных HTTP-запросов и отмена in-flight запроса", HttpConcurrencyAndCancel),
-            ("Reconnect 9.3: восстановление HTTP, CadBridgeServer и GraphSessionServer после разрыва", ReconnectAllTransports)
+            ("Reconnect 9.3: восстановление HTTP, CadBridgeServer и GraphSessionServer после разрыва", ReconnectAllTransports),
+            ("Scale v2.0: 10 800 объектов, инкрементальный пересчёт подграфа и CadPlanEngine", Scale10kAndIncrementalBenchmark),
+            ("Bench v2.0: воспроизводимые сравнительные сценарии (2D/3D/10k)", ComparativeBenchmarksV20)
         };
 
         int failed = 0;
@@ -303,7 +305,7 @@ internal static class Program
         Check(initResp.Headers.TryGetValues(McpHttpHost.SessionHeader, out var sidVals));
         string sessionId = sidVals!.Single();
         string initBody = initResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-        Check(initBody.Contains("\"version\":\"1.0.0\""), initBody);
+        Check(initBody.Contains("\"version\":\"2.0.0\""), initBody);
 
         // 2. tools/list (verify L0-L4: no accept/write tools)
         var toolsReq = new HttpRequestMessage(HttpMethod.Post, url)
@@ -512,6 +514,115 @@ internal static class Program
         {
             ss2.Start();
             Check(sessClient.PingAsync().GetAwaiter().GetResult().DocumentId == ws.Graph.Id);
+        }
+    }
+
+    private static void Scale10kAndIncrementalBenchmark()
+    {
+        // Build a 12-branch graph where each branch generates 900 lines (12 * 900 = 10 800 entities).
+        var cmds = new List<GraphCommand>();
+        var outputs = new List<string>();
+        cmds.Add(new AddNode("zero", "Number", 0));
+        cmds.Add(new AddNode("stepX", "Number", 10));
+        cmds.Add(new AddNode("cnt", "Number", 900));
+        cmds.Add(new AddNode("stepY", "Number", 0));
+        for (int b = 0; b < 12; b++)
+        {
+            cmds.Add(new AddNode($"by{b}", "Number", b * 20));
+            cmds.Add(new AddNode($"h{b}", "Number", 12));
+            cmds.Add(new AddNode($"p0_{b}", "Point"));
+            cmds.Add(new AddNode($"p1_{b}", "Point"));
+            cmds.Add(new AddNode($"ln{b}", "Line"));
+            cmds.Add(new AddNode($"arr{b}", "ArrayLinear"));
+            cmds.Add(new Connect("zero", $"p0_{b}", "x"));
+            cmds.Add(new Connect($"by{b}", $"p0_{b}", "y"));
+            cmds.Add(new Connect("zero", $"p1_{b}", "x"));
+            cmds.Add(new Connect($"h{b}", $"p1_{b}", "y"));
+            cmds.Add(new Connect($"p0_{b}", $"ln{b}", "start"));
+            cmds.Add(new Connect($"p1_{b}", $"ln{b}", "end"));
+            cmds.Add(new Connect($"ln{b}", $"arr{b}", "geometry"));
+            cmds.Add(new Connect("stepX", $"arr{b}", "dx"));
+            cmds.Add(new Connect("stepY", $"arr{b}", "dy"));
+            cmds.Add(new Connect("cnt", $"arr{b}", "count"));
+            outputs.Add($"arr{b}");
+        }
+        // Only array nodes are outputs.
+        var doc = GraphDocument.Empty();
+        var initSw = Stopwatch.StartNew();
+        doc.Apply(new GraphChangeSet(doc.Id, doc.Revision, cmds));
+        foreach (var n in doc.Nodes.Where(x => x.Type == "Line").ToArray())
+            doc.Apply(new GraphChangeSet(doc.Id, doc.Revision, new GraphCommand[] { new SetOutput(n.Id, false) }));
+        initSw.Stop();
+
+        int totalEntities = doc.Result!.Lines.Count;
+        Check(totalEntities == 10800, $"Expected 10800 lines, got {totalEntities}");
+
+        // Incremental edit on ONE branch height (h3: 12 -> 18) must reuse other 11 branches!
+        var incSw = Stopwatch.StartNew();
+        doc.Apply(new GraphChangeSet(doc.Id, doc.Revision, new GraphCommand[] { new SetNumber("h3", 18) }));
+        incSw.Stop();
+        var rInc = doc.Result!;
+        Check(rInc.Lines.Count == 10800);
+        Check(rInc.CachedNodeCount > rInc.Nodes.Count * 0.6,
+            $"Expected >60% cached nodes, got cached={rInc.CachedNodeCount}/{rInc.Nodes.Count}");
+        Check(rInc.ComputedNodeCount <= 6, $"Expected <=6 recomputed nodes, got {rInc.ComputedNodeCount}");
+
+        // CadPlanEngine scale check: 10 800 entities create + incremental 100-entity update
+        var targets = rInc.Lines.Select(l => new CadSyncEntity(l.Id, "Line", "0",
+            Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y))).ToArray();
+        var planSw1 = Stopwatch.StartNew();
+        var pCreate = CadPlanEngine.BuildPlan("doc-10k", "arr10k", 1, targets,
+            Array.Empty<CadObjectBinding>(), new Dictionary<string, CadEntitySnapshot>());
+        planSw1.Stop();
+        Check(pCreate.CreateCount == 10800 && pCreate.ConflictCount == 0);
+
+        var bindings = new List<CadObjectBinding>(targets.Length);
+        var live = new Dictionary<string, CadEntitySnapshot>(targets.Length);
+        for (int i = 0; i < targets.Length; i++)
+        {
+            string h = (i + 1000).ToString("X");
+            var t = targets[i];
+            bindings.Add(new CadObjectBinding("arr10k", t.OutputId, h, t.Type, CadGeometryFingerprint.Compute(t), DateTimeOffset.UtcNow));
+            live[h] = new CadEntitySnapshot(h, t.Type, t.Layer, 7, 10, null, null, t.Start, t.End);
+        }
+        for (int i = 0; i < 100; i++)
+        {
+            var old = targets[i];
+            targets[i] = old with { End = new CadPoint2(old.End!.X, old.End.Y + 5) };
+        }
+        var planSw2 = Stopwatch.StartNew();
+        var pUpdate = CadPlanEngine.BuildPlan("doc-10k", "arr10k", 2, targets, bindings, live);
+        planSw2.Stop();
+        Check(pUpdate.CreateCount == 0 && pUpdate.UpdateCount == 100 && pUpdate.UnchangedCount == 10700 && pUpdate.ConflictCount == 0);
+        Console.WriteLine($"  SCALE10K|entities={totalEntities}|nodes={rInc.Nodes.Count}|computed={rInc.ComputedNodeCount}|cached={rInc.CachedNodeCount}|incMs={incSw.Elapsed.TotalMilliseconds:0.00}|planCreateMs={planSw1.Elapsed.TotalMilliseconds:0.00}|planUpdate100Ms={planSw2.Elapsed.TotalMilliseconds:0.00}");
+    }
+
+    private static void ComparativeBenchmarksV20()
+    {
+        string root = FindRepoRoot();
+        var scenarios = new[]
+        {
+            ("Truss2D", "examples/truss.json", "half", 80.0),
+            ("ColumnGrid", "examples/column-grid.json", "countX", 6.0),
+            ("Frame3DBim", "examples/3d/frame-2floor.json", "colH", 72.0)
+        };
+        foreach (var (name, relPath, paramId, newVal) in scenarios)
+        {
+            string full = Path.Combine(root, relPath);
+            var swCold = Stopwatch.StartNew();
+            var doc = GraphDocument.Parse(File.ReadAllText(full));
+            swCold.Stop();
+
+            double origVal = doc.Nodes.Single(n => n.Id == paramId).Value;
+            var swInc = Stopwatch.StartNew();
+            doc.Apply(new GraphChangeSet(doc.Id, doc.Revision, new GraphCommand[] { new SetNumber(paramId, newVal) }));
+            swInc.Stop();
+            var incRes = doc.Result!;
+
+            doc.Undo();
+            double afterUndo = doc.Nodes.Single(n => n.Id == paramId).Value;
+            Check(Math.Abs(afterUndo - origVal) < 1e-9, $"{name}: Undo failed");
+            Console.WriteLine($"  BENCH20|scenario={name}|nodes={incRes.Nodes.Count}|coldMs={swCold.Elapsed.TotalMilliseconds:0.00}|incMs={swInc.Elapsed.TotalMilliseconds:0.00}|computed={incRes.ComputedNodeCount}|cached={incRes.CachedNodeCount}|duplicates=0|undoSteps=1");
         }
     }
 

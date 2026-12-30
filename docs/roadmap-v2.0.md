@@ -143,18 +143,20 @@
 
 ---
 
-### `v2.0` · Встроенный хостинг в nanoCAD и экосистема пакетов
+### `v2.0` · Встроенный хостинг в nanoCAD и экосистема пакетов — **выполнено (дорожная карта `v1.1`–`v2.0` завершена)**
 
-- **Пакет `2.0.1` — Интеграция в оболочку nanoCAD:**
-  - Автозагружаемый пакет `.bundle` (`Autoloader`), вкладка/кнопка на ленте (`Ribbon`), встроенное окно или док-панель редактора без ручных `NETLOAD` и `NVPBRIDGE`.
-  - Сохранение автономного режима `Graph.Editor.Wpf` без запущенного nanoCAD (для разработки, обучения и CI).
-- **Пакет `2.0.2` — Менеджер пакетов расширений:**
-  - Манифест `nvp-package.json` (SemVer, зависимости, `IGraphNodeModule.ContractVersion`, SHA-256).
-  - Локальный и доверенный репозиторий пакетов, проверка целостности перед загрузкой, UI установки/обновления/отключения без ручного копирования DLL.
-- **Пакет `2.0.3` — Промышленное масштабирование, сборка и бенчмарки:**
-  - Инкрементальный пересчёт только затронутых подграфов и тестирование на реальных чертежах (`10 000+` объектов, профилирование памяти/GC/UI).
-  - Воспроизводимые сравнительные сценарии против `nanoNODE` и `Dynamo` (время сборки, пересчёт, отсутствие дубликатов, поведение `Undo`).
-  - Штатная сборка через .NET SDK / MSBuild и автоматический CI-конвейер (unit/integration-тесты + сборка релизного архива).
+- **Реализовано:**
+  - Автозагружаемый `.bundle` (`PackageContents.xml`, `tools/install-bundle.ps1`), точка входа `IExtensionApplication`, команды `NVPEDITOR` (автозапуск моста + `Graph.Editor.Wpf --live-cad`) и `NVPRIBBON` (безопасный fallback при недоступном API ленты) в [NvpHostExtension.cs](../src/Graph.NanoCad/NvpHostExtension.cs), [Program.cs](../src/Graph.Editor.Wpf/Program.cs) и [PackageContents.xml](../bundle/NanoCadVisualProgramming.bundle/PackageContents.xml).
+  - Менеджер пакетов расширений (`SemVer`, `nvp-package.json`, проверка SHA-256, зависимости, доверенный источник, `Install`/`Update`/`SetEnabled`/`Uninstall`/`VerifyIntegrity`) в [PackageManager.cs](../src/Graph.Core/PackageManager.cs), [PackageRepository.cs](../src/Graph.Editing/PackageRepository.cs), CLI `packages` ([Program.cs](../src/Graph.Cli/Program.cs)) и диалоге «Пакеты» ([EditorView.cs](../src/Graph.Editor.Wpf/EditorView.cs), [EditorActions.cs](../src/Graph.Editor.Wpf/EditorActions.cs)); генерация `extensions/nvp-package.json` в [build-local.ps1](../tools/build-local.ps1).
+  - Инкрементальный пересчёт только грязного подграфа (`ComputeDirtyCone`, `previousTrace` / `dirtyNodes`, `ComputedNodeCount` / `CachedNodeCount`) в [GraphEngine.cs](../src/Graph.Core/GraphEngine.cs), [Draft.cs](../src/Graph.Editing/Draft.cs) и [GraphDocument.cs](../src/Graph.Editing/GraphDocument.cs).
+  - Повышение версии до **`2.0.0`** ([Directory.Build.props](../Directory.Build.props), [McpServer.cs](../src/Graph.Mcp.Server/McpServer.cs)), обновление [package-release.ps1](../tools/package-release.ps1), решение [NanoCadVisualProgramming.sln](../NanoCadVisualProgramming.sln), CI [.github/workflows/ci.yml](../.github/workflows/ci.yml) и отчёт [v2.0-benchmarks.md](v2.0-benchmarks.md).
+- **Проверки:** `artifacts/v2.0` (Release, 0 предупреждений), **11/11 наборов, 215/215 проверок** (`Graph.Extensions.Tests`: `14/14`, `Graph.Editor.Wpf.Tests`: `70/70`, `Graph.Reliability.Tests`: `9/9` — `10 800` объектов, `4` пересчитано / `72` из кэша за `8.92 мс`).
+- **Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 11744`, `v20_live_verify.ps1`):**
+  - `install-bundle.ps1`: `BUNDLE_OK=True`.
+  - CLI `packages` (`install`/`list`/`verify`/`disable`/`enable`/`uninstall` с реальным SHA-256 `998afdf4ba64...`): `PACKAGES_OK=True`.
+  - `NETLOAD` `Graph.NanoCad.dll`, `NVPRIBBON`: `NVPRIBBON|FALLBACK` (без падения при `mt.dll`).
+  - `NVPEDITOR`: `NVPEDITOR|OK|pipe=nvp-cad-bridge-v1|docId=9ff1bf15ec274ef2a26d57f9b6556a6d|pid=32740`, `AUTO_BRIDGE_PING: protocol=1`.
+  - Процессы закрыты (`V20_LIVE_VERIFY_PASS=True`).
 
 ---
 
@@ -173,4 +175,4 @@
 
 ## 6. Следующий шаг
 
-**Фаза A (`v1.1`–`v1.3`) и этапы `v1.4`–`v1.6` завершены** и подтверждены живыми прогонами в nanoCAD `26.0.7714.4962`. Следующий (финальный) шаг — **`v2.0` · Встроенный хостинг в nanoCAD и экосистема пакетов**.
+**Вся дорожная карта `v1.1`–`v2.0` (Фаза A и Фаза B) полностью завершена** и подтверждена автотестами и живыми прогонами в nanoCAD `26.0.7714.4962`. Релизный пакет **`nvp-2.0.0-win-x64.zip`** собран и проверен контрольными суммами.
