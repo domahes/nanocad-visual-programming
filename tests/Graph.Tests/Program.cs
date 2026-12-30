@@ -125,6 +125,7 @@ internal static class Program
     private static void CatalogMetadata()
     {
         Check(NodeCatalog.All.Count == 200);
+        Check(NodeCatalog.All.Select(d => d.DisplayName).Distinct(StringComparer.Ordinal).Count() == NodeCatalog.All.Count);
         var point = NodeCatalog.Describe("Point");
         Check(point.Category == "Геометрия" && point.DisplayName == "Точка");
         Check(NodeCatalog.InputType("Point", "x") == "Number");

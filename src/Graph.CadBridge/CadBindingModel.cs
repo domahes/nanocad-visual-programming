@@ -55,7 +55,8 @@ public sealed record CadObjectBinding(
     string Handle,
     string EntityType,
     string GeometryHash,
-    DateTimeOffset UpdatedAtUtc);
+    DateTimeOffset UpdatedAtUtc,
+    string? LiveSnapshotHash = null);
 
 public sealed record CadApplyLogEntry(
     string RequestId,
@@ -477,8 +478,10 @@ public static class CadPlanEngine
             }
 
             string liveHash = CadGeometryFingerprint.Compute(live);
-            bool manuallyEdited = !string.Equals(liveHash, binding.GeometryHash, StringComparison.OrdinalIgnoreCase);
-            bool matchesTarget = string.Equals(liveHash, targetHash, StringComparison.OrdinalIgnoreCase);
+            string expectedLiveHash = string.IsNullOrEmpty(binding.LiveSnapshotHash) ? binding.GeometryHash : binding.LiveSnapshotHash;
+            bool manuallyEdited = !string.Equals(liveHash, expectedLiveHash, StringComparison.OrdinalIgnoreCase);
+            bool targetUnchanged = string.Equals(targetHash, binding.GeometryHash, StringComparison.OrdinalIgnoreCase);
+            bool matchesTarget = string.Equals(liveHash, targetHash, StringComparison.OrdinalIgnoreCase) || (!manuallyEdited && targetUnchanged);
 
             if (matchesTarget)
             {
@@ -510,7 +513,8 @@ public static class CadPlanEngine
                 continue;
             }
             string liveHash = CadGeometryFingerprint.Compute(live);
-            if (!string.Equals(liveHash, stale.GeometryHash, StringComparison.OrdinalIgnoreCase))
+            string expectedLiveHash = string.IsNullOrEmpty(stale.LiveSnapshotHash) ? stale.GeometryHash : stale.LiveSnapshotHash;
+            if (!string.Equals(liveHash, expectedLiveHash, StringComparison.OrdinalIgnoreCase))
             {
                 changes.Add(new CadPlannedChange(stale.OutputId, "conflict", stale.Handle, stale.EntityType,
                     $"Удаляемый объект Handle={stale.Handle} был изменён вручную.", null));

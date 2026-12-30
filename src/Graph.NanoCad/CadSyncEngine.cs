@@ -273,8 +273,11 @@ internal static class CadSyncEngine
 
             if (change.Action == "unchanged" && change.Target != null && change.Handle != null)
             {
+                string? liveHash = live.TryGetValue(change.Handle, out var unchangedSnap)
+                    ? CadGeometryFingerprint.Compute(unchangedSnap)
+                    : (previousBindingsByKey.TryGetValue(change.OutputId, out var prev) ? prev.LiveSnapshotHash : null);
                 nextBindings.Add(new CadObjectBinding(graphKey, change.OutputId, change.Handle, change.EntityType,
-                    CadGeometryFingerprint.Compute(change.Target), now));
+                    CadGeometryFingerprint.Compute(change.Target), now, liveHash));
                 unchanged++;
             }
             else if (change.Action == "create" && change.Target != null)
@@ -291,8 +294,9 @@ internal static class CadSyncEngine
                 if (NeedsBimRecord(change.Target))
                     EntityBimRecord.WriteInTransaction(createdEntity, tr, new EntityBimRecord(change.Target.Type, change.Target.Bim));
                 string handle = createdEntity.Handle.ToString();
+                string liveHash = CadGeometryFingerprint.Compute(CadReadBridge.SnapshotEntity(createdEntity, tr));
                 nextBindings.Add(new CadObjectBinding(graphKey, change.OutputId, handle, change.EntityType,
-                    CadGeometryFingerprint.Compute(change.Target), now));
+                    CadGeometryFingerprint.Compute(change.Target), now, liveHash));
                 created++;
                 opIndex++;
             }
@@ -300,9 +304,10 @@ internal static class CadSyncEngine
             {
                 string layerName = string.IsNullOrWhiteSpace(change.Target.Layer) ? "0" : change.Target.Layer;
                 EnsureLayerExists(db, tr, layerName);
-                string finalHandle = UpdateOrReplace(db, tr, model, change.Handle, change.Target, layerName);
+                var (finalHandle, finalEntity) = UpdateOrReplace(db, tr, model, change.Handle, change.Target, layerName);
+                string liveHash = CadGeometryFingerprint.Compute(CadReadBridge.SnapshotEntity(finalEntity, tr));
                 nextBindings.Add(new CadObjectBinding(graphKey, change.OutputId, finalHandle, change.EntityType,
-                    CadGeometryFingerprint.Compute(change.Target), now));
+                    CadGeometryFingerprint.Compute(change.Target), now, liveHash));
                 updated++;
                 opIndex++;
             }
@@ -377,7 +382,7 @@ internal static class CadSyncEngine
         return map;
     }
 
-    private static string UpdateOrReplace(Database db, Transaction tr, BlockTableRecord model, string handle, CadSyncEntity target, string layerName)
+    private static (string Handle, Entity Entity) UpdateOrReplace(Database db, Transaction tr, BlockTableRecord model, string handle, CadSyncEntity target, string layerName)
     {
         if (TryGetObjectId(db, handle, out ObjectId oid) && !oid.IsErased &&
             tr.GetObject(oid, OpenMode.ForWrite, false) is Entity existing)
@@ -387,7 +392,7 @@ internal static class CadSyncEngine
                 existing.Layer = layerName;
                 if (NeedsBimRecord(target))
                     EntityBimRecord.WriteInTransaction(existing, tr, new EntityBimRecord(target.Type, target.Bim));
-                return existing.Handle.ToString();
+                return (existing.Handle.ToString(), existing);
             }
             existing.Erase(true);
         }
@@ -401,7 +406,7 @@ internal static class CadSyncEngine
         AttachBlockAttributes(replacement, tr, target);
         if (NeedsBimRecord(target))
             EntityBimRecord.WriteInTransaction(replacement, tr, new EntityBimRecord(target.Type, target.Bim));
-        return replacement.Handle.ToString();
+        return (replacement.Handle.ToString(), replacement);
     }
 
     private static bool TryUpdateInPlace(Entity existing, Transaction tr, CadSyncEntity target)

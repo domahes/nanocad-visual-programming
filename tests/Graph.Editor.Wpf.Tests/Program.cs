@@ -388,7 +388,7 @@ internal static class Program
             var liveView = new EditorView(liveWs);
             Layout(liveView, 1440, 865);
             var liveBtn = Button(liveView, "Live-предпросмотр в nanoCAD");
-            var slider = Find<Slider>(liveView).Single();
+            var slider = Find<Slider>(liveView).Single(s => s.ToolTip is string tip && tip.StartsWith("Ползунок числа", StringComparison.Ordinal));
             long revBeforeSlider = liveWs.Graph.Revision;
             slider.Value = 85;
             Check("Ползунок Number обновляет предпросмотр без увеличения ревизии",

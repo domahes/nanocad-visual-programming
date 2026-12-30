@@ -39,7 +39,7 @@ internal static class SpatialMathNodes
             P("geometry","Geometry","Геометрия"),P("matrix","Matrix4x4","Аффинная матрица")),
         D("TransformPoint3D", "Преобразовать точку 3D", "Применяет матрицу к точке XYZ.", "Point3",
             P("point","Point3","Точка"),P("matrix","Matrix4x4","Аффинная матрица")),
-        D("Translate", "Перенос 3D", "Переносит геометрию на вектор XYZ.", "GeometryList",
+        D("Translate", "Перенос (вектор)", "Переносит геометрию на вектор XYZ.", "GeometryList",
             P("geometry","Geometry","Геометрия"),P("vector","Vector3","Вектор")),
         D("Rotate3D", "Поворот 3D", "Правосторонний поворот геометрии вокруг оси через центр; угол в градусах.", "GeometryList",
             P("geometry","Geometry","Геометрия"),P("center","Point3","Центр"),P("axis","Vector3","Ось"),P("angleDeg","Number","Градусы")),

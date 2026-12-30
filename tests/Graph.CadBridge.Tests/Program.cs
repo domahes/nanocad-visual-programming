@@ -28,6 +28,7 @@ internal static class Program
             await Test("Синхронизация v0.6: 10× без дубликатов, обновление тех же Handle, конфликт, идемпотентность, откат и чанки Xrecord", TestParametricSyncLifecycleAsync);
             await Test("События v1.2: кольцевой буфер, long-poll cad/events и типы событий DWG", TestEventsLifecycleAsync);
             await Test("Live Sync v1.3: ChangeOrigin, CMDACTIVE, SuppressSelfEvents, частичный конфликт и смена документа", TestLiveSyncPermissionsAndConflictsAsync);
+            await Test("SolidOp3D DEF-004: LiveSnapshotHash исключает ложный конфликт при повторном Live Sync", TestSolidOp3DLiveSnapshotFingerprint);
 
             Console.WriteLine($"Пройдено {_passed} из {_passed}");
             return 0;
@@ -495,6 +496,46 @@ internal static class Program
         adapter.SwitchDocument("ls-doc-2");
         var stAfterSwitch = await client.GetLiveSyncStatusAsync("ls-doc-2");
         Check(!stAfterSwitch.Enabled);
+    }
+
+    private static Task TestSolidOp3DLiveSnapshotFingerprint()
+    {
+        var bim = new CadBimMetadata("Column", "K2", "Concrete", "L1");
+        var outer = new CadSyncEntity("outer", "Box3D", "0", Origin3: new CadPoint3(30, 0, 0), Width: 12, Depth: 12, Height: 20);
+        var inner = new CadSyncEntity("inner", "Box3D", "0", Origin3: new CadPoint3(33, 3, -1), Width: 6, Depth: 6, Height: 22);
+        var solid = new CadSyncEntity("hollowCol", "SolidOp3D", "0",
+            Bim: bim, SolidOp: "Subtract",
+            BoundsMin3: new CadPoint3(30, 0, 0), BoundsMax3: new CadPoint3(42, 12, 20),
+            Operands: new[] { outer, inner },
+            GeometryQuality: "estimated_preview_only");
+        var innerBigger = inner with { Width = 8, Depth = 8 };
+        var solidChanged = solid with { Operands = new[] { outer, innerBigger } };
+
+        var liveSnap = new CadEntitySnapshot("55B", "SolidOp3D", "0", 256, null, null, null,
+            BoundsMin: new CadPoint3(30, 0, 0), BoundsMax: new CadPoint3(42, 12, 20), Bim: bim);
+        var liveMoved = liveSnap with { BoundsMin = new CadPoint3(35, 0, 0), BoundsMax = new CadPoint3(47, 12, 20) };
+
+        var targetHash = CadGeometryFingerprint.Compute(solid);
+        var liveHash = CadGeometryFingerprint.Compute(liveSnap);
+        Check(!string.Equals(targetHash, liveHash, StringComparison.OrdinalIgnoreCase));
+
+        var binding = new CadObjectBinding("g1", "hollowCol", "55B", "SolidOp3D", targetHash, DateTimeOffset.UtcNow, liveHash);
+        var liveMap = new System.Collections.Generic.Dictionary<string, CadEntitySnapshot>(StringComparer.OrdinalIgnoreCase) { ["55B"] = liveSnap };
+        var movedMap = new System.Collections.Generic.Dictionary<string, CadEntitySnapshot>(StringComparer.OrdinalIgnoreCase) { ["55B"] = liveMoved };
+
+        // 1. Unchanged target + unchanged live snapshot -> unchanged (0 conflicts).
+        var p1 = CadPlanEngine.BuildPlan("doc", "g1", 2, new[] { solid }, new[] { binding }, liveMap);
+        Check(p1.ConflictCount == 0 && p1.UnchangedCount == 1 && p1.Changes.Single().Action == "unchanged");
+
+        // 2. Modified target operand + unchanged live snapshot -> update (0 conflicts).
+        var p2 = CadPlanEngine.BuildPlan("doc", "g1", 3, new[] { solidChanged }, new[] { binding }, liveMap);
+        Check(p2.ConflictCount == 0 && p2.UpdateCount == 1 && p2.Changes.Single().Action == "update");
+
+        // 3. Unchanged target + manually moved live snapshot -> conflict (1 conflict).
+        var p3 = CadPlanEngine.BuildPlan("doc", "g1", 4, new[] { solid }, new[] { binding }, movedMap);
+        Check(p3.ConflictCount == 1 && p3.Changes.Single().Action == "conflict");
+
+        return Task.CompletedTask;
     }
 
     private static async Task ExpectError(Func<Task> action, params string[] expectedCodes)

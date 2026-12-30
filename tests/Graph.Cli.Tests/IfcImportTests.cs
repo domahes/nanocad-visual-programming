@@ -9,7 +9,7 @@ namespace Graph.Cli.Tests;
 internal static class IfcImportTests
 {
     // Fixture produced by the standalone NVP IFC4 tessellated exporter.
-    private const string Fixture = @"ISO-10303-21;
+    private static readonly string Fixture = @"ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('ViewDefinition [ReferenceView]'),'2;1');
 FILE_NAME('nvp.ifc','2026-12-30T06:05:40',('NVP'),('NVP'),'nanoCAD Visual Programming','NVP','');
@@ -49,7 +49,7 @@ DATA;
 #31=IFCRELDEFINESBYPROPERTIES('2fkLZEqwTyIezPIRlo4Lq$',$,$,$,(#23),#30);
 ENDSEC;
 END-ISO-10303-21;
-";
+".Replace("\r\n", "\n");
     private static string Ifc43=>Fixture.Replace("FILE_SCHEMA(('IFC4'))","FILE_SCHEMA(('IFC4X3_ADD2'))")
         .Replace("(0.,30.,40.)));","(0.,30.,40.)),$);");
     private static void Check(bool result,string message){if(!result)throw new Exception(message);}
