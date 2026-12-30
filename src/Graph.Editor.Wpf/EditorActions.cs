@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using Graph.Core;
 using Graph.Editing;
@@ -22,6 +23,7 @@ internal sealed partial class EditorView
     private void LoadDocument(Workspace next)
     {
         StopSessionServer();
+        cadLive.DisableAndClearSync();
         workspace.ExternalProposalReceived -= OnExternalProposal;
         workspace.ExternalStateChanged -= OnExternalStateChanged;
         workspace = next;
@@ -82,6 +84,94 @@ internal sealed partial class EditorView
         }
     }
 
+    private void ToggleLiveCad()
+    {
+        var activePreview = workspace.PendingProposal != null && !workspace.IsProposalStale
+            ? workspace.PendingProposal.Preview
+            : null;
+        var currentResult = activePreview == null ? Document.Result : activePreview.Result;
+        if (cadLive.Snapshot.State == CadLiveState.Connected || cadLive.Snapshot.State == CadLiveState.Connecting)
+        {
+            _ = ToggleLiveCadOffAsync();
+        }
+        else
+        {
+            _ = ToggleLiveCadOnAsync(currentResult);
+        }
+    }
+
+    private async System.Threading.Tasks.Task ToggleLiveCadOnAsync(GraphResult? initialResult)
+    {
+        var snap = await cadLive.EnableAsync(initialResult).ConfigureAwait(false);
+        if (!Dispatcher.HasShutdownStarted)
+        {
+            _ = Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (snap.State == CadLiveState.Connected)
+                    Message($"Live CAD включён · {snap.DocumentName} ({snap.EntityCount} об., {snap.LastLatencyMs:0.#} мс)", false);
+                else if (snap.ErrorMessage != null)
+                    Message(snap.ErrorMessage, true);
+            }));
+        }
+    }
+
+    private async System.Threading.Tasks.Task ToggleLiveCadOffAsync()
+    {
+        await cadLive.DisableAsync(clearRemote: true).ConfigureAwait(false);
+        if (!Dispatcher.HasShutdownStarted)
+            _ = Dispatcher.BeginInvoke(new Action(() => Message("Live-предпросмотр в nanoCAD выключен", false)));
+    }
+
+    private void OnCadLiveStateChanged(CadLiveSnapshot snap)
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+        if (Dispatcher.CheckAccess()) ApplyCadLiveUi(snap);
+        else _ = Dispatcher.BeginInvoke(new Action(() => ApplyCadLiveUi(snap)));
+    }
+
+    private void ApplyCadLiveUi(CadLiveSnapshot snap)
+    {
+        if (liveCadButton == null) return;
+        switch (snap.State)
+        {
+            case CadLiveState.Connected:
+                liveCadButton.Opacity = 1.0;
+                liveCadButton.ToolTip = $"Live-предпросмотр в nanoCAD: {snap.DocumentName} ({snap.EntityCount} об., {snap.LastLatencyMs:0.#} мс)";
+                cadLiveBadge.Text = $"CAD Live: {snap.DocumentName} · {snap.EntityCount} об. · {snap.LastLatencyMs:0.#} мс";
+                cadLiveBadge.Foreground = Green;
+                cadLiveBadge.Visibility = Visibility.Visible;
+                break;
+            case CadLiveState.Connecting:
+                liveCadButton.Opacity = 0.8;
+                liveCadButton.ToolTip = "Live-предпросмотр в nanoCAD: подключение...";
+                cadLiveBadge.Text = "CAD: подключение...";
+                cadLiveBadge.Foreground = Blue;
+                cadLiveBadge.Visibility = Visibility.Visible;
+                break;
+            case CadLiveState.PausedDocumentChanged:
+                liveCadButton.Opacity = 0.75;
+                liveCadButton.ToolTip = snap.ErrorMessage ?? "Документ в nanoCAD сменился (пауза)";
+                cadLiveBadge.Text = "CAD: документ сменился (пауза)";
+                cadLiveBadge.Foreground = Gold;
+                cadLiveBadge.Visibility = Visibility.Visible;
+                break;
+            case CadLiveState.Disconnected:
+                liveCadButton.Opacity = 0.6;
+                liveCadButton.ToolTip = snap.ErrorMessage ?? "Мост nanoCAD недоступен";
+                cadLiveBadge.Text = "CAD: мост недоступен";
+                cadLiveBadge.Foreground = Red;
+                cadLiveBadge.Visibility = Visibility.Visible;
+                break;
+            default:
+                liveCadButton.Opacity = 0.6;
+                liveCadButton.ToolTip = "Live-предпросмотр в nanoCAD: выключен";
+                cadLiveBadge.Text = "";
+                cadLiveBadge.Visibility = Visibility.Collapsed;
+                break;
+        }
+        System.Windows.Automation.AutomationProperties.SetName(liveCadButton, (string)liveCadButton.ToolTip);
+    }
+
     private void Refresh(GraphPreview? preview = null)
     {
         var activePreview = preview ?? (workspace.PendingProposal != null && !workspace.IsProposalStale
@@ -91,6 +181,7 @@ internal sealed partial class EditorView
         var diags = activePreview == null ? Document.Diagnostics : activePreview.Diagnostics;
         canvas.Update(workspace, selected, activePreview);
         projection.Show(result, selected);
+        cadLive.Schedule(result);
         fileName.Text = workspace.Title;
         undo.IsEnabled = workspace.CanUndo || activePreview != null;
         redo.IsEnabled = workspace.CanRedo && activePreview == null;
@@ -327,6 +418,10 @@ internal sealed partial class EditorView
     private void Select(string? id, bool reveal = false)
     {
         number = null;
+        numberSlider = null;
+        sliderMinLabel = null;
+        sliderMaxLabel = null;
+        sliderDirty = false;
         idInput = null;
         selected = id;
         properties.Children.Clear();
@@ -581,8 +676,72 @@ internal sealed partial class EditorView
         var box = Box(panel, Board, 6, 3);
         box.BorderBrush = Line;
         box.BorderThickness = new Thickness(1);
-        box.Margin = new Thickness(0, 0, 0, 10);
+        box.Margin = new Thickness(0, 0, 0, 6);
         properties.Children.Add(box);
+
+        var (minVal, maxVal) = ComputeSliderRange(value);
+        var slider = new Slider
+        {
+            Minimum = minVal,
+            Maximum = maxVal,
+            Value = value,
+            SmallChange = 1,
+            LargeChange = 10,
+            IsSnapToTickEnabled = false,
+            IsMoveToPointEnabled = true,
+            Margin = new Thickness(0, 2, 0, 2),
+            ToolTip = "Ползунок числа: мгновенный предпросмотр, один шаг Undo при отпускании"
+        };
+        numberSlider = slider;
+        var minLbl = Label(Number(minVal), 11, Muted);
+        var maxLbl = Label(Number(maxVal), 11, Muted);
+        sliderMinLabel = minLbl;
+        sliderMaxLabel = maxLbl;
+        var rangeRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        DockItem(rangeRow, minLbl, Dock.Left);
+        DockItem(rangeRow, maxLbl, Dock.Right);
+
+        slider.ValueChanged += (_, e) =>
+        {
+            if (changing || slider != numberSlider || selected == null) return;
+            double rounded = Math.Round(e.NewValue, 2);
+            sliderDirty = true;
+            changing = true;
+            if (number != null) number.Text = rounded.ToString("R", CultureInfo.InvariantCulture);
+            changing = false;
+            if (rounded == Current?.Value) Refresh();
+            else Refresh(Document.Preview(workspace.Changes(new SetNumber(selected, rounded))));
+        };
+        slider.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) => CommitSlider()));
+        slider.PreviewMouseLeftButtonUp += (_, _) =>
+        {
+            if (sliderDirty) CommitSlider();
+        };
+        slider.KeyUp += (_, e) =>
+        {
+            if (sliderDirty && e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
+                CommitSlider();
+        };
+        properties.Children.Add(slider);
+        properties.Children.Add(rangeRow);
+    }
+
+    private static (double Min, double Max) ComputeSliderRange(double value)
+    {
+        if (Math.Abs(value) < 1e-9) return (-100, 100);
+        if (value > 0) return (0, Math.Max(100, Math.Ceiling(value * 3.0 / 10.0) * 10.0));
+        double abs = Math.Ceiling(Math.Abs(value) * 3.0 / 10.0) * 10.0;
+        return (-abs, abs);
+    }
+
+    internal void CommitSlider()
+    {
+        if (!sliderDirty || numberSlider == null || Current == null) return;
+        double rounded = Math.Round(numberSlider.Value, 2);
+        sliderDirty = false;
+        if (Current.Value != rounded)
+            workspace.Apply(workspace.Changes(new SetNumber(Current.Id, rounded)));
+        ResetNumber();
     }
 
     private void FocusNumber()
@@ -600,6 +759,19 @@ internal sealed partial class EditorView
         if (number == null || Current == null) return;
         changing = true;
         number.Text = Current.Value.ToString("R", CultureInfo.InvariantCulture);
+        if (numberSlider != null)
+        {
+            if (Current.Value < numberSlider.Minimum || Current.Value > numberSlider.Maximum)
+            {
+                var (minVal, maxVal) = ComputeSliderRange(Current.Value);
+                numberSlider.Minimum = Math.Min(minVal, Current.Value);
+                numberSlider.Maximum = Math.Max(maxVal, Current.Value);
+                if (sliderMinLabel != null) sliderMinLabel.Text = Number(numberSlider.Minimum);
+                if (sliderMaxLabel != null) sliderMaxLabel.Text = Number(numberSlider.Maximum);
+            }
+            numberSlider.Value = Current.Value;
+        }
+        sliderDirty = false;
         changing = false;
         Refresh();
     }
@@ -695,7 +867,7 @@ internal sealed partial class EditorView
     public bool MayClose()
     {
         if (!CommitNumber() || !CommitRename()) return false;
-        if (!workspace.Dirty) { StopSessionServer(); return true; }
+        if (!workspace.Dirty) { StopSessionServer(); cadLive.DisableAndClearSync(); return true; }
         bool close = MessageBox.Show(Host, "Сохранить изменения графа?", "Graph Editor",
             MessageBoxButton.YesNoCancel, MessageBoxImage.Question) switch
         {
@@ -703,7 +875,7 @@ internal sealed partial class EditorView
             MessageBoxResult.No => true,
             _ => false
         };
-        if (close) StopSessionServer();
+        if (close) { StopSessionServer(); cadLive.DisableAndClearSync(); }
         return close;
     }
 

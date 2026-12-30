@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Graph.CadBridge;
 using Graph.Core;
 using Graph.Editing;
 
@@ -309,6 +310,98 @@ internal static class Program
             Layout(bugView, 1440, 865);
             Check("Undo принятого предложения вписывает граф без обрезания сверху (BUG-003)",
                 bugWs.Graph.Nodes.All(n => bugCanvas.ScreenRect(n.Id) is { Top: >= 0 }));
+
+            // --- v1.1: Live Preview (CadLivePreviewController + Slider + Live CAD button) ---
+            var trussRes = GraphEngine.Load("examples/truss.json");
+            var frameRes = GraphEngine.Load("examples/3d/frame-2floor.json");
+            var trussPrev = CadLivePreviewController.ToPreviewEntities(trussRes);
+            var framePrev = CadLivePreviewController.ToPreviewEntities(frameRes);
+            Check("Live Preview конвертирует 2D ферму (3 Line)",
+                trussPrev.Count == 3 && trussPrev.All(e => e.Type == "Line"));
+            Check("Live Preview конвертирует 3D каркас (2 Box3D, 1 Extrusion3D, 1 Line3D)",
+                framePrev.Count == 4 &&
+                framePrev.Count(e => e.Type == "Box3D") == 2 &&
+                framePrev.Count(e => e.Type == "Extrusion3D") == 1 &&
+                framePrev.Count(e => e.Type == "Line3D") == 1);
+
+            string livePipe = "nvp-wpf-live-" + Guid.NewGuid().ToString("N");
+            var fake = new FakeCadReadAdapter();
+            fake.AddDocument("doc-1", "Live1.dwg", new[] { new CadLayerInfo("0", false, false, false, 7) },
+                Array.Empty<CadEntitySnapshot>(), makeActive: true, bind: false);
+            fake.AddDocument("doc-2", "Live2.dwg", new[] { new CadLayerInfo("0", false, false, false, 7) },
+                Array.Empty<CadEntitySnapshot>(), makeActive: false, bind: false);
+            using (var server = new CadBridgeServer(fake, livePipe))
+            {
+                server.Start();
+                using var ctrl = new CadLivePreviewController(livePipe, debounceMs: 50, leaseMs: 0);
+                var snapOn = ctrl.EnableAsync(trussRes).GetAwaiter().GetResult();
+                Check("Live Preview подключается к мосту без записи в DWG",
+                    snapOn.State == CadLiveState.Connected &&
+                    snapOn.DocumentId == "doc-1" &&
+                    snapOn.EntityCount == 3 &&
+                    snapOn.ModelEntityCount == 0 &&
+                    fake.DbMod == 0 &&
+                    fake.HasActivePreview);
+
+                int beforeBurst = ctrl.SentFrameCount;
+                for (int i = 0; i < 15; i++)
+                    ctrl.Schedule(i == 14 ? frameRes : trussRes);
+                System.Threading.Thread.Sleep(260);
+                int burstSent = ctrl.SentFrameCount - beforeBurst;
+                Check("Live Preview дебаунсит и коалесцирует серию из 15 кадров",
+                    burstSent >= 1 && burstSent <= 4 &&
+                    ctrl.Snapshot.State == CadLiveState.Connected &&
+                    ctrl.Snapshot.EntityCount == 4 &&
+                    fake.DbMod == 0);
+
+                fake.SwitchDocument("doc-2");
+                ctrl.Schedule(trussRes);
+                System.Threading.Thread.Sleep(200);
+                int afterMismatch = ctrl.SentFrameCount;
+                ctrl.Schedule(trussRes);
+                System.Threading.Thread.Sleep(150);
+                Check("Live Preview встаёт на паузу при смене документа в CAD",
+                    ctrl.Snapshot.State == CadLiveState.PausedDocumentChanged &&
+                    ctrl.SentFrameCount == afterMismatch);
+
+                fake.SwitchDocument("doc-1");
+                var snapRe = ctrl.EnableAsync(trussRes).GetAwaiter().GetResult();
+                Check("Live Preview переподключается к исходному документу",
+                    snapRe.State == CadLiveState.Connected && fake.HasActivePreview);
+
+                ctrl.DisableAsync(clearRemote: true).GetAwaiter().GetResult();
+                Check("Live Preview очищает временную геометрию при выключении",
+                    ctrl.Snapshot.State == CadLiveState.Off && !fake.HasActivePreview && fake.DbMod == 0);
+
+                var snapDisconnect = ctrl.EnableAsync(trussRes).GetAwaiter().GetResult();
+                server.Dispose();
+                ctrl.Schedule(frameRes);
+                var waitEnd = DateTime.UtcNow.AddMilliseconds(2500);
+                while (ctrl.Snapshot.State != CadLiveState.Disconnected && DateTime.UtcNow < waitEnd)
+                    System.Threading.Thread.Sleep(50);
+                Check("Live Preview корректно переходит в Disconnected при разрыве канала",
+                    snapDisconnect.State == CadLiveState.Connected &&
+                    ctrl.Snapshot.State == CadLiveState.Disconnected);
+            }
+
+            var liveWs = Workspace.Open(Example);
+            var liveView = new EditorView(liveWs);
+            Layout(liveView, 1440, 865);
+            var liveBtn = Button(liveView, "Live-предпросмотр в nanoCAD");
+            var slider = Find<Slider>(liveView).Single();
+            long revBeforeSlider = liveWs.Graph.Revision;
+            slider.Value = 85;
+            Check("Ползунок Number обновляет предпросмотр без увеличения ревизии",
+                liveWs.Graph.Revision == revBeforeSlider &&
+                Find<TextBox>(liveView).Any(t => t.Text == "85"));
+            liveView.CommitSlider();
+            Check("Отпускание ползунка фиксирует один шаг Undo",
+                liveWs.Graph.Revision == revBeforeSlider + 1 &&
+                liveWs.Graph.Result!.Lines[^1].End.X == 170 &&
+                liveBtn.IsEnabled);
+            Undo(liveView);
+            Check("Один Ctrl+Z откатывает всё перемещение ползунка",
+                liveWs.Graph.Result!.Lines[^1].End.X == 120);
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

@@ -28,11 +28,14 @@ internal sealed partial class EditorView : DockPanel
     private readonly TextBlock zoom = Label("", 13, Text, true);
     private readonly TextBlock fileName = Label("", 14, Text, true);
     private readonly TextBlock summary = Label("", 12, Muted);
+    private readonly TextBlock cadLiveBadge = Label("", 12, Muted);
     private readonly TextBlock status = Label("", 13);
     private readonly TextBlock nodeCount = Label("", 12, Muted);
     private readonly Border statusLight = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4) };
     private Button undo = null!, redo = null!, export = null!;
-    private Button runButton = null!, autoButton = null!, stopButton = null!, aiButton = null!, sessionButton = null!;
+    private Button runButton = null!, autoButton = null!, stopButton = null!, aiButton = null!, sessionButton = null!, liveCadButton = null!;
+    private readonly CadLivePreviewController cadLive = new();
+    internal CadLivePreviewController LivePreview => cadLive;
     private GraphSessionServer? sessionServer;
     private Border assistantBar = null!, proposalCard = null!;
     private TextBox aiPrompt = null!;
@@ -43,6 +46,9 @@ internal sealed partial class EditorView : DockPanel
     private Workspace workspace;
     private string? selected;
     private TextBox? number;
+    private Slider? numberSlider;
+    private TextBlock? sliderMinLabel, sliderMaxLabel;
+    private bool sliderDirty;
     private TextBox? idInput;
     private GraphDocument Document => workspace.Graph;
 
@@ -66,6 +72,7 @@ internal sealed partial class EditorView : DockPanel
         canvas.EditNumber += FocusNumber;
         canvas.Moved += (id, to) => { workspace.Move(id, to); Refresh(); };
         canvas.Command += command => Apply(command);
+        cadLive.StateChanged += OnCadLiveStateChanged;
         Loaded += (_, _) => canvas.Focus();
         PreviewKeyDown += Shortcut;
         PreviewMouseDown += (_, e) =>
@@ -104,8 +111,11 @@ internal sealed partial class EditorView : DockPanel
         DockItem(bar, Rule(true), Dock.Left);
         aiButton = Tool("spark", "AI-ассистент · локальные шаблоны и проверка JSON", ToggleAssistant, "AI", Purple);
         sessionButton = Tool("auto", "Общая сессия MCP: доступ закрыт", ToggleSession, "MCP", Muted);
+        liveCadButton = Tool("live", "Live-предпросмотр в nanoCAD: выключен", ToggleLiveCad, "Live CAD", Blue);
+        liveCadButton.Opacity = 0.6;
         DockItem(bar, aiButton, Dock.Left);
         DockItem(bar, sessionButton, Dock.Left);
+        DockItem(bar, liveCadButton, Dock.Left);
         export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
             "Экспорт JSON", Gold, Ink("413627"));
         export.Padding = new Thickness(14, 9, 14, 9);
@@ -119,6 +129,9 @@ internal sealed partial class EditorView : DockPanel
         statusLight.Margin = new Thickness(0, 0, 9, 0);
         DockItem(bar, statusLight, Dock.Left);
         DockItem(bar, summary, Dock.Right);
+        cadLiveBadge.Margin = new Thickness(0, 0, 14, 0);
+        cadLiveBadge.Visibility = Visibility.Collapsed;
+        DockItem(bar, cadLiveBadge, Dock.Right);
         status.Cursor = Cursors.Hand;
         status.Margin = new Thickness(0, 0, 14, 0);
         status.MouseLeftButtonDown += (_, _) =>

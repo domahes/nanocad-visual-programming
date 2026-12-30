@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Graph.Editor.Wpf/Graph.Editor.Wpf.csproj" />
+    <ProjectReference Include="../../src/Graph.CadBridge/Graph.CadBridge.csproj" />
   </ItemGroup>
 </Project>
