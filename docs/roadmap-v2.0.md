@@ -109,18 +109,19 @@
 
 ---
 
-### `v1.5` · Вложенные списки, `Lacing` и `List@Level`
+### `v1.5` · Вложенные списки, `Lacing` и `List@Level` — **выполнено**
 
-- **Пакет `1.5.1` — Модель данных и миграция (`Graph.Core`, `Graph.Editing`, `Graph.Cli`):**
-  - Расширить значения графа до вложенных списков произвольной глубины.
-  - Добавить опциональные поля `lacing` и `inputLevels` в JSON графа v1 и обновить схему, валидатор и `Graph.Cli migrate`.
-- **Пакет `1.5.2` — Движок `Lacing` и узлы списков (`Graph.Core`):**
-  - Режимы `Auto`, `Shortest`, `Longest`, `CrossProduct`.
-  - Выбор уровня входа `@L1` / `@L2` / `@L3` и флаг `keepListStructure`.
-  - Новые узлы: `ListFlatten`, `ListTranspose`, `ListChop`, `ListGroupByKey`, `ListFilterByBoolMask`, `ListSortByKey`, `ListUniqueItems`.
-- **Пакет `1.5.3` — UX списков и регрессия:**
-  - Индикаторы `Lacing` и `@L` прямо на карточках WPF, древовидный просмотр в `Watch`.
-  - Проверка полной обратной совместимости: все 7 эталонных примеров `1.0.0` дают побитово совпадающие результаты.
+- **Реализовано:**
+  - Детерминированный движок вложенных списков, режимов сопоставления `LacingMode` (`Auto`, `Shortest`, `Longest`, `CrossProduct`) и `List@Level` (`@L1`–`@L3` с флагом `keepListStructure`) в [ListEngine.cs](../src/Graph.Core/ListEngine.cs).
+  - 7 новых узлов списков (`70 → 77`): `ListFlatten`, `ListTranspose`, `ListChop`, `ListGroupByKey`, `ListFilterByBoolMask`, `ListSortByKey`, `ListUniqueItems` в [NodeCatalog.cs](../src/Graph.Core/NodeCatalog.cs), совместимость списков со скалярными/списочными входами (`IsCompatible`), опциональные `lacing`/`inputLevels` в JSON v1 и ключе кэша в [GraphDefinition.cs](../src/Graph.Core/GraphDefinition.cs) и [GraphEngine.cs](../src/Graph.Core/GraphEngine.cs).
+  - Команды `SetLacing` / `SetInputLevel`, сериализация JSON v1 / `.nvp`, `GraphSession`, `GraphMigrator` и JSON Schema (`graph://schema/version/1`) в [GraphCommands.cs](../src/Graph.Editing/GraphCommands.cs), [Draft.cs](../src/Graph.Editing/Draft.cs), [GraphDocument.cs](../src/Graph.Editing/GraphDocument.cs), [NvpProject.cs](../src/Graph.Editing/NvpProject.cs), [GraphSession.cs](../src/Graph.Editing/GraphSession.cs) и [GraphApplication.cs](../src/Graph.Editing/GraphApplication.cs).
+  - Индикаторы `@L` и бейджи `S`/`L`/`×` на карточках, селекторы `Lacing` и `@L` в инспекторе и древовидный `TreeView` в `Watch` для вложенных списков в [Ui.cs](../src/Graph.Editor.Wpf/Ui.cs), [GraphCanvas.cs](../src/Graph.Editor.Wpf/GraphCanvas.cs) и [EditorActions.cs](../src/Graph.Editor.Wpf/EditorActions.cs).
+- **Проверки:** `artifacts/v1.5` (Release, 0 предупреждений), **11/11 наборов, 207/207 проверок** (`Graph.Tests`: `34/34`, `Graph.Editing.Tests`: `25/25`, `Graph.Editor.Wpf.Tests`: `68/68`, `Graph.Mcp.Server.Tests`: `18/18`, `Graph.Release.Tests`: `9/9` — все 7 эталонных примеров `1.0.0` и миграции `.nvp` сохранены без изменений).
+- **Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 24488`, `nvp-cad-bridge-v1`):**
+  - Граф `CodeBlock` (`0..100..50`, `0..60..30`) + `Point` (`crossProduct`) + `ListFlatten` + `Circle` (`allCircles=9`) + `ListFilterByBoolMask` (`filteredCircles=5`).
+  - `HumanLocal` sync: `status=applied, created=9, uniqueHandles=9`.
+  - `ShowPreviewAsync` (ACI 2) для 5 отфильтрованных окружностей: `entityCount=5, modelEntityCount=9, gen=1` (без записи в DWG).
+  - `ClearPreviewAsync`: `entityCount=0, modelEntityCount=9`, `NVPLIVESYNCSTOP`, `NVPBRIDGESTOP`, процесс закрыт (`V15_LIVE_VERIFY_PASS=True`).
 
 ---
 
@@ -167,4 +168,4 @@
 
 ## 6. Следующий шаг
 
-**Фаза A (`v1.1`–`v1.3`) и `v1.4` завершены** и подтверждены живыми прогонами в nanoCAD `26.0.7714.4962`. Следующий шаг — **`v1.5` · Вложенные списки, `Lacing` и `List@Level`**.
+**Фаза A (`v1.1`–`v1.3`), `v1.4` и `v1.5` завершены** и подтверждены живыми прогонами в nanoCAD `26.0.7714.4962`. Следующий шаг — **`v1.6` · Инженерная библиотека узлов и нативный BIM/IFC**.

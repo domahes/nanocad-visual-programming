@@ -30,6 +30,7 @@ internal static class Ui
         "Boolean" or "Toggle" or "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" => Red,
         "String" or "LayerPicker" or "Dropdown" => Muted,
         "CodeBlock" or "Formula" => Purple,
+        "ListFlatten" or "ListTranspose" or "ListChop" or "ListGroupByKey" or "ListFilterByBoolMask" or "ListSortByKey" or "ListUniqueItems" => Gold,
         "AiPromptNode" or "McpToolNode" => Purple,
         "Point" or "PointList" or "GridPoints" or "PointsZip" or "Point3D" or "Points3DZip" or "Box3D" or "Extrude" => Blue,
         "BimElement" or "TotalVolume" or "BimTakeoff" => Gold,

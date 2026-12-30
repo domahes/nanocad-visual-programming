@@ -52,7 +52,7 @@ internal sealed class Draft
         if (diagnostics.Count > 0)
             return new(nodes, outputs, null, diagnostics.AsReadOnly(), IsStale: false, Watch: null);
 
-        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs, n.BoolValue, n.StringValue, n.Manual));
+        var model = nodes.ToDictionary(n => n.Id, n => new Node(n.Id, n.Type, n.Value, n.Inputs, n.BoolValue, n.StringValue, n.Manual, n.Lacing, n.InputLevels));
         var trace = new Dictionary<string, EvaluatedNode>(StringComparer.Ordinal);
         try
         {
@@ -144,6 +144,31 @@ internal sealed class Draft
                     throw new GraphException("Требуются параметры ручного запуска.", "invalid_manual_node", setManual.Id);
                 setManual.Settings.Validate(manualNode.Type, manualNode.Id);
                 _nodes[setManual.Id] = manualNode with { Manual = setManual.Settings };
+                break;
+
+            case SetLacing setLacing:
+                var lacedNode = Get(setLacing.Id);
+                var lacedDesc = NodeCatalog.Describe(lacedNode.Type);
+                if (lacedDesc.Inputs.Count == 0 || !Enum.IsDefined(typeof(LacingMode), setLacing.Lacing))
+                    throw new GraphException($"Режим сопоставления недоступен для узла «{setLacing.Id}».", "invalid_lacing", setLacing.Id);
+                _nodes[setLacing.Id] = lacedNode with { Lacing = setLacing.Lacing };
+                break;
+
+            case SetInputLevel setLevel:
+                var lvlNode = Get(setLevel.Id);
+                if (string.IsNullOrWhiteSpace(setLevel.Port) || !NodeCatalog.Ports(lvlNode.Type).Contains(setLevel.Port, StringComparer.Ordinal))
+                    throw new GraphException($"Порт «{setLevel.Id}.{setLevel.Port}» не найден.", "invalid_input_level", setLevel.Id, setLevel.Port);
+                if (setLevel.Level != null && setLevel.Level.Level is < 1 or > 3)
+                    throw new GraphException($"Уровень @L{setLevel.Level.Level} должен быть от 1 до 3.", "invalid_input_level", setLevel.Id, setLevel.Port);
+                var levels = lvlNode.InputLevels != null
+                    ? new Dictionary<string, InputLevelSpec>(lvlNode.InputLevels, StringComparer.Ordinal)
+                    : new Dictionary<string, InputLevelSpec>(StringComparer.Ordinal);
+                if (setLevel.Level == null) levels.Remove(setLevel.Port);
+                else levels[setLevel.Port] = setLevel.Level;
+                _nodes[setLevel.Id] = lvlNode with
+                {
+                    InputLevels = levels.Count == 0 ? null : new ReadOnlyDictionary<string, InputLevelSpec>(levels)
+                };
                 break;
 
             case RenameNode rename:

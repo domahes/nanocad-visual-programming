@@ -49,6 +49,10 @@ public sealed class GraphDocument
         foreach (var node in graph.Nodes.Values)
         {
             commands.Add(new AddNode(node.Id, node.Type, node.Value, node.BoolValue, node.StringValue, node.Manual));
+            if (node.Lacing != LacingMode.Auto) commands.Add(new SetLacing(node.Id, node.Lacing));
+            if (node.InputLevels != null)
+                foreach (var (port, spec) in node.InputLevels)
+                    commands.Add(new SetInputLevel(node.Id, port, spec));
             if (NodeCatalog.IsOutputType(node.Type)) commands.Add(new SetOutput(node.Id, false));
         }
         foreach (var node in graph.Nodes.Values)
@@ -100,7 +104,29 @@ public sealed class GraphDocument
             if (desc.HasBooleanValue) return new { id = n.Id, type = n.Type, value = n.BoolValue };
             if (desc.HasStringValue) return new { id = n.Id, type = n.Type, value = n.StringValue };
             if (ManualNodeSettings.IsManual(n.Type)) return new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() };
-            return new { id = n.Id, type = n.Type, inputs = n.Inputs };
+            if (n.Lacing == LacingMode.Auto && (n.InputLevels == null || n.InputLevels.Count == 0))
+                return new { id = n.Id, type = n.Type, inputs = n.Inputs };
+            var obj = new Dictionary<string, object>
+            {
+                ["id"] = n.Id,
+                ["type"] = n.Type,
+                ["inputs"] = n.Inputs
+            };
+            if (n.Lacing != LacingMode.Auto)
+                obj["lacing"] = LacingCodec.Format(n.Lacing);
+            if (n.InputLevels is { Count: > 0 } lvls)
+            {
+                var serializedLevels = new Dictionary<string, object>(StringComparer.Ordinal);
+                foreach (var (port, spec) in lvls.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                {
+                    if (spec.KeepListStructure)
+                        serializedLevels[port] = new { level = spec.Level, keepListStructure = true };
+                    else
+                        serializedLevels[port] = new { level = spec.Level };
+                }
+                obj["inputLevels"] = serializedLevels;
+            }
+            return obj;
         });
         var json = JsonSerializer.Serialize(new { version = 1, nodes, outputs = preview.Outputs },
             new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });

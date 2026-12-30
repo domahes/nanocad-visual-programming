@@ -56,6 +56,7 @@ internal static class Program
             ("Повторное использование общих ветвей с кэшем и без", SharedInputs),
             ("CAD-узлы v1.2 и выборочная инвалидация кэша при смене ревизии снимка", CadNodesAndCache),
             ("CodeBlock, Formula и узлы-контролы v1.4", CodeBlockAndControls),
+            ("Вложенные списки, Lacing (Auto/Shortest/Longest/CrossProduct), List@Level и узлы списков v1.5", NestedListsAndLacing),
         };
 
         int failed = 0;
@@ -106,7 +107,7 @@ internal static class Program
 
     private static void CatalogMetadata()
     {
-        Check(NodeCatalog.All.Count == 70);
+        Check(NodeCatalog.All.Count == 77);
         var point = NodeCatalog.Describe("Point");
         Check(point.Category == "Геометрия" && point.DisplayName == "Точка");
         Check(NodeCatalog.InputType("Point", "x") == "Number");
@@ -120,7 +121,7 @@ internal static class Program
         var root = doc.RootElement;
         Check(root.GetProperty("schemaVersion").GetInt32() == 1);
         var nodes = root.GetProperty("nodes");
-        Check(nodes.GetArrayLength() == 70);
+        Check(nodes.GetArrayLength() == 77);
         var line = nodes.EnumerateArray().Single(n => n.GetProperty("type").GetString() == "Line");
         var inputs = line.GetProperty("inputs").EnumerateArray().ToList();
         Check(inputs.Count == 2 &&
@@ -347,6 +348,118 @@ internal static class Program
         Check((string)res.Nodes.Single(n => n.Id == "lp").Value! == "BIM_Columns");
         Check((string)res.Nodes.Single(n => n.Id == "dd").Value! == "Concrete B25");
         Check(Math.Abs((double)res.Nodes.Single(n => n.Id == "fm").Value! - 13.0) < 1e-9);
+    }
+
+    private static void NestedListsAndLacing()
+    {
+        // Shortest vs Longest vs CrossProduct on Add([1, 2, 3], [10, 20])
+        string MakeAddGraph(string lacing) => @"{
+          ""version"": 1,
+          ""nodes"": [
+            { ""id"": ""a"", ""type"": ""CodeBlock"", ""value"": ""[1, 2, 3]"" },
+            { ""id"": ""b"", ""type"": ""CodeBlock"", ""value"": ""[10, 20]"" },
+            { ""id"": ""sum"", ""type"": ""Add"", ""lacing"": """ + lacing + @""", ""inputs"": { ""a"": ""a"", ""b"": ""b"" } },
+            { ""id"": ""z"", ""type"": ""Number"", ""value"": 0 },
+            { ""id"": ""p0"", ""type"": ""Point"", ""inputs"": { ""x"": ""z"", ""y"": ""z"" } },
+            { ""id"": ""p1"", ""type"": ""Point"", ""inputs"": { ""x"": ""sum"", ""y"": ""z"" } },
+            { ""id"": ""ln"", ""type"": ""Line"", ""inputs"": { ""start"": ""p0"", ""end"": ""p1"" } }
+          ],
+          ""outputs"": [""ln""]
+        }";
+
+        var rShort = GraphEngine.Evaluate(MakeAddGraph("shortest"));
+        Check(rShort.Lines.Count == 2);
+        Check(rShort.Lines.Select(l => l.End.X).SequenceEqual(new[] { 11.0, 22.0 }));
+
+        var rLong = GraphEngine.Evaluate(MakeAddGraph("longest"));
+        Check(rLong.Lines.Count == 3);
+        Check(rLong.Lines.Select(l => l.End.X).SequenceEqual(new[] { 11.0, 22.0, 23.0 }));
+
+        var rCross = GraphEngine.Evaluate(MakeAddGraph("crossProduct"));
+        var crossVal = ListEngine.AsObjectList(rCross.Nodes.Single(n => n.Id == "sum").Value!);
+        Check(crossVal.Count == 3 && ListEngine.AsObjectList(crossVal[0]).Count == 2);
+        Check(rCross.Lines.Count == 6);
+        Check(rCross.Lines.Select(l => l.Id).Distinct().Count() == 6);
+
+        // List@Level (@L2 with keepListStructure: false vs true) on rank-3 nested list with ListCount
+        string levelGraph(bool keep) => @"{
+          ""version"": 1,
+          ""nodes"": [
+            { ""id"": ""nested"", ""type"": ""CodeBlock"", ""value"": ""[[[1, 2], [3]], [[4, 5, 6]]]"" },
+            { ""id"": ""cnt"", ""type"": ""ListCount"", ""inputs"": { ""list"": ""nested"" }, ""inputLevels"": { ""list"": { ""level"": 2" + (keep ? @", ""keepListStructure"": true" : "") + @" } } },
+            { ""id"": ""z"", ""type"": ""Number"", ""value"": 0 },
+            { ""id"": ""one"", ""type"": ""Number"", ""value"": 1 },
+            { ""id"": ""p0"", ""type"": ""Point"", ""inputs"": { ""x"": ""z"", ""y"": ""z"" } },
+            { ""id"": ""p1"", ""type"": ""Point"", ""inputs"": { ""x"": ""one"", ""y"": ""z"" } },
+            { ""id"": ""ln"", ""type"": ""Line"", ""inputs"": { ""start"": ""p0"", ""end"": ""p1"" } }
+          ],
+          ""outputs"": [""ln""]
+        }";
+
+        var flatCounts = (IReadOnlyList<double>)GraphEngine.Evaluate(levelGraph(false)).Nodes.Single(n => n.Id == "cnt").Value!;
+        Check(flatCounts.SequenceEqual(new[] { 2.0, 1.0, 3.0 }));
+
+        var keptCounts = ListEngine.AsObjectList(GraphEngine.Evaluate(levelGraph(true)).Nodes.Single(n => n.Id == "cnt").Value!);
+        Check(keptCounts.Count == 2);
+        Check(((IReadOnlyList<double>)keptCounts[0]).SequenceEqual(new[] { 2.0, 1.0 }));
+        Check(((IReadOnlyList<double>)keptCounts[1]).SequenceEqual(new[] { 3.0 }));
+
+        // All 7 new list nodes: Flatten, Transpose, Chop, GroupByKey, FilterByBoolMask, SortByKey, UniqueItems
+        string listOpsJson = @"{
+          ""version"": 1,
+          ""nodes"": [
+            { ""id"": ""raw"", ""type"": ""CodeBlock"", ""value"": ""[[1, 2], [3, 4, 5]]"" },
+            { ""id"": ""d0"", ""type"": ""Number"", ""value"": 0 },
+            { ""id"": ""d2"", ""type"": ""Number"", ""value"": 2 },
+            { ""id"": ""fl"", ""type"": ""ListFlatten"", ""inputs"": { ""list"": ""raw"", ""depth"": ""d0"" } },
+            { ""id"": ""tr"", ""type"": ""ListTranspose"", ""inputs"": { ""list"": ""raw"" } },
+            { ""id"": ""ch"", ""type"": ""ListChop"", ""inputs"": { ""list"": ""fl"", ""length"": ""d2"" } },
+            { ""id"": ""vals"", ""type"": ""CodeBlock"", ""value"": ""[10, 20, 30, 20, 10]"" },
+            { ""id"": ""keys"", ""type"": ""CodeBlock"", ""value"": ""[2, 1, 2, 1, 3]"" },
+            { ""id"": ""grp"", ""type"": ""ListGroupByKey"", ""inputs"": { ""list"": ""vals"", ""keys"": ""keys"" } },
+            { ""id"": ""srt"", ""type"": ""ListSortByKey"", ""inputs"": { ""list"": ""vals"", ""keys"": ""keys"" } },
+            { ""id"": ""unq"", ""type"": ""ListUniqueItems"", ""inputs"": { ""list"": ""vals"" } },
+            { ""id"": ""msk"", ""type"": ""CodeBlock"", ""value"": ""[true, false, true, false, true]"" },
+            { ""id"": ""flt"", ""type"": ""ListFilterByBoolMask"", ""inputs"": { ""list"": ""vals"", ""mask"": ""msk"" } },
+            { ""id"": ""p0"", ""type"": ""Point"", ""inputs"": { ""x"": ""d0"", ""y"": ""d0"" } },
+            { ""id"": ""p1"", ""type"": ""Point"", ""inputs"": { ""x"": ""d2"", ""y"": ""d0"" } },
+            { ""id"": ""ln"", ""type"": ""Line"", ""inputs"": { ""start"": ""p0"", ""end"": ""p1"" } }
+          ],
+          ""outputs"": [""ln""]
+        }";
+        var lo = GraphEngine.Evaluate(listOpsJson);
+        Check(((IReadOnlyList<double>)lo.Nodes.Single(n => n.Id == "fl").Value!).SequenceEqual(new[] { 1.0, 2.0, 3.0, 4.0, 5.0 }));
+        var tr = ListEngine.AsObjectList(lo.Nodes.Single(n => n.Id == "tr").Value!);
+        Check(tr.Count == 3 && ((IReadOnlyList<double>)tr[0]).SequenceEqual(new[] { 1.0, 3.0 }) && ((IReadOnlyList<double>)tr[2]).SequenceEqual(new[] { 5.0 }));
+        var ch = ListEngine.AsObjectList(lo.Nodes.Single(n => n.Id == "ch").Value!);
+        Check(ch.Count == 3 && ((IReadOnlyList<double>)ch[2]).SequenceEqual(new[] { 5.0 }));
+        var grp = ListEngine.AsObjectList(lo.Nodes.Single(n => n.Id == "grp").Value!);
+        Check(grp.Count == 3 && ((IReadOnlyList<double>)grp[0]).SequenceEqual(new[] { 10.0, 30.0 }));
+        Check(((IReadOnlyList<double>)lo.Nodes.Single(n => n.Id == "srt").Value!).SequenceEqual(new[] { 20.0, 20.0, 10.0, 30.0, 10.0 }));
+        Check(((IReadOnlyList<double>)lo.Nodes.Single(n => n.Id == "unq").Value!).SequenceEqual(new[] { 10.0, 20.0, 30.0 }));
+        Check(((IReadOnlyList<double>)lo.Nodes.Single(n => n.Id == "flt").Value!).SequenceEqual(new[] { 10.0, 30.0, 10.0 }));
+
+        // Cross-product range limit guard (> 4096)
+        string overflowCross = @"{
+          ""version"": 1,
+          ""nodes"": [
+            { ""id"": ""r1"", ""type"": ""CodeBlock"", ""value"": ""0..100..1"" },
+            { ""id"": ""r2"", ""type"": ""CodeBlock"", ""value"": ""0..100..1"" },
+            { ""id"": ""p"", ""type"": ""Point"", ""lacing"": ""crossProduct"", ""inputs"": { ""x"": ""r1"", ""y"": ""r2"" } },
+            { ""id"": ""rad"", ""type"": ""Number"", ""value"": 1 },
+            { ""id"": ""c"", ""type"": ""Circle"", ""inputs"": { ""center"": ""p"", ""radius"": ""rad"" } }
+          ],
+          ""outputs"": [""c""]
+        }";
+        Expect<GraphException>(() => GraphEngine.Evaluate(overflowCross), "предел");
+
+        // All 7 v1.0.0 reference examples still evaluate cleanly
+        foreach (string ex in new[] { "examples/truss.json", "examples/parametric-truss.json", "examples/column-grid.json",
+            "examples/radial-array.json", "examples/mixed-geometry.json", "examples/3d/frame-2floor.json", "examples/3d/truss-3d.json" })
+        {
+            var r = GraphEngine.Load(ex);
+            Check(r.Lines.Count + r.Circles.Count + r.Arcs.Count + r.Polylines.Count + r.Lines3D.Count + r.Polylines3D.Count + r.Boxes3D.Count + r.Extrusions3D.Count > 0);
+        }
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

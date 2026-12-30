@@ -167,18 +167,21 @@ internal static class Program
                     Check(!(bool)variant["additionalProperties"]!);
                     var props = variant["properties"]!.AsObject();
                     var required = variant["required"]!.AsArray().Select(n => (string)n!).ToHashSet();
-                    Check(required.SetEquals(props.Select(p => p.Key)) && required.Contains("id") && required.Contains("type"));
                     if (node.HasNumericValue || node.HasBooleanValue || node.HasStringValue)
                     {
+                        Check(required.SetEquals(props.Select(p => p.Key)) && required.Contains("id") && required.Contains("type"));
                         string expectedType = node.HasNumericValue ? "number" : node.HasBooleanValue ? "boolean" : "string";
                         Check((string?)props["value"]!["type"] == expectedType && props["inputs"] == null);
                         continue;
                     }
                     if (ManualNodeSettings.IsManual(node.Type))
                     {
+                        Check(required.SetEquals(props.Select(p => p.Key)) && required.Contains("id") && required.Contains("type"));
                         Check(props["manual"] != null && props["inputs"] == null && props["value"] == null);
                         continue;
                     }
+                    Check(required.SetEquals(new[] { "id", "type", "inputs" }));
+                    Check(props["lacing"] != null && props["inputLevels"] != null);
                     var inputs = props["inputs"]!;
                     Check(!(bool)inputs["additionalProperties"]! && props["value"] == null);
                     var ports = NodeCatalog.Ports(node.Type);

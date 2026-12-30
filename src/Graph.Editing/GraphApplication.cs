@@ -180,6 +180,29 @@ public sealed class GraphApplication
                     properties = ports.ToDictionary(name => name, _ => id),
                     additionalProperties = false
                 };
+                var requiredKeys = properties.Keys.ToArray();
+                properties["lacing"] = new
+                {
+                    type = "string",
+                    @enum = new[] { "auto", "shortest", "longest", "crossProduct" }
+                };
+                properties["inputLevels"] = new
+                {
+                    type = "object",
+                    properties = ports.ToDictionary(name => name, _ => (object)new
+                    {
+                        type = "object",
+                        required = new[] { "level" },
+                        properties = new Dictionary<string, object>
+                        {
+                            ["level"] = new { type = "integer", minimum = 1, maximum = 3 },
+                            ["keepListStructure"] = new { type = "boolean" }
+                        },
+                        additionalProperties = false
+                    }),
+                    additionalProperties = false
+                };
+                return new { type = "object", required = requiredKeys, properties, additionalProperties = false };
             }
             return new { type = "object", required = properties.Keys.ToArray(), properties, additionalProperties = false };
         }

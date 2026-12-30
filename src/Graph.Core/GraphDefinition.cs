@@ -26,7 +26,9 @@ internal sealed record Node(
     IReadOnlyDictionary<string, string> Inputs,
     bool BoolValue = false,
     string StringValue = "",
-    ManualNodeSettings? Manual = null);
+    ManualNodeSettings? Manual = null,
+    LacingMode Lacing = LacingMode.Auto,
+    IReadOnlyDictionary<string, InputLevelSpec>? InputLevels = null);
 
 internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<string> Outputs)
 {
@@ -120,12 +122,50 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
         if (descriptor == null)
             throw new GraphException($"Узел «{id}» имеет неизвестный тип «{type}».", "unknown_type", id);
         var ports = descriptor.Inputs.Select(p => p.Name).ToArray();
-        CheckFields(item, id, "id", "type", "inputs");
+        CheckFieldsWithOptional(item, id, new[] { "id", "type", "inputs" }, "lacing", "inputLevels");
         var links = item.GetProperty("inputs");
         CheckFields(links, $"{id}.inputs", ports);
         foreach (string port in ports)
             inputs.Add(port, ReadId(links.GetProperty(port), $"{id}.{port}"));
-        return new Node(id, type, 0, inputs);
+
+        LacingMode lacing = LacingMode.Auto;
+        if (item.TryGetProperty("lacing", out var lacingEl))
+        {
+            if (lacingEl.ValueKind != JsonValueKind.String || !LacingCodec.TryParse(lacingEl.GetString(), out lacing))
+                throw new GraphException($"Недопустимый режим сопоставления в узле «{id}.lacing».", "invalid_lacing", id);
+        }
+
+        IReadOnlyDictionary<string, InputLevelSpec>? inputLevels = null;
+        if (item.TryGetProperty("inputLevels", out var levelsEl))
+        {
+            if (levelsEl.ValueKind != JsonValueKind.Object)
+                throw new GraphException($"Поле «{id}.inputLevels» должно быть объектом.", "invalid_input_level", id);
+            var map = new Dictionary<string, InputLevelSpec>(StringComparer.Ordinal);
+            var portSet = new HashSet<string>(ports, StringComparer.Ordinal);
+            foreach (var prop in levelsEl.EnumerateObject())
+            {
+                if (!portSet.Contains(prop.Name) || map.ContainsKey(prop.Name))
+                    throw new GraphException($"Недопустимый или повторный порт «{id}.inputLevels.{prop.Name}».",
+                        "invalid_input_level", id, prop.Name);
+                var specEl = prop.Value;
+                CheckFieldsWithOptional(specEl, $"{id}.inputLevels.{prop.Name}", new[] { "level" }, "keepListStructure");
+                var lvlEl = specEl.GetProperty("level");
+                if (lvlEl.ValueKind != JsonValueKind.Number || !lvlEl.TryGetInt32(out int lvl) || lvl is < 1 or > 3)
+                    throw new GraphException($"Уровень «{id}.inputLevels.{prop.Name}.level» должен быть 1, 2 или 3.",
+                        "invalid_input_level", id, prop.Name);
+                bool keep = false;
+                if (specEl.TryGetProperty("keepListStructure", out var keepEl))
+                {
+                    if (keepEl.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        throw new GraphException($"Флаг keepListStructure в «{id}.inputLevels.{prop.Name}» должен быть bool.",
+                            "invalid_input_level", id, prop.Name);
+                    keep = keepEl.GetBoolean();
+                }
+                map[prop.Name] = new InputLevelSpec(lvl, keep);
+            }
+            if (map.Count > 0) inputLevels = map;
+        }
+        return new Node(id, type, 0, inputs, Lacing: lacing, InputLevels: inputLevels);
     }
 
     private static string ReadId(JsonElement element, string path)
@@ -139,15 +179,23 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
         && s.All(c => char.IsLetterOrDigit(c) || c is '_' or '-');
 
     // JsonDocument accepts duplicate keys. Reject them before any value is used for drawing.
-    internal static void CheckFields(JsonElement element, string path, params string[] names)
+    internal static void CheckFields(JsonElement element, string path, params string[] names) =>
+        CheckFieldsWithOptional(element, path, names);
+
+    internal static void CheckFieldsWithOptional(JsonElement element, string path, string[] required, params string[] optional)
     {
         if (element.ValueKind != JsonValueKind.Object)
             throw new GraphException($"Ожидался объект «{path}».");
-        var missing = new HashSet<string>(names);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var reqSet = new HashSet<string>(required, StringComparer.Ordinal);
+        var optSet = new HashSet<string>(optional, StringComparer.Ordinal);
         foreach (var field in element.EnumerateObject())
-            if (!missing.Remove(field.Name))
+        {
+            if (!seen.Add(field.Name) || (!reqSet.Contains(field.Name) && !optSet.Contains(field.Name)))
                 throw new GraphException($"Лишнее или повторное поле «{path}.{field.Name}».");
-        if (missing.Count > 0)
-            throw new GraphException($"Отсутствует поле «{path}.{missing.First()}».");
+        }
+        foreach (string name in required)
+            if (!seen.Contains(name))
+                throw new GraphException($"Отсутствует поле «{path}.{name}».");
     }
 }

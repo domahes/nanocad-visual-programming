@@ -86,7 +86,10 @@ public sealed record SessionCommandDto(
     string? Source = null,
     string? Target = null,
     string? Port = null,
-    bool? Enabled = null)
+    bool? Enabled = null,
+    string? Lacing = null,
+    int? Level = null,
+    bool? KeepListStructure = null)
 {
     public static SessionCommandDto FromCommand(GraphCommand command) => command switch
     {
@@ -98,6 +101,8 @@ public sealed record SessionCommandDto(
         SetNumber sn => new("setNumber", Id: sn.Id, Value: JsonSerializer.SerializeToElement(sn.Value)),
         SetBoolean sb => new("setBoolean", Id: sb.Id, Value: JsonSerializer.SerializeToElement(sb.Value)),
         SetString ss => new("setString", Id: ss.Id, Value: JsonSerializer.SerializeToElement(ss.Value)),
+        SetLacing sl => new("setLacing", Id: sl.Id, Lacing: LacingCodec.Format(sl.Lacing)),
+        SetInputLevel sil => new("setInputLevel", Id: sil.Id, Port: sil.Port, Level: sil.Level?.Level, KeepListStructure: sil.Level?.KeepListStructure),
         Connect c => new("connect", Source: c.Source, Target: c.Target, Port: c.Port),
         Disconnect d => new("disconnect", Target: d.Target, Port: d.Port),
         SetOutput so => new("setOutput", Id: so.Id, Enabled: so.Enabled),
@@ -114,6 +119,9 @@ public sealed record SessionCommandDto(
             "setNumber" => new SetNumber(Require(Id, "id"), ReadDouble(Value, "value")),
             "setBoolean" => new SetBoolean(Require(Id, "id"), ReadBool(Value, "value")),
             "setString" => new SetString(Require(Id, "id"), ReadString(Value, "value")),
+            "setLacing" => new SetLacing(Require(Id, "id"), ParseLacing(Lacing)),
+            "setInputLevel" => new SetInputLevel(Require(Id, "id"), Require(Port, "port"),
+                Level.HasValue ? new InputLevelSpec(Level.Value, KeepListStructure ?? false) : null),
             "connect" => new Connect(Require(Source, "source"), Require(Target, "target"), Require(Port, "port")),
             "disconnect" => new Disconnect(Require(Target, "target"), Require(Port, "port")),
             "setOutput" => new SetOutput(Require(Id, "id"), Enabled ?? throw new GraphSessionException(GraphSessionErrorCodes.InvalidRequest, "Missing enabled.")),
@@ -152,6 +160,11 @@ public sealed record SessionCommandDto(
         el is { ValueKind: JsonValueKind.String } e
             ? e.GetString() ?? ""
             : throw new GraphSessionException(GraphSessionErrorCodes.InvalidRequest, $"Expected string for '{name}'.");
+
+    private static LacingMode ParseLacing(string? raw) =>
+        LacingCodec.TryParse(raw, out var mode)
+            ? mode
+            : throw new GraphSessionException(GraphSessionErrorCodes.InvalidRequest, $"Invalid lacing mode '{raw}'.");
 }
 
 public sealed record SessionProposeParams(

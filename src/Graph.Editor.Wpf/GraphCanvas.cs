@@ -499,10 +499,26 @@ internal sealed class GraphCanvas : Surface
             bool filled = node.Inputs.TryGetValue(port, out string? input);
             Brush outline = diagnostics.Any(d => d.NodeId == node.Id && d.Port == port) ? Red : typed;
             dc.DrawEllipse(filled ? outline : Body, new Pen(outline, 2), new Point(0, y), 4.5, 4.5);
-            Caption(dc, port, 14, y, 12.5, Muted, 82, mono: true);
+            string portLabel = port;
+            if (node.InputLevels != null && node.InputLevels.TryGetValue(port, out var lvlSpec))
+                portLabel = $"{port} @L{lvlSpec.Level}{(lvlSpec.KeepListStructure ? "*" : "")}";
+            Caption(dc, portLabel, 14, y, lvlSpecTag(node, port) ? 10.5 : 12.5,
+                lvlSpecTag(node, port) ? Gold : Muted, 96, mono: true);
             string value = input == null ? "—" : values.GetValueOrDefault(input, input);
-            Caption(dc, value, 98, y, 12, Text, node.Type == "Add" ? 36 : 102, mono: true,
+            Caption(dc, value, 110, y, 12, Text, node.Type == "Add" ? 30 : 90, mono: true,
                 align: node.Type == "Add" ? TextAlignment.Left : TextAlignment.Right);
+        }
+        if (node.Lacing != LacingMode.Auto)
+        {
+            string badge = node.Lacing switch
+            {
+                LacingMode.Shortest => "S",
+                LacingMode.Longest => "L",
+                LacingMode.CrossProduct => "×",
+                _ => ""
+            };
+            dc.DrawRoundedRectangle(Purple, null, new Rect(W - 26, cardH - 22, 18, 16), 4, 4);
+            Caption(dc, badge, W - 26, cardH - 14, 10.5, Board, 18, bold: true, align: TextAlignment.Center);
         }
         if (node.Type == "Add")
             Caption(dc, values.GetValueOrDefault(node.Id, "—"), 134, SocketY, 15, Purple, 66,
@@ -512,6 +528,9 @@ internal sealed class GraphCanvas : Surface
         dc.DrawEllipse(color, new Pen(Board, 1.7), new Point(W, cardH / 2 + 18), 6.3, 6.3);
         dc.Pop();
     }
+
+    private static bool lvlSpecTag(EditorNode node, string port) =>
+        node.InputLevels != null && node.InputLevels.ContainsKey(port);
 
     private static Brush SafeBrush(string hex, Brush fallback)
     {

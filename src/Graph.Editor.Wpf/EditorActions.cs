@@ -592,7 +592,7 @@ internal sealed partial class EditorView
         status.Foreground = error ? Red : Text;
     }
 
-    private void Select(string? id, bool reveal = false)
+    internal void Select(string? id, bool reveal = false)
     {
         number = null;
         numberSlider = null;
@@ -742,7 +742,7 @@ internal sealed partial class EditorView
             foreach (var port in desc.Inputs)
             {
                 var name = Label(port.DisplayName, 12, Muted);
-                name.Width = 84;
+                name.Width = 66;
                 name.FontFamily = Mono;
                 var row = new DockPanel
                 {
@@ -750,13 +750,86 @@ internal sealed partial class EditorView
                     ToolTip = $"{port.Description} ({port.Type})"
                 };
                 DockItem(row, name, Dock.Left);
+
+                var levelBox = new ComboBox
+                {
+                    Width = 54,
+                    FontSize = 10.5,
+                    Margin = new Thickness(2, 0, 2, 0),
+                    ToolTip = $"Уровень списка (@L) для входа {port.Name} (* = сохранить структуру)"
+                };
+                var levelOptions = new (string Label, InputLevelSpec? Spec)[]
+                {
+                    ("—", null),
+                    ("@L1", new InputLevelSpec(1, false)),
+                    ("@L2", new InputLevelSpec(2, false)),
+                    ("@L3", new InputLevelSpec(3, false)),
+                    ("@L1*", new InputLevelSpec(1, true)),
+                    ("@L2*", new InputLevelSpec(2, true)),
+                    ("@L3*", new InputLevelSpec(3, true))
+                };
+                int selLvlIdx = 0;
+                InputLevelSpec? curSpec = node.InputLevels != null && node.InputLevels.TryGetValue(port.Name, out var s) ? s : null;
+                for (int k = 0; k < levelOptions.Length; k++)
+                {
+                    levelBox.Items.Add(levelOptions[k].Label);
+                    if (Equals(levelOptions[k].Spec, curSpec)) selLvlIdx = k;
+                }
+                levelBox.SelectedIndex = selLvlIdx;
+                string capturedPort = port.Name;
+                levelBox.SelectionChanged += (_, _) =>
+                {
+                    if (levelBox.SelectedIndex >= 0 && levelBox.SelectedIndex < levelOptions.Length)
+                    {
+                        var nextSpec = levelOptions[levelBox.SelectedIndex].Spec;
+                        if (!Equals(nextSpec, curSpec))
+                            Apply(new SetInputLevel(node.Id, capturedPort, nextSpec));
+                    }
+                };
+                DockItem(row, levelBox, Dock.Right);
+
                 if (node.Inputs.TryGetValue(port.Name, out var source))
                 {
                     DockItem(row, Tool("close", "Разорвать связь", () => Apply(new Disconnect(node.Id, port.Name))), Dock.Right);
                     row.Children.Add(Link(source, source));
                 }
-                else row.Children.Add(Label("Нет связи", 13, Red));
+                else row.Children.Add(Label("Нет связи", 12, Red));
                 properties.Children.Add(row);
+            }
+
+            if (desc.Inputs.Count > 0)
+            {
+                Subheading("Сопоставление (Lacing)");
+                var lacingBox = new ComboBox
+                {
+                    Margin = new Thickness(0, 2, 0, 8),
+                    FontSize = 12,
+                    ToolTip = "Режим сопоставления списков (Auto / Shortest / Longest / CrossProduct)"
+                };
+                var modes = new[]
+                {
+                    (LacingMode.Auto, "Auto (Авто)"),
+                    (LacingMode.Shortest, "Shortest (Кратчайший)"),
+                    (LacingMode.Longest, "Longest (Длиннейший)"),
+                    (LacingMode.CrossProduct, "CrossProduct (Декартово)")
+                };
+                int selModeIdx = 0;
+                for (int k = 0; k < modes.Length; k++)
+                {
+                    lacingBox.Items.Add(modes[k].Item2);
+                    if (modes[k].Item1 == node.Lacing) selModeIdx = k;
+                }
+                lacingBox.SelectedIndex = selModeIdx;
+                lacingBox.SelectionChanged += (_, _) =>
+                {
+                    if (lacingBox.SelectedIndex >= 0 && lacingBox.SelectedIndex < modes.Length)
+                    {
+                        var nextMode = modes[lacingBox.SelectedIndex].Item1;
+                        if (nextMode != node.Lacing)
+                            Apply(new SetLacing(node.Id, nextMode));
+                    }
+                };
+                properties.Children.Add(lacingBox);
             }
         }
         if (desc.IsOutputCandidate)
@@ -809,11 +882,61 @@ internal sealed partial class EditorView
             var meta = Label($"{eval.ValueType}  ·  {eval.DurationMs:0.###} мс{cacheTag}", 11.5, Muted);
             meta.Margin = new Thickness(0, 2, 0, 4);
             watchPanel.Children.Add(meta);
+            if (ListEngine.IsList(eval.Value))
+            {
+                var tree = new TreeView
+                {
+                    MaxHeight = 200,
+                    Background = Board,
+                    BorderBrush = Line,
+                    BorderThickness = new Thickness(1),
+                    Margin = new Thickness(0, 4, 0, 4),
+                    FontFamily = Mono,
+                    FontSize = 11.5
+                };
+                foreach (var child in BuildWatchTreeNodes(eval.Value!, depth: 0))
+                    tree.Items.Add(child);
+                watchPanel.Children.Add(tree);
+            }
         }
         else
         {
             watchPanel.Children.Add(Label("Нет значения", 12, Muted));
         }
+    }
+
+    private static System.Collections.Generic.List<TreeViewItem> BuildWatchTreeNodes(object value, int depth)
+    {
+        const int maxPerLevel = 64;
+        var items = new System.Collections.Generic.List<TreeViewItem>();
+        if (!ListEngine.IsList(value) || depth >= ListEngine.MaxNestingDepth) return items;
+        var list = ListEngine.AsObjectList(value);
+        int limit = Math.Min(list.Count, maxPerLevel);
+        for (int i = 0; i < limit; i++)
+        {
+            object elem = list[i];
+            var item = new TreeViewItem
+            {
+                Foreground = ListEngine.IsList(elem) ? Gold : Text,
+                Header = $"[{i}] {ListEngine.FormatLabel(elem)}",
+                IsExpanded = depth < 1 && limit <= 12
+            };
+            if (ListEngine.IsList(elem))
+            {
+                foreach (var sub in BuildWatchTreeNodes(elem, depth + 1))
+                    item.Items.Add(sub);
+            }
+            items.Add(item);
+        }
+        if (list.Count > maxPerLevel)
+        {
+            items.Add(new TreeViewItem
+            {
+                Foreground = Muted,
+                Header = $"... (+{list.Count - maxPerLevel})"
+            });
+        }
+        return items;
     }
 
     private Button Link(string id, string text)

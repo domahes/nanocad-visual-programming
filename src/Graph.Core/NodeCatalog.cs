@@ -130,6 +130,20 @@ public static class NodeCatalog
         new("PointsZip", "Точки из списков", "Списки", "Собирает список точек из списков координат X и Y.", "PointList",
             PortsOf(P("xs", "NumberList", "Координаты X"), P("ys", "NumberList", "Координаты Y")),
             Constraints: Rules("Списки xs и ys должны быть одной длины")),
+        new("ListFlatten", "Выровнять список", "Списки", "Убирает вложенность списка на указанную глубину (0 — полностью).", "List",
+            PortsOf(P("list", "List", "Список"), P("depth", "Number", "Глубина (0 — полностью)"))),
+        new("ListTranspose", "Транспонировать", "Списки", "Меняет местами строки и столбцы во вложенном списке.", "List",
+            PortsOf(P("list", "List", "Вложенный список"))),
+        new("ListChop", "Разбить список", "Списки", "Делит список на подсписки фиксированной длины.", "List",
+            PortsOf(P("list", "List", "Список"), P("length", "Number", "Размер подсписка"))),
+        new("ListGroupByKey", "Группировать по ключу", "Списки", "Группирует элементы списка по списку ключей.", "List",
+            PortsOf(P("list", "List", "Список"), P("keys", "List", "Ключи"))),
+        new("ListFilterByBoolMask", "Фильтр по маске", "Списки", "Оставляет элементы списка, для которых маска равна true.", "List",
+            PortsOf(P("list", "List", "Список"), P("mask", "List", "Логическая маска"))),
+        new("ListSortByKey", "Сортировать по ключу", "Списки", "Стабильно сортирует список по возрастанию ключей.", "List",
+            PortsOf(P("list", "List", "Список"), P("keys", "List", "Ключи"))),
+        new("ListUniqueItems", "Уникальные элементы", "Списки", "Удаляет дубликаты с сохранением порядка.", "List",
+            PortsOf(P("list", "List", "Список"))),
 
         // Геометрия (9)
         new("Point", "Точка", "Геометрия", "Точка на плоскости XY.", "Point",
@@ -429,6 +443,14 @@ public static class NodeCatalog
             return sourceType is "CadEntity" or "CadEntityList" or "List";
         if (targetType == "List")
             return sourceType is "NumberList" or "PointList" or "Point3List" or "GeometryList" or "CadEntityList" or "List";
+        // Allow list types to connect to scalar/list ports for Dynamo-style Lacing.
+        if (sourceType == "NumberList" && targetType == "Number") return true;
+        if (sourceType == "PointList" && targetType == "Point") return true;
+        if (sourceType == "Point3List" && targetType == "Point3") return true;
+        if (sourceType == "CadEntityList" && targetType == "CadEntity") return true;
+        if (sourceType == "List" && targetType is "Number" or "Boolean" or "String" or "Point" or "Point3"
+            or "Geometry" or "CadEntity" or "NumberList" or "PointList" or "Point3List" or "GeometryList" or "CadEntityList")
+            return true;
         return false;
     }
 

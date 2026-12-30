@@ -19,7 +19,9 @@ public sealed class NvpProject
 
     private sealed record PlacedNode(string Id, string Type, double Value,
         IReadOnlyDictionary<string, string> Inputs, double X, double Y,
-        bool BoolValue = false, string StringValue = "", ManualNodeSettings? Manual = null);
+        bool BoolValue = false, string StringValue = "", ManualNodeSettings? Manual = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Lacing = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, InputLevelSpec>? InputLevels = null);
 
     private sealed record ProjectData(int Version, PlacedNode[] Nodes, string[] Outputs,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasGroup[]? Groups = null,
@@ -56,7 +58,7 @@ public sealed class NvpProject
                 {
                     string path = $"Nodes[{index++}]";
                     ValidateFields(node, path, new[] { "Id", "Type", "Value", "Inputs", "X", "Y" },
-                        "BoolValue", "StringValue", "Manual");
+                        "BoolValue", "StringValue", "Manual", "Lacing", "InputLevels");
                     ValidateFields(node.GetProperty("Inputs"), path + ".Inputs", Array.Empty<string>(),
                         extrasPermitted: true);
                 }
@@ -78,6 +80,15 @@ public sealed class NvpProject
                 !positions.TryAdd(n.Id, (n.X, n.Y)))
                 throw new GraphException("Проверьте идентификаторы узлов и координаты проекта.", "invalid_project", n?.Id);
             commands.Add(new AddNode(n.Id, n.Type, n.Value, n.BoolValue, n.StringValue ?? "", n.Manual));
+            if (n.Lacing != null)
+            {
+                if (!LacingCodec.TryParse(n.Lacing, out var lacing))
+                    throw new GraphException($"Недопустимый режим Lacing в узле «{n.Id}».", "invalid_lacing", n.Id);
+                if (lacing != LacingMode.Auto) commands.Add(new SetLacing(n.Id, lacing));
+            }
+            if (n.InputLevels != null)
+                foreach (var (port, spec) in n.InputLevels)
+                    commands.Add(new SetInputLevel(n.Id, port, spec));
             if (NodeCatalog.IsOutputType(n.Type)) commands.Add(new SetOutput(n.Id, false));
         }
         foreach (var n in data.Nodes)
@@ -100,7 +111,9 @@ public sealed class NvpProject
         var nodes = graph.Nodes.Select(n =>
         {
             var (x, y) = position(n.Id);
-            return new PlacedNode(n.Id, n.Type, n.Value, n.Inputs, x, y, n.BoolValue, n.StringValue, n.Manual);
+            return new PlacedNode(n.Id, n.Type, n.Value, n.Inputs, x, y, n.BoolValue, n.StringValue, n.Manual,
+                n.Lacing == LacingMode.Auto ? null : LacingCodec.Format(n.Lacing),
+                n.InputLevels is { Count: > 0 } lvls ? new Dictionary<string, InputLevelSpec>(lvls, StringComparer.Ordinal) : null);
         }).ToArray();
         var groupArr = groups is { Count: > 0 } ? groups.ToArray() : null;
         var noteArr = notes is { Count: > 0 } ? notes.ToArray() : null;

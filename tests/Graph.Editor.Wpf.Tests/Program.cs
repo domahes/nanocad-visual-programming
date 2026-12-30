@@ -560,6 +560,30 @@ internal static class Program
             syncView.OpenQuickSearch();
             syncView.CloseQuickSearch();
             Check("Быстрый поиск узлов Ctrl+Space открывается и закрывается", true);
+
+            // v1.5: Lacing, List@Level on Workspace + card render + Watch TreeView for nested lists
+            string listJsonPath = Path.Combine(folder.FullName, "v15-lacing.json");
+            File.WriteAllText(listJsonPath, @"{
+              ""version"": 1,
+              ""nodes"": [
+                { ""id"": ""rx"", ""type"": ""CodeBlock"", ""value"": ""[0, 10, 20]"" },
+                { ""id"": ""ry"", ""type"": ""CodeBlock"", ""value"": ""[0, 5]"" },
+                { ""id"": ""pt"", ""type"": ""Point"", ""lacing"": ""crossProduct"", ""inputs"": { ""x"": ""rx"", ""y"": ""ry"" }, ""inputLevels"": { ""x"": { ""level"": 1, ""keepListStructure"": true } } },
+                { ""id"": ""rr"", ""type"": ""Number"", ""value"": 2 },
+                { ""id"": ""cc"", ""type"": ""Circle"", ""inputs"": { ""center"": ""pt"", ""radius"": ""rr"" } }
+              ],
+              ""outputs"": [""cc""]
+            }");
+            var listWs = Workspace.Open(listJsonPath);
+            var listView = new EditorView(listWs);
+            Render(listView, folder, "v15-lacing-watch", 1280, 760);
+            listView.Select("pt");
+            Layout(listView, 1280, 760);
+            var watchTrees = Find<TreeView>(listView).ToList();
+            Check("WPF v1.5: Lacing CrossProduct, @L1* и Watch TreeView для вложенного списка",
+                listWs.Graph.Result!.Circles.Count == 6
+                && watchTrees.Count == 1
+                && watchTrees[0].Items.Count == 3);
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

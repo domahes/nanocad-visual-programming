@@ -42,7 +42,8 @@ internal static class Program
             ("Сравнение габаритов дуги и SVG полного оборота", ArcPreview),
             ("Неподдерживаемый запрос и ошибочная замена графа", InvalidProposal),
             ("Предложения: diff геометрии, отклонение, принятие (1 Undo) и устаревшая ревизия", ProposalLifecycle),
-            ("Проект NVP: группы и заметки (round-trip и совместимость)", ProjectGroupsAndNotes)
+            ("Проект NVP: группы и заметки (round-trip и совместимость)", ProjectGroupsAndNotes),
+            ("Lacing и List@Level: команды, Undo, кэш, JSON/NVP/миграция и отказ", LacingAndLevels)
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -56,7 +57,7 @@ internal static class Program
 
     private static void Catalog()
     {
-        Check(NodeCatalog.Types.Count == 70 && NodeCatalog.Ports("Number").Count == 0);
+        Check(NodeCatalog.Types.Count == 77 && NodeCatalog.Ports("Number").Count == 0);
         Check(NodeCatalog.Ports("Point").SequenceEqual(new[] { "x", "y" }));
         Check(NodeCatalog.OutputType("Add") == NodeCatalog.InputType("Point", "x"));
         Check(NodeCatalog.OutputType("Point") == NodeCatalog.InputType("Line", "end"));
@@ -511,6 +512,58 @@ internal static class Program
         var parsed = NvpProject.Parse(json);
         Check(parsed.Groups.Count == 1 && parsed.Groups[0].Title == "Пояс" && parsed.Groups[0].NodeIds.SequenceEqual(new[] { "half", "rise" }));
         Check(parsed.Notes.Count == 1 && parsed.Notes[0].Text == "Пролёт задаётся параметром half" && parsed.Notes[0].X == 120 && parsed.Notes[0].Width == 240);
+    }
+
+    private static void LacingAndLevels()
+    {
+        var doc = GraphDocument.Empty();
+        doc.Apply(Change(doc,
+            new AddNode("xs", "CodeBlock", StringValue: "[0, 10, 20]"),
+            new AddNode("ys", "CodeBlock", StringValue: "[0, 5]"),
+            new AddNode("pts", "Point"),
+            new Connect("xs", "pts", "x"),
+            new Connect("ys", "pts", "y"),
+            new AddNode("rad", "Number", 2),
+            new AddNode("c", "Circle"),
+            new Connect("pts", "c", "center"),
+            new Connect("rad", "c", "radius")));
+        Check(doc.Result!.Circles.Count == 2); // Auto = Shortest
+
+        doc.Apply(Change(doc, new SetLacing("pts", LacingMode.CrossProduct)));
+        Check(doc.Result!.Circles.Count == 6); // Cache invalidated & 3x2 grid
+
+        doc.Undo();
+        Check(doc.Result!.Circles.Count == 2);
+        doc.Redo();
+        Check(doc.Result!.Circles.Count == 6);
+
+        // Input level set + JSON v1 round-trip
+        doc.Apply(Change(doc, new SetInputLevel("c", "center", new InputLevelSpec(1, KeepListStructure: true))));
+        string json = doc.ToJson();
+        Check(json.Contains("\"crossProduct\"") && json.Contains("\"inputLevels\"") && json.Contains("\"keepListStructure\": true"));
+        var reparsed = GraphDocument.Parse(json);
+        Check(reparsed.Nodes.Single(n => n.Id == "pts").Lacing == LacingMode.CrossProduct);
+        Check(reparsed.Nodes.Single(n => n.Id == "c").InputLevels!["center"] == new InputLevelSpec(1, true));
+
+        // NVP round-trip + GraphMigrator strict validation
+        string nvp = NvpProject.Serialize(doc, _ => (0, 0));
+        string tmp = Path.Combine(Path.GetTempPath(), $"nvp_v15_{Guid.NewGuid():N}.nvp");
+        try
+        {
+            File.WriteAllText(tmp, nvp);
+            var migrated = GraphMigrator.Read(tmp);
+            Check(!migrated.Changed);
+            var loaded = NvpProject.Parse(migrated.Json);
+            Check(loaded.Graph.Nodes.Single(n => n.Id == "pts").Lacing == LacingMode.CrossProduct);
+            Check(loaded.Graph.Nodes.Single(n => n.Id == "c").InputLevels!["center"] == new InputLevelSpec(1, true));
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+
+        // Reject invalid lacing/level
+        Reject("invalid_lacing", () => doc.Apply(Change(doc, new SetLacing("rad", LacingMode.Longest))));
+        Reject("invalid_input_level", () => doc.Apply(Change(doc, new SetInputLevel("pts", "x", new InputLevelSpec(4)))));
+        Reject("invalid_lacing", () => GraphDocument.Parse(json.Replace("crossProduct", "bogus")));
+        Reject("invalid_input_level", () => GraphDocument.Parse(json.Replace("\"level\": 1", "\"level\": 9")));
     }
 
     private static void Reject(string code, Action action)

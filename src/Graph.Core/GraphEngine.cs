@@ -69,6 +69,8 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
     private readonly bool _booleanValue;
     private readonly string _stringValue;
     private readonly ManualNodeSettings? _manual;
+    private readonly LacingMode _lacing;
+    private readonly (string Port, int Level, bool Keep)[] _inputLevels;
     private readonly string? _cadDocId;
     private readonly long _cadRevision;
     private readonly Input[] _inputs;
@@ -90,6 +92,14 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         _booleanValue = node.BoolValue;
         _stringValue = node.StringValue;
         _manual = node.Manual;
+        _lacing = node.Lacing;
+        if (node.InputLevels is { Count: > 0 } lvls)
+        {
+            _inputLevels = lvls.OrderBy(kv => kv.Key, StringComparer.Ordinal)
+                .Select(kv => (kv.Key, kv.Value.Level, kv.Value.KeepListStructure))
+                .ToArray();
+        }
+        else _inputLevels = Array.Empty<(string, int, bool)>();
         bool cadSource = CadNodeOps.IsSourceNode(_type);
         _cadDocId = cadSource ? (cadContext?.DocumentId ?? "") : null;
         _cadRevision = cadSource ? (cadContext?.Revision ?? 0) : 0;
@@ -107,6 +117,13 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         hash.Add(_booleanValue);
         hash.Add(_stringValue, StringComparer.Ordinal);
         hash.Add(_manual);
+        hash.Add((int)_lacing);
+        foreach (var lv in _inputLevels)
+        {
+            hash.Add(lv.Port, StringComparer.Ordinal);
+            hash.Add(lv.Level);
+            hash.Add(lv.Keep);
+        }
         hash.Add(_cadDocId, StringComparer.Ordinal);
         hash.Add(_cadRevision);
         foreach (var input in _inputs)
@@ -125,6 +142,8 @@ internal readonly struct NodeCacheKey : IEquatable<NodeCacheKey>
         _booleanValue == other._booleanValue &&
         _stringValue == other._stringValue &&
         _manual == other._manual &&
+        _lacing == other._lacing &&
+        _inputLevels.AsSpan().SequenceEqual(other._inputLevels) &&
         _cadDocId == other._cadDocId &&
         _cadRevision == other._cadRevision &&
         _inputs.AsSpan().SequenceEqual(other._inputs);
@@ -324,6 +343,7 @@ public static class GraphEngine
         "Add" or "Subtract" or "Multiply" or "Divide" or "Power" or "Abs" or "Round" or "Min" or "Max" or "Sin" or "Cos" or
         "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" or "If" or
         "Range" or "LinSpace" or "ListCount" or "ListGet" or "ListJoin" or "GridPoints" or "PointsZip" or
+        "ListFlatten" or "ListTranspose" or "ListChop" or "ListGroupByKey" or "ListFilterByBoolMask" or "ListSortByKey" or "ListUniqueItems" or
         "Point" or "Line" or "Circle" or "Arc" or "Polyline" or "LineChain" or "LineZip" or "CircleAtPoints" or "TotalLength" or
         "Move" or "Rotate" or "Scale" or "Mirror" or "ArrayLinear" or "ArrayRadial" or
         "Point3D" or "Points3DZip" or "Line3D" or "Polyline3D" or "Box3D" or "Extrude" or "Move3D" or "ArrayLinear3D" or
@@ -347,11 +367,37 @@ public static class GraphEngine
         CadContextSnapshot? cadContext,
         CancellationToken cancellationToken)
     {
+        if (node.Inputs.Count == 0)
+            return ComputeSingle(node.Id, node, new Dictionary<string, object>(0, StringComparer.Ordinal), cadContext, cancellationToken);
+
+        var rawInputs = new Dictionary<string, object>(node.Inputs.Count, StringComparer.Ordinal);
+        foreach (var (port, srcId) in node.Inputs)
+            rawInputs[port] = values[srcId];
+
+        return ListEngine.ExecuteWithLacing(node, rawInputs,
+            (effectiveId, scopedInputs) => ComputeSingle(effectiveId, node, scopedInputs, cadContext, cancellationToken));
+    }
+
+    private static object ComputeSingle(
+        string id,
+        Node node,
+        IReadOnlyDictionary<string, object> rawInputs,
+        CadContextSnapshot? cadContext,
+        CancellationToken cancellationToken)
+    {
         T Input<T>(string port, string expectedRu)
         {
-            string id = node.Inputs[port];
-            if (values[id] is T value) return value;
-            throw new GraphException($"Вход «{node.Id}.{port}» ожидает {expectedRu}. Проверьте узел «{id}».",
+            if (rawInputs[port] is T value) return value;
+            string srcId = node.Inputs[port];
+            throw new GraphException($"Вход «{id}.{port}» ожидает {expectedRu}. Проверьте узел «{srcId}».",
+                "type_mismatch", node.Id, port);
+        }
+
+        IReadOnlyList<T> InputList<T>(string port, string expectedRu)
+        {
+            if (ListEngine.TryAsTypedList<T>(rawInputs[port], out var typed)) return typed;
+            string srcId = node.Inputs[port];
+            throw new GraphException($"Вход «{id}.{port}» ожидает {expectedRu}. Проверьте узел «{srcId}».",
                 "type_mismatch", node.Id, port);
         }
 
@@ -360,27 +406,27 @@ public static class GraphEngine
         string Str(string port) => Input<string>(port, "строку");
         Point2 Pt(string port) => Input<Point2>(port, "точку");
         Point3 Pt3(string port) => Input<Point3>(port, "3D-точку");
-        IReadOnlyList<double> NumList(string port) => Input<IReadOnlyList<double>>(port, "список чисел");
-        IReadOnlyList<Point2> PtList(string port) => Input<IReadOnlyList<Point2>>(port, "список точек");
-        IReadOnlyList<Point3> Pt3List(string port) => Input<IReadOnlyList<Point3>>(port, "список 3D-точек");
-        object Any(string port) => values[node.Inputs[port]];
+        IReadOnlyList<double> NumList(string port) => InputList<double>(port, "список чисел");
+        IReadOnlyList<Point2> PtList(string port) => InputList<Point2>(port, "список точек");
+        IReadOnlyList<Point3> Pt3List(string port) => InputList<Point3>(port, "список 3D-точек");
+        object Any(string port) => rawInputs[port];
 
-        return node.Type switch
+        object output = node.Type switch
         {
             // Ввод
             "Number" or "NumberSlider" => node.Value,
             "IntegerSlider" => Math.Round(node.Value, MidpointRounding.AwayFromZero),
             "Boolean" or "Toggle" => node.BoolValue,
             "String" or "LayerPicker" or "Dropdown" => node.StringValue,
-            "CodeBlock" => CodeBlockEngine.Evaluate(node.StringValue, node.Id),
-            "Formula" => CodeBlockEngine.Evaluate(Str("expr"), node.Id, Num("x"), Num("y")),
+            "CodeBlock" => CodeBlockEngine.Evaluate(node.StringValue, id),
+            "Formula" => CodeBlockEngine.Evaluate(Str("expr"), id, Num("x"), Num("y")),
             "AiPromptNode" or "McpToolNode" => (node.Manual ?? new ManualNodeSettings()).ReadPinned(node.Type, node.Id),
 
             // Математика
             "Add" => Num("a") + Num("b"),
             "Subtract" => Num("a") - Num("b"),
             "Multiply" => Num("a") * Num("b"),
-            "Divide" => DivideChecked(node.Id, Num("a"), Num("b")),
+            "Divide" => DivideChecked(id, Num("a"), Num("b")),
             "Power" => Math.Pow(Num("base"), Num("exp")),
             "Abs" => Math.Abs(Num("x")),
             "Round" => Math.Round(Num("x"), MidpointRounding.AwayFromZero),
@@ -399,60 +445,75 @@ public static class GraphEngine
             "If" => Bool("cond") ? Any("then") : Any("else"),
 
             // Списки
-            "Range" => MakeRange(node.Id, Num("start"), Num("step"), Num("count")),
-            "LinSpace" => MakeLinSpace(node.Id, Num("start"), Num("end"), Num("count")),
-            "ListCount" => (double)GetListCount(node.Id, Any("list")),
-            "ListGet" => GetListItem(node.Id, Any("list"), Num("index")),
-            "ListJoin" => JoinGeometry(node.Id, Any("a"), Any("b")),
-            "GridPoints" => MakeGridPoints(node.Id,
+            "Range" => MakeRange(id, Num("start"), Num("step"), Num("count")),
+            "LinSpace" => MakeLinSpace(id, Num("start"), Num("end"), Num("count")),
+            "ListCount" => (double)GetListCount(id, Any("list")),
+            "ListGet" => GetListItem(id, Any("list"), Num("index")),
+            "ListJoin" => JoinGeometry(id, Any("a"), Any("b")),
+            "GridPoints" => MakeGridPoints(id,
                 Num("originX"), Num("originY"), Num("stepX"), Num("stepY"), Num("countX"), Num("countY")),
-            "PointsZip" => ZipPoints(node.Id, NumList("xs"), NumList("ys")),
+            "PointsZip" => ZipPoints(id, NumList("xs"), NumList("ys")),
+            "ListFlatten" => ListEngine.Flatten(id, Any("list"), Num("depth")),
+            "ListTranspose" => ListEngine.Transpose(id, Any("list")),
+            "ListChop" => ListEngine.Chop(id, Any("list"), Num("length")),
+            "ListGroupByKey" => ListEngine.GroupByKey(id, Any("list"), Any("keys")),
+            "ListFilterByBoolMask" => ListEngine.FilterByBoolMask(id, Any("list"), Any("mask")),
+            "ListSortByKey" => ListEngine.SortByKey(id, Any("list"), Any("keys")),
+            "ListUniqueItems" => ListEngine.UniqueItems(id, Any("list")),
 
             // Геометрия
             "Point" => new Point2(Num("x"), Num("y")),
-            "Line" => new Segment(node.Id, Pt("start"), Pt("end")),
-            "Circle" => MakeCircle(node.Id, Pt("center"), Num("radius")),
-            "Arc" => MakeArc(node.Id, Pt("center"), Num("radius"), Num("startAngle"), Num("endAngle")),
-            "Polyline" => MakePolyline(node.Id, PtList("points")),
-            "LineChain" => MakeLineChain(node.Id, PtList("points")),
-            "LineZip" => ZipLines(node.Id, PtList("starts"), PtList("ends")),
-            "CircleAtPoints" => MakeCirclesAtPoints(node.Id, PtList("centers"), Num("radius")),
+            "Line" => new Segment(id, Pt("start"), Pt("end")),
+            "Circle" => MakeCircle(id, Pt("center"), Num("radius")),
+            "Arc" => MakeArc(id, Pt("center"), Num("radius"), Num("startAngle"), Num("endAngle")),
+            "Polyline" => MakePolyline(id, PtList("points")),
+            "LineChain" => MakeLineChain(id, PtList("points")),
+            "LineZip" => ZipLines(id, PtList("starts"), PtList("ends")),
+            "CircleAtPoints" => MakeCirclesAtPoints(id, PtList("centers"), Num("radius")),
             "TotalLength" => GeometryOps.Length(Any("geometry")),
 
             // Преобразования
-            "Move" => MakeMove(node.Id, Any("geometry"), Num("dx"), Num("dy")),
-            "Rotate" => MakeRotate(node.Id, Any("geometry"), Num("cx"), Num("cy"), Num("angleDeg")),
-            "Scale" => MakeScale(node.Id, Any("geometry"), Num("cx"), Num("cy"), Num("factor")),
-            "Mirror" => MakeMirror(node.Id, Any("geometry"), Pt("p1"), Pt("p2")),
-            "ArrayLinear" => MakeArrayLinear(node.Id, Any("geometry"), Num("dx"), Num("dy"), Num("count")),
-            "ArrayRadial" => MakeArrayRadial(node.Id, Any("geometry"), Num("cx"), Num("cy"), Num("count"), Num("totalAngleDeg")),
+            "Move" => MakeMove(id, Any("geometry"), Num("dx"), Num("dy")),
+            "Rotate" => MakeRotate(id, Any("geometry"), Num("cx"), Num("cy"), Num("angleDeg")),
+            "Scale" => MakeScale(id, Any("geometry"), Num("cx"), Num("cy"), Num("factor")),
+            "Mirror" => MakeMirror(id, Any("geometry"), Pt("p1"), Pt("p2")),
+            "ArrayLinear" => MakeArrayLinear(id, Any("geometry"), Num("dx"), Num("dy"), Num("count")),
+            "ArrayRadial" => MakeArrayRadial(id, Any("geometry"), Num("cx"), Num("cy"), Num("count"), Num("totalAngleDeg")),
 
             // 3D-геометрия
             "Point3D" => new Point3(Num("x"), Num("y"), Num("z")),
-            "Points3DZip" => ZipPoints3D(node.Id, NumList("xs"), NumList("ys"), NumList("zs")),
-            "Line3D" => new Segment3(node.Id, Pt3("start"), Pt3("end")),
-            "Polyline3D" => MakePolyline3D(node.Id, Pt3List("points")),
-            "Box3D" => MakeBox3D(node.Id, Pt3("origin"), Num("width"), Num("depth"), Num("height")),
-            "Extrude" => MakeExtrude(node.Id, Any("profile"), Num("height"), Num("elevation")),
-            "Move3D" => GeometryOps.TransformGeometry3D(Any("geometry"), node.Id, Num("dx"), Num("dy"), Num("dz")),
-            "ArrayLinear3D" => MakeArrayLinear3D(node.Id, Any("geometry"), Num("dx"), Num("dy"), Num("dz"), Num("count")),
+            "Points3DZip" => ZipPoints3D(id, NumList("xs"), NumList("ys"), NumList("zs")),
+            "Line3D" => new Segment3(id, Pt3("start"), Pt3("end")),
+            "Polyline3D" => MakePolyline3D(id, Pt3List("points")),
+            "Box3D" => MakeBox3D(id, Pt3("origin"), Num("width"), Num("depth"), Num("height")),
+            "Extrude" => MakeExtrude(id, Any("profile"), Num("height"), Num("elevation")),
+            "Move3D" => GeometryOps.TransformGeometry3D(Any("geometry"), id, Num("dx"), Num("dy"), Num("dz")),
+            "ArrayLinear3D" => MakeArrayLinear3D(id, Any("geometry"), Num("dx"), Num("dy"), Num("dz"), Num("count")),
 
             // BIM
-            "BimElement" => MakeBimElement(node.Id, Any("geometry"), Str("category"), Str("mark"), Str("material"), Str("level"), Str("layer")),
+            "BimElement" => MakeBimElement(id, Any("geometry"), Str("category"), Str("mark"), Str("material"), Str("level"), Str("layer")),
             "TotalVolume" => GeometryOps.Volume(Any("geometry")),
-            "BimTakeoff" => GeometryOps.BuildBimTakeoffJson(Any("geometry"), node.Id),
+            "BimTakeoff" => GeometryOps.BuildBimTakeoffJson(Any("geometry"), id),
 
             // CAD
-            "SelectEntity" => CadNodeOps.SelectEntity(node.Id, Str("handle"), cadContext),
+            "SelectEntity" => CadNodeOps.SelectEntity(id, Str("handle"), cadContext),
             "SelectEntitiesByLayer" => CadNodeOps.SelectEntitiesByLayer(Str("layer"), cadContext),
-            "GetEntityGeometry" => CadNodeOps.GetEntityGeometry(node.Id, Any("entity")),
-            "GetEntityProps" => CadNodeOps.GetEntityProps(node.Id, Any("entity"), Str("property")),
-            "GetBimProperty" => CadNodeOps.GetBimProperty(node.Id, Any("entity"), Str("field")),
-            "FilterByLayer" => CadNodeOps.FilterByLayer(node.Id, Any("entities"), Str("layer")),
-            "FilterByBim" => CadNodeOps.FilterByBim(node.Id, Any("entities"), Str("category"), Str("mark")),
+            "GetEntityGeometry" => CadNodeOps.GetEntityGeometry(id, Any("entity")),
+            "GetEntityProps" => CadNodeOps.GetEntityProps(id, Any("entity"), Str("property")),
+            "GetBimProperty" => CadNodeOps.GetBimProperty(id, Any("entity"), Str("field")),
+            "FilterByLayer" => CadNodeOps.FilterByLayer(id, Any("entities"), Str("layer")),
+            "FilterByBim" => CadNodeOps.FilterByBim(id, Any("entities"), Str("category"), Str("mark")),
 
-            _ => ExecuteDynamicNode(node, values, cancellationToken)
+            _ => NodeCatalog.Execute(new NodeExecutionContext(id, node.Type, rawInputs, cancellationToken))
         };
+
+        if (output is double number && !double.IsFinite(number))
+            throw new GraphException($"Переполнение в узле «{node.Id}».", "overflow", node.Id);
+        if (output is Segment line && line.Start == line.End)
+            throw new GraphException($"Отрезок «{id}» имеет нулевую длину.", "zero_length", node.Id);
+        if (output is Segment3 line3 && line3.Start == line3.End)
+            throw new GraphException($"3D-отрезок «{id}» имеет нулевую длину.", "zero_length", node.Id);
+        return output;
     }
 
     private static double DivideChecked(string id, double a, double b)
@@ -505,28 +566,16 @@ public static class GraphEngine
         return Array.AsReadOnly(list);
     }
 
-    private static int GetListCount(string id, object value) => value switch
-    {
-        IReadOnlyCollection<double> dl => dl.Count,
-        IReadOnlyCollection<Point2> pl => pl.Count,
-        IReadOnlyCollection<CadEntityData> cl => cl.Count,
-        IReadOnlyCollection<object> ol => ol.Count,
-        ICollection c => c.Count,
-        _ => throw new GraphException($"Вход «{id}.list» ожидает список.", "type_mismatch", id, "list")
-    };
+    private static int GetListCount(string id, object value) =>
+        ListEngine.AsObjectList(value, id, "list").Count;
 
     private static object GetListItem(string id, object value, double rawIndex)
     {
-        int count = GetListCount(id, value);
-        int idx = ReadCount(id, rawIndex, "index", min: 0, max: Math.Max(0, count - 1));
-        return value switch
-        {
-            IReadOnlyList<double> dl => dl[idx],
-            IReadOnlyList<Point2> pl => pl[idx],
-            IReadOnlyList<CadEntityData> cl => cl[idx],
-            IReadOnlyList<object> ol => ol[idx],
-            _ => throw new GraphException($"Индекс вне диапазона в узле «{id}».", "index_out_of_range", id, "index")
-        };
+        var list = ListEngine.AsObjectList(value, id, "list");
+        int idx = ReadCount(id, rawIndex, "index", min: 0, max: Math.Max(0, list.Count - 1));
+        if (list.Count == 0)
+            throw new GraphException($"Индекс вне диапазона в узле «{id}».", "index_out_of_range", id, "index");
+        return list[idx];
     }
 
     private static IReadOnlyList<object> JoinGeometry(string id, object a, object b)
@@ -795,21 +844,9 @@ public static class GraphEngine
         IReadOnlyList<double> => "NumberList",
         IReadOnlyList<Point2> => "PointList",
         IReadOnlyList<Point3> => "Point3List",
-        IReadOnlyList<object> => "GeometryList",
+        IReadOnlyList<object> ol => ol.Any(ListEngine.IsList) ? "List" : (NodeCatalog.IsOutputType(nodeType) ? "GeometryList" : "List"),
         _ => NodeCatalog.OutputType(nodeType)
     };
 
-    private static string FormatValue(object result) => result switch
-    {
-        double d => d.ToString("G7", CultureInfo.InvariantCulture),
-        bool b => b ? "true" : "false",
-        string s => s,
-        IReadOnlyList<double> dl => $"[{dl.Count} чисел]",
-        IReadOnlyList<Point2> pl => $"[{pl.Count} точек]",
-        IReadOnlyList<Point3> pl3 => $"[{pl3.Count} точек 3D]",
-        CadEntityData ce => $"{ce.Type} #{ce.Handle} ({ce.Layer})",
-        IReadOnlyList<CadEntityData> cl => $"[{cl.Count} объектов CAD]",
-        IReadOnlyList<object> ol => $"[{ol.Count} объектов]",
-        _ => Convert.ToString(result, CultureInfo.InvariantCulture) ?? ""
-    };
+    private static string FormatValue(object result) => ListEngine.FormatLabel(result);
 }
