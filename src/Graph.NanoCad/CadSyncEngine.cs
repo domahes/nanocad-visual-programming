@@ -144,7 +144,8 @@ internal static class CadSyncEngine
         long graphRevision,
         IReadOnlyList<CadSyncEntity> targets,
         bool overwriteConflicts = false,
-        int failAfterIndex = -1)
+        int failAfterIndex = -1,
+        bool skipConflicts = false)
     {
         Database db = doc.Database;
         using var tr = db.TransactionManager.StartTransaction();
@@ -162,7 +163,7 @@ internal static class CadSyncEngine
 
         var live = LoadLiveEntities(db, tr, state.Bindings, graphKey);
         var plan = CadPlanEngine.BuildPlan(docId, graphKey, graphRevision, targets, state.Bindings, live);
-        if (plan.ConflictCount > 0 && !overwriteConflicts)
+        if (plan.ConflictCount > 0 && !overwriteConflicts && !skipConflicts)
         {
             tr.Abort();
             throw new CadBridgeException(CadBridgeErrorCodes.ManualEditConflict,
@@ -171,9 +172,13 @@ internal static class CadSyncEngine
 
         var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
         var model = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+        var previousBindingsByKey = state.Bindings
+            .Where(b => string.Equals(b.GraphKey, graphKey, StringComparison.Ordinal))
+            .ToDictionary(b => b.OutputId, StringComparer.Ordinal);
         var nextBindings = state.Bindings
             .Where(b => !string.Equals(b.GraphKey, graphKey, StringComparison.Ordinal))
             .ToList();
+        var pausedHandles = new List<string>();
 
         int created = 0, updated = 0, deleted = 0, unchanged = 0, opIndex = 0;
         var now = DateTimeOffset.UtcNow;
@@ -182,6 +187,14 @@ internal static class CadSyncEngine
         {
             if (failAfterIndex >= 0 && opIndex == failAfterIndex)
                 throw new InvalidOperationException("Simulated mid-transaction failure.");
+
+            if (change.Action == "conflict" && !overwriteConflicts && skipConflicts)
+            {
+                if (previousBindingsByKey.TryGetValue(change.OutputId, out var prev))
+                    nextBindings.Add(prev);
+                if (change.Handle != null) pausedHandles.Add(change.Handle);
+                continue;
+            }
 
             if (change.Action == "unchanged" && change.Target != null && change.Handle != null)
             {
@@ -236,11 +249,14 @@ internal static class CadSyncEngine
         tr.Commit();
 
         CadTransientPreview.Clear(doc);
+        string status = pausedHandles.Count > 0 ? "partial_conflicts" : "applied";
         return new CadApplyResult(
-            requestId, docId, graphKey, "applied",
-            created, updated, deleted, unchanged, 0,
+            requestId, docId, graphKey, status,
+            created, updated, deleted, unchanged, pausedHandles.Count,
             CountModelEntities(db),
-            state.Bindings.Where(b => string.Equals(b.GraphKey, graphKey, StringComparison.Ordinal)).ToArray());
+            state.Bindings.Where(b => string.Equals(b.GraphKey, graphKey, StringComparison.Ordinal)).ToArray(),
+            pausedHandles.Count > 0 ? $"Пауза на конфликтных Handle: {string.Join(", ", pausedHandles)}." : null,
+            pausedHandles.Count > 0 ? pausedHandles.ToArray() : null);
     }
 
     public static int CountModelEntities(Database db)

@@ -23,6 +23,8 @@ public static class CadBridgeConstants
     public const string MethodPlanChanges = "cad/plan_changes";
     public const string MethodRequestApply = "cad/request_apply";
     public const string MethodPollEvents = "cad/events";
+    public const string MethodLiveSync = "cad/live_sync";
+    public const string MethodLiveSyncStatus = "cad/live_sync_status";
 }
 
 public static class CadBridgeErrorCodes
@@ -42,6 +44,8 @@ public static class CadBridgeErrorCodes
     public const string NoPendingRequest = "no_pending_request";
     public const string TransactionFailed = "transaction_failed";
     public const string CapabilityUnavailable = "capability_unavailable";
+    public const string LiveSyncForbidden = "live_sync_forbidden";
+    public const string LiveSyncDisabled = "live_sync_disabled";
     public const string InternalError = "internal_error";
 }
 

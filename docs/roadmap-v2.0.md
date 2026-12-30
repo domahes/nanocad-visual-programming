@@ -27,7 +27,7 @@
 | --- | --- | :---: | --- | --- | --- |
 | **`v1.1`** | A · Live-режим | P0 | `1.0.0` | **Выполнено:** Live Preview (WPF ↔ `TransientManager` с дебаунсом) | **186/186** тестов (`11/11`) + живой прогон в nanoCAD 26 (`2D median 16,25 мс`, `3D median 13,24 мс`, WPF бейдж `17,2 мс`, `modelCount=0`, `DBMOD=1→1`, `DocumentMismatch` заблокирован) |
 | **`v1.2`** | A · Live-режим | P0 | `v1.1` | **Выполнено:** двусторонние события DWG (`cad/events`) и 7 CAD/BIM-узлов (`63` узла всего) | **190/190** тестов (`11/11`) + живой прогон в nanoCAD 26 (`entity_modified [536]`, `command_ended Move`, `document_activated`, `dyFromCache=True`, `entsFromCache=False`, `Y=40→60`) |
-| **`v1.3`** | A · Live-режим | P0 | `v1.2` | Безопасный `Live Sync` (`Automatic`/`Manual`) для человека | Движение ползунка обновляет привязанные 2D/3D/BIM-объекты без дубликатов, с `1× Ctrl+Z`; MCP по-прежнему требует `NVPAPPLY` |
+| **`v1.3`** | A · Live-режим | P0 | `v1.2` | **Выполнено:** безопасный `Live Sync` (`Automatic`/`Manual`) для человека | **196/196** тестов (`11/11`) + живой прогон в nanoCAD 26 (`McpAgent` заблокирован, `SuppressSelfEvents=0`, `1× Ctrl+Z`, `partial_conflicts [538]`, `NVPAPPLY` для MCP сохранён) |
 | **`v1.4`** | B · Dynamo | P1 | `v1.1` | Интерактивные контролы канвы, `Code Block` и 3D-вьюпорт | Ползунки, `LayerPicker`, группы, выражения `Code Block` и 3D-орбита с двусторонней подсветкой `узел ↔ объект DWG` |
 | **`v1.5`** | B · Dynamo | P1 | `1.0.0` | Вложенные списки, `Lacing` и `List@Level` | Режимы `Shortest`/`Longest`/`CrossProduct`, `@L1–@L3` и `keepListStructure`; все 7 эталонных примеров `1.0.0` проходят без регрессий |
 | **`v1.6`** | B · Dynamo | P1 | `v1.2`, `v1.5` | Инженерная библиотека узлов и нативный BIM/IFC | Булевы операции `Solid3d`, оформление (текст/размеры/блоки), CSV/XLSX и проверка `Graph.NanoCad.Bim` в коммерческом nanoCAD |
@@ -68,24 +68,24 @@
 
 ---
 
-### `v1.3` · Безопасный `Live Sync` (`Automatic` / `Manual` для человека)
+### `v1.3` · Безопасный `Live Sync` (`Automatic` / `Manual` для человека) — **выполнено (Фаза A завершена)**
 
 Цель — обеспечить режим `Automatic` по аналогии с Dynamo, не ослабляя защиту от несанкционированной записи AI/MCP-агентами.
 
-- **Пакет `1.3.1` — Источник изменений и политика доступа (`Graph.Editing`, `Graph.CadBridge`, `Graph.NanoCad`):**
-  - Ввести явный тип `ChangeOrigin` (`HumanLocal`, `McpAgent`, `ExternalTool`).
-  - Разрешить автоматическую синхронизацию **только** для `HumanLocal` при включённом пользователем переключателе `Auto Sync` для конкретной пары `(documentId, graphKey)`.
-  - Зафиксировать на уровне контракта и тестов: запросы `McpAgent` всегда отклоняются от автозаписи и идут через `cad_plan_changes` → `cad_request_apply` → `NVPAPPLY`.
-- **Пакет `1.3.2` — Безопасная очередь записи и защита от петель (`Graph.NanoCad`):**
-  - Выполнять пакетную запись из очереди `Auto Sync` только при неактивной команде пользователя (`CMDACTIVE == 0`) в `Application.Idle` / штатной команде-диспетчере.
-  - Помечать собственные транзакции `CadSyncEngine` флагом `SuppressSelfEvents`, чтобы подписчик `ObjectModified` из `v1.2` не запускал бесконечную обратную петлю.
-  - Группировать серию частых движений слайдера (по паузе `~300 мс` или завершению перетаскивания) в один аккуратный шаг `Undo`, сохраняя все `Handle` и `Xrecord`.
-- **Пакет `1.3.3` — Конфликты ручной правки в live-режиме (`Graph.Editing`, `Graph.Editor.Wpf`):**
-  - При ручном изменении привязанного `Handle` в DWG ставить автосинхронизацию **только этого объекта** на паузу, показывать маркер конфликта на узле в WPF и давать явный выбор: «Сохранить правку DWG» или «Перезаписать из графа».
-  - Переиспользовать существующий механизм сравнения отпечатков геометрии `CadBindingModel`.
-- **Пакет `1.3.4` — Проверки и приёмка:**
-  - Автономные тесты матрицы разрешений (`HumanLocal` vs `McpAgent`), подавления `self-write`, `CMDACTIVE != 0` и паузы конфликта.
-  - Живой сценарий в nanoCAD 26: обновление 2D/3D/BIM-элементов при движении ползунка без дубликатов (прежние `Handle`), откат за `1× Ctrl+Z` и доказанное сохранение барьера `NVPAPPLY` для MCP-клиента.
+- **Реализовано:**
+  - Контракт `CadChangeOrigins` (`HumanLocal`, `McpAgent`, `ExternalTool`), методы `cad/live_sync_status` и `cad/live_sync`, коды `live_sync_forbidden` / `live_sync_disabled` и `ICadLiveSyncAdapter` в [CadBridgeProtocol.cs](../src/Graph.CadBridge/CadBridgeProtocol.cs), [CadBindingModel.cs](../src/Graph.CadBridge/CadBindingModel.cs), [CadBridgeTransport.cs](../src/Graph.CadBridge/CadBridgeTransport.cs) и [FakeCadReadAdapter.cs](../src/Graph.CadBridge/FakeCadReadAdapter.cs).
+  - Команды `NVPLIVESYNC` / `NVPLIVESYNCSTOP` в [Commands.cs](../src/Graph.NanoCad/Commands.cs), проверка `CMDACTIVE == 0`, подавление обратной петли `SuppressSelfEventDepth`, автоотключение при смене/закрытии документа в [CadReadBridge.cs](../src/Graph.NanoCad/CadReadBridge.cs) и режим `skipConflicts` (`partial_conflicts`) в [CadSyncEngine.cs](../src/Graph.NanoCad/CadSyncEngine.cs).
+  - Кнопка **«Auto Sync»**, дебаунс записи `300 мс` (при перетаскивании ползунка работает только быстрый `Live Preview` `60 мс`), повтор после `command_ended` и панель разрешения конфликтов («Сохранить правку DWG» / «Перезаписать из графа») в [CadLivePreviewController.cs](../src/Graph.Editor.Wpf/CadLivePreviewController.cs), [EditorView.cs](../src/Graph.Editor.Wpf/EditorView.cs) и [EditorActions.cs](../src/Graph.Editor.Wpf/EditorActions.cs).
+  - **Инвариант L0–L4:** `Graph.Mcp.Server` не имеет доступа к `cad/live_sync`; запросы `McpAgent` и `ExternalTool` отклоняются с `live_sync_forbidden`.
+- **Проверки:** `artifacts/v1.3` (Release, 0 предупреждений), **11/11 наборов, 196/196 проверок** (`Graph.CadBridge.Tests`: `13/13`, `Graph.Editor.Wpf.Tests`: `61/61`).
+- **Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 48700`, `nvp-cad-bridge-v1`):**
+  - До `NVPLIVESYNC`: `HumanLocal` отклонён (`live_sync_disabled`).
+  - После `NVPLIVESYNC`: `McpAgent` отклонён (`live_sync_forbidden`).
+  - `HumanLocal` `60×35 → 80×50`: `created=3`, затем `created=0, updated=3`, те же `Handle=[536,537,538]`, `SELF_ENTITY_MODIFIED_COUNT=0` (петля подавлена).
+  - `1× Ctrl+Z`: возврат к `(0,0),(60,35),(120,0)` с сохранением `[536,537,538]`.
+  - MCP `cad_request_apply`: `pending_approval`, модель без изменений (`3`).
+  - Ручной `_MOVE` только `base` (`Handle=538`): `partial_conflicts` (`updated=2, conflicts=1, paused=[538]`), затем явный `overwriteConflicts=true` → `applied` (`updated=1, conflicts=0`).
+  - `NVPLIVESYNCSTOP`, `NVPBRIDGESTOP`, процессы закрыты (`V13_LIVE_VERIFY_PASS=True`).
 
 ---
 
@@ -163,4 +163,4 @@
 
 ## 6. Следующий шаг
 
-Этапы **`v1.1 · Live Preview`** и **`v1.2 · Двусторонние события DWG и CAD-узлы`** завершены и подтверждены вживую. Следующий (финальный) этап Фазы A (Live-режим) — **`v1.3 · Безопасный Live Sync (Automatic/Manual для человека)`** (`ChangeOrigin`, запись при `CMDACTIVE == 0`, `SuppressSelfEvents`, пауза конфликтов и сохранение барьера `NVPAPPLY` для MCP).
+**Фаза A · Live-режим (`v1.1`–`v1.3`) полностью завершена** и подтверждена живыми прогонами в nanoCAD `26.0.7714.4962`. Следующий блок — **Фаза B (`v1.4` · Интерактивная канва, `Code Block` и 3D-вьюпорт)**.

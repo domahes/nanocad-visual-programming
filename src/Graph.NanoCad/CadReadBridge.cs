@@ -15,7 +15,7 @@ using Teigha.DatabaseServices;
 namespace Graph.NanoCad;
 
 /// <summary>Singleton read-only Named Pipes bridge hosted inside nanoCAD 26.</summary>
-internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter, ICadEventAdapter
+internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter, ICadEventAdapter, ICadLiveSyncAdapter
 {
     private const int MaxPendingHandles = 512;
 
@@ -58,6 +58,10 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     private static Document? HookedDocument;
     private static Database? HookedDatabase;
     private static PendingApply? PendingApplyRequest;
+    private static bool LiveSyncEnabled;
+    private static string? LiveSyncDocId;
+    private static string? LiveSyncGraphKey;
+    private static int SuppressSelfEventDepth;
 
     private CadReadBridge() { }
 
@@ -114,6 +118,9 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
             Server = null;
             BoundDocId = null;
             BoundDocName = "";
+            LiveSyncEnabled = false;
+            LiveSyncDocId = null;
+            LiveSyncGraphKey = null;
             EventBuffer.Clear();
             lock (PendingModified) PendingModified.Clear();
             lock (PendingErased) PendingErased.Clear();
@@ -167,12 +174,38 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
         }
     }
 
+    public static (string DocumentId, string DocumentName, string PipeName) EnableLiveSync(Document activeDoc, string? graphKey = null)
+    {
+        var started = StartOrRebind(activeDoc);
+        lock (Sync)
+        {
+            LiveSyncEnabled = true;
+            LiveSyncDocId = started.DocumentId;
+            LiveSyncGraphKey = string.IsNullOrWhiteSpace(graphKey) ? null : graphKey;
+        }
+        return started;
+    }
+
+    public static bool DisableLiveSync()
+    {
+        lock (Sync)
+        {
+            bool was = LiveSyncEnabled;
+            LiveSyncEnabled = false;
+            LiveSyncDocId = null;
+            LiveSyncGraphKey = null;
+            return was;
+        }
+    }
+
     private static void OnDocumentActivated(object? sender, DocumentCollectionEventArgs e)
     {
         try
         {
             string docId = e.Document != null ? GetDocumentId(e.Document.Database) : "";
             string docName = e.Document != null ? SafeDocName(e.Document) : "";
+            if (!string.IsNullOrEmpty(LiveSyncDocId) && !string.Equals(docId, LiveSyncDocId, StringComparison.Ordinal))
+                DisableLiveSync();
             EventBuffer.Publish(CadEventKinds.DocumentActivated, docId, docName);
         }
         catch { /* Best-effort notification. */ }
@@ -188,6 +221,8 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
             {
                 lock (Sync) UnhookDocumentOnlyLocked();
             }
+            if (string.Equals(docId, LiveSyncDocId, StringComparison.Ordinal))
+                DisableLiveSync();
             EventBuffer.Publish(CadEventKinds.DocumentClosing, docId, docName);
         }
         catch { /* Best-effort notification. */ }
@@ -216,6 +251,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     {
         try
         {
+            if (Volatile.Read(ref SuppressSelfEventDepth) > 0) return;
             // Never open transactions inside Database events — only capture Handle strings.
             if (e.DBObject is not Entity entity) return;
             string handle = entity.Handle.ToString();
@@ -233,6 +269,7 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
     {
         try
         {
+            if (Volatile.Read(ref SuppressSelfEventDepth) > 0) return;
             if (e.DBObject is not Entity entity) return;
             string handle = entity.Handle.ToString();
             if (handle.Length == 0) return;
@@ -533,6 +570,68 @@ internal sealed class CadReadBridge : ICadReadAdapter, ICadPreviewAdapter, ICadS
         catch { }
         return new CadApplyRequestStatus(requestId, plan.PlanId, docId, graphKey, graphRevision,
             "pending_approval", plan, DateTimeOffset.UtcNow, "Ожидает подтверждения человеком (NVPAPPLY).");
+    }
+
+    public CadLiveSyncStatus GetLiveSyncStatus(string? expectedDocumentId)
+    {
+        Document doc = ResolveActiveDocument(expectedDocumentId);
+        string docId = GetDocumentId(doc.Database);
+        lock (Sync)
+        {
+            bool active = LiveSyncEnabled && string.Equals(LiveSyncDocId, docId, StringComparison.Ordinal);
+            return new CadLiveSyncStatus(active, active ? LiveSyncDocId : null, active ? SafeDocName(doc) : null, active ? LiveSyncGraphKey : null);
+        }
+    }
+
+    public CadApplyResult ApplyLiveSync(
+        string? expectedDocumentId,
+        string requestId,
+        string graphKey,
+        long graphRevision,
+        string changeOrigin,
+        IReadOnlyList<CadSyncEntity> entities,
+        bool overwriteConflicts = false,
+        bool skipConflicts = true)
+    {
+        if (!string.Equals(changeOrigin, CadChangeOrigins.HumanLocal, StringComparison.Ordinal))
+            throw new CadBridgeException(CadBridgeErrorCodes.LiveSyncForbidden,
+                $"Auto Live Sync разрешён только для '{CadChangeOrigins.HumanLocal}'; получено '{changeOrigin}'.");
+
+        Document doc = ResolveActiveDocument(expectedDocumentId);
+        string docId = GetDocumentId(doc.Database);
+        lock (Sync)
+        {
+            if (!LiveSyncEnabled || !string.Equals(LiveSyncDocId, docId, StringComparison.Ordinal) ||
+                (LiveSyncGraphKey != null && !string.Equals(LiveSyncGraphKey, graphKey, StringComparison.Ordinal)))
+                throw new CadBridgeException(CadBridgeErrorCodes.LiveSyncDisabled,
+                    "Live Sync не включён для активного документа. Выполните команду NVPLIVESYNC в nanoCAD.");
+        }
+
+        try
+        {
+            if (Convert.ToInt32(Application.GetSystemVariable("CMDACTIVE")) != 0)
+                throw new CadBridgeException(CadBridgeErrorCodes.HostBusy, "nanoCAD выполняет активную команду (CMDACTIVE != 0).");
+        }
+        catch (CadBridgeException) { throw; }
+        catch { /* Proceed if CMDACTIVE variable cannot be queried. */ }
+
+        Interlocked.Increment(ref SuppressSelfEventDepth);
+        try
+        {
+            using var docLock = doc.LockDocument();
+            var result = CadSyncEngine.Apply(
+                doc, docId, requestId, graphKey, graphRevision,
+                entities, overwriteConflicts, failAfterIndex: -1, skipConflicts: skipConflicts);
+            try { doc.Editor.UpdateScreen(); } catch { }
+            // Drain any self-events that slipped through before releasing suppression.
+            lock (PendingModified) PendingModified.Clear();
+            lock (PendingErased) PendingErased.Clear();
+            return result;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref SuppressSelfEventDepth);
+        }
     }
 
     public static CadApplyResult ApprovePendingApply(Document doc, bool? overwriteOverride = null)

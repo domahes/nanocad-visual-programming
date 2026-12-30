@@ -296,6 +296,18 @@ public sealed class CadBridgeServer : IDisposable
                     return sync.RequestApply(p.ExpectedDocumentId, p.RequestId, p.GraphKey, p.GraphRevision,
                         p.Entities ?? Array.Empty<CadSyncEntity>(), p.OverwriteConflicts);
                 },
+                CadBridgeConstants.MethodLiveSyncStatus when _adapter is ICadLiveSyncAdapter liveSync => () =>
+                {
+                    var p = DeserializeParams<CadDocumentRequestParams>(request.Params);
+                    return liveSync.GetLiveSyncStatus(p?.ExpectedDocumentId);
+                },
+                CadBridgeConstants.MethodLiveSync when _adapter is ICadLiveSyncAdapter liveSync => () =>
+                {
+                    var p = DeserializeParams<CadLiveSyncParams>(request.Params)
+                        ?? throw new CadBridgeException(CadBridgeErrorCodes.InvalidRequest, "Missing live_sync params.");
+                    return liveSync.ApplyLiveSync(p.ExpectedDocumentId, p.RequestId, p.GraphKey, p.GraphRevision,
+                        p.ChangeOrigin ?? "", p.Entities ?? Array.Empty<CadSyncEntity>(), p.OverwriteConflicts, p.SkipConflicts);
+                },
                 CadBridgeConstants.MethodPollEvents when _adapter is ICadEventAdapter => null!,
                 _ => throw new CadBridgeException(CadBridgeErrorCodes.UnknownMethod,
                     $"Unknown method '{request.Method}'.")
@@ -478,6 +490,29 @@ public sealed class CadBridgeClient
         await InvokeAsync<CadEventsBatch>(
             CadBridgeConstants.MethodPollEvents,
             new CadEventsRequestParams(expectedDocumentId, sinceSequence, maxCount, waitMs),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadLiveSyncStatus> GetLiveSyncStatusAsync(
+        string? expectedDocumentId = null,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadLiveSyncStatus>(
+            CadBridgeConstants.MethodLiveSyncStatus,
+            new CadDocumentRequestParams(expectedDocumentId),
+            ct).ConfigureAwait(false);
+
+    public async Task<CadApplyResult> ApplyLiveSyncAsync(
+        string requestId,
+        string graphKey,
+        long graphRevision,
+        string changeOrigin,
+        IReadOnlyList<CadSyncEntity> entities,
+        string? expectedDocumentId = null,
+        bool overwriteConflicts = false,
+        bool skipConflicts = true,
+        CancellationToken ct = default) =>
+        await InvokeAsync<CadApplyResult>(
+            CadBridgeConstants.MethodLiveSync,
+            new CadLiveSyncParams(expectedDocumentId, requestId, graphKey, graphRevision, changeOrigin, entities, overwriteConflicts, skipConflicts),
             ct).ConfigureAwait(false);
 
     public async Task<CadBridgeResponse> SendRawAsync(CadBridgeRequest request, CancellationToken ct = default)

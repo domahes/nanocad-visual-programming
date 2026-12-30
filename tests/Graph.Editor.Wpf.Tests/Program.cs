@@ -461,6 +461,50 @@ internal static class Program
                     Math.Abs(rxDoc.Result.Lines[0].End.Y - 70) < 1e-6 &&
                     rxCtrl.Snapshot.EntityCount == 1);
             }
+
+            // --- v1.3: Auto Sync controller + conflict bar + MCP barrier ---
+            string syncPipe = "nvp-wpf-sync-" + Guid.NewGuid().ToString("N");
+            var syncFake = new FakeCadReadAdapter();
+            syncFake.AddDocument("sy-doc", "AutoSync.dwg",
+                new[] { new CadLayerInfo("0", false, false, false, 7) },
+                Array.Empty<CadEntitySnapshot>(), makeActive: true, bind: false);
+            using (var syncServer = new CadBridgeServer(syncFake, syncPipe))
+            {
+                syncServer.Start();
+                var syncDoc = GraphDocument.Parse(File.ReadAllText(Example));
+                using var syncCtrl = new CadLivePreviewController(syncPipe, debounceMs: 20, leaseMs: 0, syncDebounceMs: 20);
+                var on = syncCtrl.EnableAsync(syncDoc.Result).GetAwaiter().GetResult();
+                Check("Auto Sync: выключен до NVPLIVESYNC",
+                    on.State == CadLiveState.Connected && !syncCtrl.EnableAutoSyncAsync("truss", syncDoc.Revision, syncDoc.Result).GetAwaiter().GetResult().Enabled);
+
+                syncFake.EnableLiveSync("sy-doc");
+                var en = syncCtrl.EnableAutoSyncAsync("truss", syncDoc.Revision, syncDoc.Result).GetAwaiter().GetResult();
+                Check("Auto Sync: включается после NVPLIVESYNC и создаёт 3 отрезка",
+                    en.Enabled && syncCtrl.Snapshot.AutoSyncEnabled && syncCtrl.Snapshot.LastSyncCreated == 3);
+
+                var bindings = syncFake.GetBindings("sy-doc").Bindings;
+                var baseB = bindings.Single(b => b.OutputId == "base");
+                syncFake.ReplaceEntity("sy-doc", new CadEntitySnapshot(baseB.Handle, "Line", "0", 256, 200, null, false,
+                    Start: new CadPoint2(0, 12), End: new CadPoint2(200, 12)));
+
+                syncDoc.Apply(new GraphChangeSet(syncDoc.Id, syncDoc.Revision, new[] { new SetNumber("half", 80) }));
+                syncCtrl.ScheduleLiveSync("truss", syncDoc.Revision, syncDoc.Result);
+                var waitConflict = DateTime.UtcNow.AddMilliseconds(2000);
+                while (syncCtrl.Snapshot.PausedConflictHandles == null && DateTime.UtcNow < waitConflict)
+                    System.Threading.Thread.Sleep(25);
+                Check("Auto Sync: конфликт ручной правки ставит только этот Handle на паузу",
+                    syncCtrl.Snapshot.PausedConflictHandles != null &&
+                    syncCtrl.Snapshot.PausedConflictHandles.Contains(baseB.Handle));
+
+                syncCtrl.ResolveOverwriteFromGraphAsync("truss", syncDoc.Revision, syncDoc.Result).GetAwaiter().GetResult();
+                Check("Auto Sync: явная перезапись снимает паузу конфликта",
+                    syncCtrl.Snapshot.PausedConflictHandles == null && syncCtrl.Snapshot.LastSyncUpdated == 1);
+            }
+
+            var syncView = new EditorView(Workspace.Open(Example));
+            Layout(syncView, 1440, 865);
+            Check("UI v1.3: кнопка Auto Sync присутствует и выключена до подключения Live CAD",
+                !Button(syncView, "Auto Sync в DWG").IsEnabled);
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

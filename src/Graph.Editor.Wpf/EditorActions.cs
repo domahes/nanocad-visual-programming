@@ -141,15 +141,73 @@ internal sealed partial class EditorView
         else _ = Dispatcher.BeginInvoke(new Action(Apply));
     }
 
+    private string CurrentGraphKey() =>
+        string.IsNullOrWhiteSpace(workspace.Source)
+            ? "graph"
+            : Path.GetFileNameWithoutExtension(workspace.Source);
+
+    private void ToggleAutoSync()
+    {
+        if (cadLive.Snapshot.AutoSyncEnabled)
+        {
+            cadLive.DisableAutoSync();
+            Message("Auto Sync в DWG выключен (Live Preview остаётся активным)", false);
+        }
+        else
+        {
+            _ = EnableAutoSyncUiAsync();
+        }
+    }
+
+    private async System.Threading.Tasks.Task EnableAutoSyncUiAsync()
+    {
+        var (ok, msg) = await cadLive.EnableAutoSyncAsync(CurrentGraphKey(), Document.Revision, Document.Result).ConfigureAwait(false);
+        if (!Dispatcher.HasShutdownStarted)
+        {
+            _ = Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (ok) Message("Auto Sync включён для человека (HumanLocal). Агенты MCP требуют NVPAPPLY.", false);
+                else if (msg != null) Message(msg, true);
+            }));
+        }
+    }
+
+    private async System.Threading.Tasks.Task OverwriteConflictsFromGraphAsync()
+    {
+        await cadLive.ResolveOverwriteFromGraphAsync(CurrentGraphKey(), Document.Revision, Document.Result).ConfigureAwait(false);
+    }
+
     private void ApplyCadLiveUi(CadLiveSnapshot snap)
     {
         if (liveCadButton == null) return;
+        if (autoSyncButton != null)
+        {
+            autoSyncButton.IsEnabled = snap.State == CadLiveState.Connected;
+            autoSyncButton.Opacity = snap.AutoSyncEnabled ? 1.0 : 0.55;
+            autoSyncButton.ToolTip = snap.AutoSyncEnabled
+                ? "Auto Sync в DWG: включён (только HumanLocal)"
+                : "Auto Sync в DWG (только HumanLocal, требует NVPLIVESYNC в nanoCAD): выключен";
+            System.Windows.Automation.AutomationProperties.SetName(autoSyncButton, (string)autoSyncButton.ToolTip);
+        }
+        if (conflictBar != null)
+        {
+            if (snap.PausedConflictHandles is { Count: > 0 } handles)
+            {
+                conflictText.Text = $"Конфликт ручной правки DWG (на паузе): Handle {string.Join(", ", handles)}";
+                conflictBar.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                conflictBar.Visibility = Visibility.Collapsed;
+            }
+        }
         switch (snap.State)
         {
             case CadLiveState.Connected:
                 liveCadButton.Opacity = 1.0;
                 liveCadButton.ToolTip = $"Live-предпросмотр в nanoCAD: {snap.DocumentName} ({snap.EntityCount} об., {snap.LastLatencyMs:0.#} мс)";
-                cadLiveBadge.Text = $"CAD Live: {snap.DocumentName} · {snap.EntityCount} об. · {snap.LastLatencyMs:0.#} мс";
+                string syncTag = snap.AutoSyncEnabled ? " · AutoSync" : "";
+                cadLiveBadge.Text = $"CAD Live: {snap.DocumentName} · {snap.EntityCount} об. · {snap.LastLatencyMs:0.#} мс{syncTag}";
                 cadLiveBadge.Foreground = Green;
                 cadLiveBadge.Visibility = Visibility.Visible;
                 break;
@@ -194,6 +252,8 @@ internal sealed partial class EditorView
         canvas.Update(workspace, selected, activePreview);
         projection.Show(result, selected);
         cadLive.Schedule(result);
+        if (preview == null && Document.Result != null && workspace.PendingProposal == null)
+            cadLive.ScheduleLiveSync(CurrentGraphKey(), Document.Revision, Document.Result);
         fileName.Text = workspace.Title;
         undo.IsEnabled = workspace.CanUndo || activePreview != null;
         redo.IsEnabled = workspace.CanRedo && activePreview == null;

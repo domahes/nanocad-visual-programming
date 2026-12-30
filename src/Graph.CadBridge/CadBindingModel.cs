@@ -122,6 +122,13 @@ public sealed record CadApplyRequestStatus(
     DateTimeOffset RequestedAtUtc,
     string? Message = null);
 
+public static class CadChangeOrigins
+{
+    public const string HumanLocal = "human_local";
+    public const string McpAgent = "mcp_agent";
+    public const string ExternalTool = "external_tool";
+}
+
 public sealed record CadApplyResult(
     string RequestId,
     string DocumentId,
@@ -134,7 +141,38 @@ public sealed record CadApplyResult(
     int ConflictCount,
     int ModelEntityCount,
     IReadOnlyList<CadObjectBinding> Bindings,
-    string? Message = null);
+    string? Message = null,
+    IReadOnlyList<string>? PausedConflictHandles = null);
+
+public sealed record CadLiveSyncParams(
+    string? ExpectedDocumentId,
+    string RequestId,
+    string GraphKey,
+    long GraphRevision,
+    string ChangeOrigin,
+    IReadOnlyList<CadSyncEntity> Entities,
+    bool OverwriteConflicts = false,
+    bool SkipConflicts = true);
+
+public sealed record CadLiveSyncStatus(
+    bool Enabled,
+    string? DocumentId,
+    string? DocumentName,
+    string? GraphKey);
+
+public interface ICadLiveSyncAdapter
+{
+    CadLiveSyncStatus GetLiveSyncStatus(string? expectedDocumentId);
+    CadApplyResult ApplyLiveSync(
+        string? expectedDocumentId,
+        string requestId,
+        string graphKey,
+        long graphRevision,
+        string changeOrigin,
+        IReadOnlyList<CadSyncEntity> entities,
+        bool overwriteConflicts = false,
+        bool skipConflicts = true);
+}
 
 public sealed record CadPlanRequestParams(
     string? ExpectedDocumentId,

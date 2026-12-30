@@ -27,6 +27,7 @@ internal static class Program
             await Test("Временная геометрия: замена при пересчёте, очистка, смена документа и таймер аренды", TestTransientPreviewLifecycleAsync);
             await Test("Синхронизация v0.6: 10× без дубликатов, обновление тех же Handle, конфликт, идемпотентность, откат и чанки Xrecord", TestParametricSyncLifecycleAsync);
             await Test("События v1.2: кольцевой буфер, long-poll cad/events и типы событий DWG", TestEventsLifecycleAsync);
+            await Test("Live Sync v1.3: ChangeOrigin, CMDACTIVE, SuppressSelfEvents, частичный конфликт и смена документа", TestLiveSyncPermissionsAndConflictsAsync);
 
             Console.WriteLine($"Пройдено {_passed} из {_passed}");
             return 0;
@@ -425,6 +426,75 @@ internal static class Program
         adapter.SwitchDocument("ev-doc-2");
         var switched = await client.PollEventsAsync(rest.LatestSequence, "doc-1", 64, 500);
         Check(switched.Events.Any(e => e.Kind == CadEventKinds.DocumentActivated && e.DocumentId == "ev-doc-2"));
+    }
+
+    private static async Task TestLiveSyncPermissionsAndConflictsAsync()
+    {
+        string pipe = UniquePipe();
+        var adapter = new FakeCadReadAdapter();
+        adapter.AddDocument("ls-doc", "LiveSync.dwg",
+            new[] { new CadLayerInfo("0", false, false, false, 7) },
+            Array.Empty<CadEntitySnapshot>(), makeActive: true, bind: false);
+        adapter.AddDocument("ls-doc-2", "Other.dwg",
+            new[] { new CadLayerInfo("0", false, false, false, 7) },
+            Array.Empty<CadEntitySnapshot>(), makeActive: false, bind: false);
+        using var server = new CadBridgeServer(adapter, pipe);
+        server.Start();
+        var client = new CadBridgeClient(pipe, 1000, 2000);
+
+        CadSyncEntity[] Truss(double half, double rise) => new[]
+        {
+            new CadSyncEntity("leftSlope", "Line", "0", new CadPoint2(0, 0), new CadPoint2(half, rise)),
+            new CadSyncEntity("rightSlope", "Line", "0", new CadPoint2(half, rise), new CadPoint2(half * 2, 0)),
+            new CadSyncEntity("base", "Line", "0", new CadPoint2(0, 0), new CadPoint2(half * 2, 0))
+        };
+
+        // 1. HumanLocal before EnableLiveSync -> live_sync_disabled.
+        var stOff = await client.GetLiveSyncStatusAsync("ls-doc");
+        Check(!stOff.Enabled);
+        await ExpectError(() => client.ApplyLiveSyncAsync("ls-1", "truss", 1, CadChangeOrigins.HumanLocal, Truss(60, 35), "ls-doc"),
+            CadBridgeErrorCodes.LiveSyncDisabled);
+
+        // 2. EnableLiveSync -> McpAgent and ExternalTool still forbidden.
+        adapter.EnableLiveSync("ls-doc");
+        var stOn = await client.GetLiveSyncStatusAsync("ls-doc");
+        Check(stOn.Enabled && stOn.DocumentId == "ls-doc");
+        await ExpectError(() => client.ApplyLiveSyncAsync("ls-mcp", "truss", 1, CadChangeOrigins.McpAgent, Truss(60, 35), "ls-doc"),
+            CadBridgeErrorCodes.LiveSyncForbidden);
+        await ExpectError(() => client.ApplyLiveSyncAsync("ls-ext", "truss", 1, CadChangeOrigins.ExternalTool, Truss(60, 35), "ls-doc"),
+            CadBridgeErrorCodes.LiveSyncForbidden);
+
+        // 3. CMDACTIVE != 0 -> host_busy.
+        adapter.SimulatedBusy = true;
+        await ExpectError(() => client.ApplyLiveSyncAsync("ls-busy", "truss", 1, CadChangeOrigins.HumanLocal, Truss(60, 35), "ls-doc"),
+            CadBridgeErrorCodes.HostBusy);
+        adapter.SimulatedBusy = false;
+
+        // 4. Initial HumanLocal apply succeeds without emitting self entity_modified event.
+        var evCursor = (await client.PollEventsAsync(0, "ls-doc", 64, 0)).LatestSequence;
+        var applied = await client.ApplyLiveSyncAsync("ls-ok-1", "truss", 1, CadChangeOrigins.HumanLocal, Truss(60, 35), "ls-doc");
+        Check(applied.Status == "applied" && applied.Created == 3 && applied.ModelEntityCount == 3);
+        var selfEvents = await client.PollEventsAsync(evCursor, "ls-doc", 64, 80);
+        Check(!selfEvents.Events.Any(e => e.Kind == CadEventKinds.EntityModified));
+
+        // 5. Partial conflict: manually edit one handle, skipConflicts pauses only that handle and updates others.
+        var baseBinding = applied.Bindings.Single(b => b.OutputId == "base");
+        adapter.ReplaceEntity("ls-doc", new CadEntitySnapshot(baseBinding.Handle, "Line", "0", 256, 200, null, false,
+            Start: new CadPoint2(0, 15), End: new CadPoint2(200, 15)));
+        var partial = await client.ApplyLiveSyncAsync("ls-partial", "truss", 2, CadChangeOrigins.HumanLocal, Truss(80, 50), "ls-doc",
+            overwriteConflicts: false, skipConflicts: true);
+        Check(partial.Status == "partial_conflicts" && partial.Updated == 2 && partial.ConflictCount == 1 &&
+              partial.PausedConflictHandles != null && partial.PausedConflictHandles.Contains(baseBinding.Handle));
+
+        // 6. Explicit overwriteConflicts resolves the paused conflict.
+        var forced = await client.ApplyLiveSyncAsync("ls-force", "truss", 2, CadChangeOrigins.HumanLocal, Truss(80, 50), "ls-doc",
+            overwriteConflicts: true, skipConflicts: true);
+        Check(forced.Status == "applied" && forced.Updated == 1 && forced.ConflictCount == 0);
+
+        // 7. Switching active document disables LiveSync automatically.
+        adapter.SwitchDocument("ls-doc-2");
+        var stAfterSwitch = await client.GetLiveSyncStatusAsync("ls-doc-2");
+        Check(!stAfterSwitch.Enabled);
     }
 
     private static async Task ExpectError(Func<Task> action, params string[] expectedCodes)

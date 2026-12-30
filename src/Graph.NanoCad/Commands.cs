@@ -153,6 +153,34 @@ public sealed class Commands
             : "\nNVP мост не был запущен.");
     }
 
+    [CommandMethod("NVPLIVESYNC", CommandFlags.Session | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
+    public void EnableLiveSync()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        try
+        {
+            var (docId, name, pipe) = CadReadBridge.EnableLiveSync(doc);
+            doc.Editor.WriteMessage(
+                $"\nNVP Live Sync включён для человека (HumanLocal): канал={pipe}, документ={name}, id={docId}. " +
+                "Агенты MCP по-прежнему требуют NVPAPPLY.");
+        }
+        catch (System.Exception e)
+        {
+            doc.Editor.WriteMessage($"\nОшибка включения NVPLIVESYNC — {e.Message}");
+        }
+    }
+
+    [CommandMethod("NVPLIVESYNCSTOP", CommandFlags.Session | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
+    public void DisableLiveSync()
+    {
+        Document? doc = Application.DocumentManager.MdiActiveDocument;
+        bool disabled = CadReadBridge.DisableLiveSync();
+        doc?.Editor.WriteMessage(disabled
+            ? "\nNVP Live Sync отключён (мост чтения активен)."
+            : "\nNVP Live Sync не был включён.");
+    }
+
     [CommandMethod("NVPSELECT", CommandFlags.UsePickSet | CommandFlags.NoUndoMarker | CommandFlags.NoHistory)]
     public void CaptureSelection()
     {

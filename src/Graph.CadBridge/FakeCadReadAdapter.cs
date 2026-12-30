@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 namespace Graph.CadBridge;
 
 /// <summary>Headless read-only CAD adapter for testing Named Pipes contracts without nanoCAD.</summary>
-public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter, ICadEventAdapter
+public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, ICadSyncAdapter, ICadEventAdapter, ICadLiveSyncAdapter
 {
     private sealed class FakeDoc
     {
@@ -34,6 +34,10 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
     private int _previewGeneration;
     private Timer? _previewTimer;
     private PendingApply? _pendingApply;
+    private bool _liveSyncEnabled;
+    private string? _liveSyncDocId;
+    private string? _liveSyncGraphKey;
+    public bool SimulatedBusy { get; set; }
     public int DbMod { get; private set; }
     public bool HasActivePreview { get { lock (_sync) return _previewEntities.Count > 0; } }
 
@@ -87,7 +91,13 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
             if (nextDocumentId != null && !_docs.ContainsKey(nextDocumentId))
                 throw new ArgumentException($"Unknown fake document '{nextDocumentId}'.", nameof(nextDocumentId));
             changed = !string.Equals(_activeDocId, nextDocumentId, StringComparison.Ordinal);
-            if (changed) ClearPreviewInternal();
+            if (changed)
+            {
+                ClearPreviewInternal();
+                _liveSyncEnabled = false;
+                _liveSyncDocId = null;
+                _liveSyncGraphKey = null;
+            }
             _activeDocId = nextDocumentId;
             if (nextDocumentId != null) docName = _docs[nextDocumentId].Name;
         }
@@ -341,6 +351,66 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
         }
     }
 
+    public void EnableLiveSync(string documentId, string? graphKey = null)
+    {
+        lock (_sync)
+        {
+            if (!_docs.ContainsKey(documentId))
+                throw new ArgumentException($"Unknown fake document '{documentId}'.", nameof(documentId));
+            _liveSyncEnabled = true;
+            _liveSyncDocId = documentId;
+            _liveSyncGraphKey = string.IsNullOrWhiteSpace(graphKey) ? null : graphKey;
+        }
+    }
+
+    public void DisableLiveSync()
+    {
+        lock (_sync)
+        {
+            _liveSyncEnabled = false;
+            _liveSyncDocId = null;
+            _liveSyncGraphKey = null;
+        }
+    }
+
+    public CadLiveSyncStatus GetLiveSyncStatus(string? expectedDocumentId)
+    {
+        ApplyDelay();
+        lock (_sync)
+        {
+            var doc = ResolveDocument(expectedDocumentId);
+            bool active = _liveSyncEnabled && string.Equals(_liveSyncDocId, doc.Id, StringComparison.Ordinal);
+            return new CadLiveSyncStatus(active, active ? _liveSyncDocId : null, active ? doc.Name : null, active ? _liveSyncGraphKey : null);
+        }
+    }
+
+    public CadApplyResult ApplyLiveSync(
+        string? expectedDocumentId,
+        string requestId,
+        string graphKey,
+        long graphRevision,
+        string changeOrigin,
+        IReadOnlyList<CadSyncEntity> entities,
+        bool overwriteConflicts = false,
+        bool skipConflicts = true)
+    {
+        ApplyDelay();
+        if (!string.Equals(changeOrigin, CadChangeOrigins.HumanLocal, StringComparison.Ordinal))
+            throw new CadBridgeException(CadBridgeErrorCodes.LiveSyncForbidden,
+                $"Auto live sync is restricted to '{CadChangeOrigins.HumanLocal}'; got '{changeOrigin}'.");
+        lock (_sync)
+        {
+            if (SimulatedBusy)
+                throw new CadBridgeException(CadBridgeErrorCodes.HostBusy, "Simulated active command (CMDACTIVE != 0).");
+            var doc = ResolveDocument(expectedDocumentId);
+            if (!_liveSyncEnabled || !string.Equals(_liveSyncDocId, doc.Id, StringComparison.Ordinal) ||
+                (_liveSyncGraphKey != null && !string.Equals(_liveSyncGraphKey, graphKey, StringComparison.Ordinal)))
+                throw new CadBridgeException(CadBridgeErrorCodes.LiveSyncDisabled,
+                    "Live sync is not enabled for this document. Run NVPLIVESYNC in nanoCAD.");
+            return ApplyInternal(doc, requestId, graphKey, graphRevision, entities, overwriteConflicts, failAfterIndex: -1, skipConflicts: skipConflicts);
+        }
+    }
+
     public CadApplyResult ApplySyncDirect(string requestId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities, bool overwriteConflicts = false, int failAfterIndex = -1)
     {
         lock (_sync)
@@ -350,14 +420,14 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
         }
     }
 
-    private CadApplyResult ApplyInternal(FakeDoc doc, string requestId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities, bool overwriteConflicts, int failAfterIndex)
+    private CadApplyResult ApplyInternal(FakeDoc doc, string requestId, string graphKey, long graphRevision, IReadOnlyList<CadSyncEntity> entities, bool overwriteConflicts, int failAfterIndex, bool skipConflicts = false)
     {
         if (doc.Store.AppliedRequestIds.Contains(requestId, StringComparer.Ordinal))
             return new CadApplyResult(requestId, doc.Id, graphKey, "duplicate_ignored", 0, 0, 0, 0, 0, doc.ModelEntities.Count, doc.Store.Bindings.ToArray(), "Повторный requestId проигнорирован.");
 
         var live = doc.ModelEntities.ToDictionary(e => e.Handle, StringComparer.OrdinalIgnoreCase);
         var plan = CadPlanEngine.BuildPlan(doc.Id, graphKey, graphRevision, entities, doc.Store.Bindings, live);
-        if (plan.ConflictCount > 0 && !overwriteConflicts)
+        if (plan.ConflictCount > 0 && !overwriteConflicts && !skipConflicts)
             throw new CadBridgeException(CadBridgeErrorCodes.ManualEditConflict, $"Обнаружено конфликтов ручной правки: {plan.ConflictCount}.");
 
         // Snapshot for atomic rollback.
@@ -367,13 +437,25 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
 
         try
         {
+            var previousBindingsByKey = doc.Store.Bindings
+                .Where(b => string.Equals(b.GraphKey, graphKey, StringComparison.Ordinal))
+                .ToDictionary(b => b.OutputId, StringComparer.Ordinal);
             var nextBindings = doc.Store.Bindings.Where(b => !string.Equals(b.GraphKey, graphKey, StringComparison.Ordinal)).ToList();
+            var pausedHandles = new List<string>();
             int created = 0, updated = 0, deleted = 0, unchanged = 0, opIndex = 0;
 
             foreach (var change in plan.Changes)
             {
                 if (failAfterIndex >= 0 && opIndex == failAfterIndex)
                     throw new InvalidOperationException("Simulated mid-transaction failure.");
+
+                if (change.Action == "conflict" && !overwriteConflicts && skipConflicts)
+                {
+                    if (previousBindingsByKey.TryGetValue(change.OutputId, out var prev))
+                        nextBindings.Add(prev);
+                    if (change.Handle != null) pausedHandles.Add(change.Handle);
+                    continue;
+                }
 
                 if (change.Action == "unchanged" && change.Target != null && change.Handle != null)
                 {
@@ -413,7 +495,10 @@ public sealed class FakeCadReadAdapter : ICadReadAdapter, ICadPreviewAdapter, IC
             doc.Store.AppliedRequestIds.Add(requestId);
             doc.Store.AuditLog.Add(new CadApplyLogEntry(requestId, graphKey, DateTimeOffset.UtcNow, created, updated, deleted, unchanged));
             ClearPreviewInternal();
-            return new CadApplyResult(requestId, doc.Id, graphKey, "applied", created, updated, deleted, unchanged, 0, doc.ModelEntities.Count, doc.Store.Bindings.ToArray());
+            string applyStatus = pausedHandles.Count > 0 ? "partial_conflicts" : "applied";
+            return new CadApplyResult(requestId, doc.Id, graphKey, applyStatus, created, updated, deleted, unchanged, pausedHandles.Count, doc.ModelEntities.Count, doc.Store.Bindings.ToArray(),
+                pausedHandles.Count > 0 ? $"Пауза на конфликтных Handle: {string.Join(", ", pausedHandles)}." : null,
+                pausedHandles.Count > 0 ? pausedHandles.ToArray() : null);
         }
         catch (Exception ex)
         {

@@ -33,7 +33,9 @@ internal sealed partial class EditorView : DockPanel
     private readonly TextBlock nodeCount = Label("", 12, Muted);
     private readonly Border statusLight = new() { Width = 8, Height = 8, CornerRadius = new CornerRadius(4) };
     private Button undo = null!, redo = null!, export = null!;
-    private Button runButton = null!, autoButton = null!, stopButton = null!, aiButton = null!, sessionButton = null!, liveCadButton = null!;
+    private Button runButton = null!, autoButton = null!, stopButton = null!, aiButton = null!, sessionButton = null!, liveCadButton = null!, autoSyncButton = null!;
+    private Border conflictBar = null!;
+    private TextBlock conflictText = null!;
     private readonly CadLivePreviewController cadLive = new();
     internal CadLivePreviewController LivePreview => cadLive;
     private GraphSessionServer? sessionServer;
@@ -63,6 +65,23 @@ internal sealed partial class EditorView : DockPanel
         DockItem(this, Rule(), Dock.Top);
         DockItem(this, StatusBar(), Dock.Bottom);
         DockItem(this, Rule(), Dock.Bottom);
+        conflictText = Label("", 12, Gold);
+        conflictText.TextWrapping = TextWrapping.Wrap;
+        var keepDwgBtn = Tool("check", "Оставить ручную правку DWG и снять предупреждение", () => cadLive.ResolveKeepDwgEdits(), "Сохранить правку DWG", Gold);
+        var overwriteBtn = Tool("auto", "Перезаписать конфликтные объекты DWG из графа", () => _ = OverwriteConflictsFromGraphAsync(), "Перезаписать из графа", Red);
+        var conflictRow = new DockPanel();
+        DockItem(conflictRow, Row(keepDwgBtn, overwriteBtn), Dock.Right);
+        conflictRow.Children.Add(conflictText);
+        conflictBar = new Border
+        {
+            Child = conflictRow,
+            Background = Board,
+            BorderBrush = Gold,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(18, 6, 16, 6),
+            Visibility = Visibility.Collapsed
+        };
+        DockItem(this, conflictBar, Dock.Bottom);
         library = Library();
         DockItem(this, library, Dock.Left);
         DockItem(this, Inspector(), Dock.Right);
@@ -114,9 +133,13 @@ internal sealed partial class EditorView : DockPanel
         sessionButton = Tool("auto", "Общая сессия MCP: доступ закрыт", ToggleSession, "MCP", Muted);
         liveCadButton = Tool("live", "Live-предпросмотр в nanoCAD: выключен", ToggleLiveCad, "Live CAD", Blue);
         liveCadButton.Opacity = 0.6;
+        autoSyncButton = Tool("auto", "Auto Sync в DWG (только HumanLocal, требует NVPLIVESYNC в nanoCAD): выключен", ToggleAutoSync, "Auto Sync", Green);
+        autoSyncButton.Opacity = 0.55;
+        autoSyncButton.IsEnabled = false;
         DockItem(bar, aiButton, Dock.Left);
         DockItem(bar, sessionButton, Dock.Left);
         DockItem(bar, liveCadButton, Dock.Left);
+        DockItem(bar, autoSyncButton, Dock.Left);
         export = Tool("export", "Экспорт готового графа для CLI и nanoCAD  Ctrl+E", Export,
             "Экспорт JSON", Gold, Ink("413627"));
         export.Padding = new Thickness(14, 9, 14, 9);

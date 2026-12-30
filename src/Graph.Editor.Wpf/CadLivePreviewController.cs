@@ -27,7 +27,11 @@ internal sealed record CadLiveSnapshot(
     double LastLatencyMs,
     int ModelEntityCount,
     int DbMod,
-    string? ErrorMessage)
+    string? ErrorMessage,
+    bool AutoSyncEnabled = false,
+    IReadOnlyList<string>? PausedConflictHandles = null,
+    int LastSyncCreated = 0,
+    int LastSyncUpdated = 0)
 {
     public static readonly CadLiveSnapshot Off = new(
         CadLiveState.Off, null, null, 0, 0, 0, 0, 0, null);
@@ -101,6 +105,7 @@ internal sealed class CadLivePreviewController : IDisposable
 {
     private readonly string _pipeName;
     private readonly int _debounceMs;
+    private readonly int _syncDebounceMs;
     private readonly int _leaseMs;
     private readonly int _colorIndex;
     private readonly int _connectTimeoutMs;
@@ -110,11 +115,24 @@ internal sealed class CadLivePreviewController : IDisposable
 
     private CancellationTokenSource? _sessionCts;
     private Timer? _debounceTimer;
+    private Timer? _syncDebounceTimer;
     private Timer? _leaseTimer;
     private IReadOnlyList<CadPreviewEntity>? _pendingEntities;
     private IReadOnlyList<CadPreviewEntity>? _lastSentEntities;
     private bool _hasPending;
     private bool _isFlushing;
+    private bool _autoSyncEnabled;
+    private bool _hasPendingSync;
+    private bool _isSyncFlushing;
+    private string? _pendingSyncGraphKey;
+    private long _pendingSyncRevision;
+    private bool _pendingSyncOverwrite;
+    private IReadOnlyList<CadSyncEntity>? _pendingSyncEntities;
+    private long _lastSyncedRevision = -1;
+    private string? _lastSyncedGraphKey;
+    private IReadOnlyList<string>? _pausedConflictHandles;
+    private int _lastSyncCreated;
+    private int _lastSyncUpdated;
     private bool _disposed;
     private string? _boundDocId;
     private string? _boundDocName;
@@ -141,17 +159,57 @@ internal sealed class CadLivePreviewController : IDisposable
         int leaseMs = 15000,
         int colorIndex = 4,
         int connectTimeoutMs = 1200,
-        int requestTimeoutMs = 2500)
+        int requestTimeoutMs = 2500,
+        int syncDebounceMs = 300)
     {
         _pipeName = string.IsNullOrWhiteSpace(pipeName)
             ? (Environment.GetEnvironmentVariable("NVP_CAD_PIPE") ?? CadBridgeConstants.DefaultPipeName)
             : pipeName;
         _debounceMs = Math.Max(0, debounceMs);
+        _syncDebounceMs = Math.Max(0, syncDebounceMs);
         _leaseMs = Math.Max(0, leaseMs);
         _colorIndex = colorIndex is >= 1 and <= 255 ? colorIndex : 4;
         _connectTimeoutMs = Math.Max(100, connectTimeoutMs);
         _requestTimeoutMs = Math.Max(200, requestTimeoutMs);
         _client = new CadBridgeClient(_pipeName, _connectTimeoutMs, _requestTimeoutMs);
+    }
+
+    public static IReadOnlyList<CadSyncEntity> ToSyncEntities(GraphResult? result)
+    {
+        if (result == null) return Array.Empty<CadSyncEntity>();
+        static string LayerOf(BimMetadata? b) => b != null && !string.IsNullOrWhiteSpace(b.Layer) ? b.Layer : "0";
+        static CadBimMetadata? ToCadBim(BimMetadata? b) => b == null ? null : new CadBimMetadata(b.Category, b.Mark, b.Material, b.Level);
+
+        var list = new List<CadSyncEntity>();
+        foreach (var l in result.Lines)
+            list.Add(new CadSyncEntity(l.Id, "Line", LayerOf(l.Bim),
+                Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y), Bim: ToCadBim(l.Bim)));
+        foreach (var c in result.Circles)
+            list.Add(new CadSyncEntity(c.Id, "Circle", LayerOf(c.Bim),
+                Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius, Bim: ToCadBim(c.Bim)));
+        foreach (var a in result.Arcs)
+            list.Add(new CadSyncEntity(a.Id, "Arc", LayerOf(a.Bim),
+                Center: new CadPoint2(a.Center.X, a.Center.Y), Radius: a.Radius,
+                StartAngleDeg: a.StartAngleDeg, EndAngleDeg: a.EndAngleDeg, Bim: ToCadBim(a.Bim)));
+        foreach (var p in result.Polylines)
+            list.Add(new CadSyncEntity(p.Id, "Polyline", LayerOf(p.Bim),
+                Points: p.Points.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(), Closed: p.Closed, Bim: ToCadBim(p.Bim)));
+        foreach (var l3 in result.Lines3D)
+            list.Add(new CadSyncEntity(l3.Id, "Line3D", LayerOf(l3.Bim),
+                Start3: new CadPoint3(l3.Start.X, l3.Start.Y, l3.Start.Z),
+                End3: new CadPoint3(l3.End.X, l3.End.Y, l3.End.Z), Bim: ToCadBim(l3.Bim)));
+        foreach (var p3 in result.Polylines3D)
+            list.Add(new CadSyncEntity(p3.Id, "Polyline3D", LayerOf(p3.Bim),
+                Points3: p3.Points.Select(pt => new CadPoint3(pt.X, pt.Y, pt.Z)).ToArray(), Closed: p3.Closed, Bim: ToCadBim(p3.Bim)));
+        foreach (var b in result.Boxes3D)
+            list.Add(new CadSyncEntity(b.Id, "Box3D", LayerOf(b.Bim),
+                Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z),
+                Width: b.Width, Depth: b.Depth, Height: b.Height, Bim: ToCadBim(b.Bim)));
+        foreach (var e in result.Extrusions3D)
+            list.Add(new CadSyncEntity(e.Id, "Extrusion3D", LayerOf(e.Bim),
+                Points: e.Profile.Select(pt => new CadPoint2(pt.X, pt.Y)).ToArray(),
+                Closed: true, Elevation: e.Elevation, Height: e.Height, Bim: ToCadBim(e.Bim)));
+        return list;
     }
 
     public static IReadOnlyList<CadPreviewEntity> ToPreviewEntities(GraphResult? result)
@@ -501,6 +559,11 @@ internal sealed class CadLivePreviewController : IDisposable
                 {
                     await RefreshContextAsync(docId, ct).ConfigureAwait(false);
                 }
+
+                if (batch.Events.Any(e => e.Kind == CadEventKinds.CommandEnded))
+                {
+                    TriggerPendingLiveSyncIfIdle();
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -580,6 +643,218 @@ internal sealed class CadLivePreviewController : IDisposable
         }
     }
 
+    public async Task<(bool Enabled, string? Message)> EnableAutoSyncAsync(
+        string graphKey,
+        long graphRevision,
+        GraphResult? currentResult,
+        CancellationToken ct = default)
+    {
+        string? docId;
+        lock (_sync)
+        {
+            if (_disposed || _snapshot.State != CadLiveState.Connected || _boundDocId == null)
+                return (false, "Сначала включите «Live CAD»");
+            docId = _boundDocId;
+        }
+        try
+        {
+            var st = await _client.GetLiveSyncStatusAsync(docId, ct).ConfigureAwait(false);
+            if (!st.Enabled)
+                return (false, "Выполните NVPLIVESYNC в nanoCAD для разрешения автозаписи");
+
+            lock (_sync)
+            {
+                if (_disposed || _snapshot.State != CadLiveState.Connected || _boundDocId != docId)
+                    return (false, "Состояние моста изменилось");
+                _autoSyncEnabled = true;
+                _lastSyncedRevision = -1;
+                _lastSyncedGraphKey = null;
+                _pausedConflictHandles = null;
+            }
+            PublishWithSync(_snapshot.ErrorMessage);
+            if (currentResult != null)
+            {
+                await ExecuteLiveSyncAsync(docId, graphKey, graphRevision, ToSyncEntities(currentResult),
+                    overwriteConflicts: false, ct).ConfigureAwait(false);
+            }
+            return (true, null);
+        }
+        catch (CadBridgeException ex) when (ex.Code == CadBridgeErrorCodes.UnknownMethod)
+        {
+            return (false, "Плагин nanoCAD не поддерживает NVPLIVESYNC (обновите DLL)");
+        }
+        catch (CadBridgeException ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    public void DisableAutoSync()
+    {
+        lock (_sync)
+        {
+            _autoSyncEnabled = false;
+            _hasPendingSync = false;
+            _pendingSyncEntities = null;
+            _pausedConflictHandles = null;
+            _syncDebounceTimer?.Dispose();
+            _syncDebounceTimer = null;
+        }
+        PublishWithSync(_snapshot.ErrorMessage);
+    }
+
+    public void ScheduleLiveSync(string graphKey, long graphRevision, GraphResult? result, bool overwriteConflicts = false)
+    {
+        if (result == null) return;
+        IReadOnlyList<CadSyncEntity> entities = ToSyncEntities(result);
+        lock (_sync)
+        {
+            if (_disposed || _snapshot.State != CadLiveState.Connected || !_autoSyncEnabled || _boundDocId == null)
+                return;
+            if (!overwriteConflicts && graphRevision == _lastSyncedRevision &&
+                string.Equals(graphKey, _lastSyncedGraphKey, StringComparison.Ordinal))
+                return;
+            _pendingSyncGraphKey = graphKey;
+            _pendingSyncRevision = graphRevision;
+            _pendingSyncEntities = entities;
+            _pendingSyncOverwrite = overwriteConflicts;
+            _hasPendingSync = true;
+            if (_syncDebounceMs == 0)
+            {
+                TriggerPendingLiveSyncIfIdleLocked();
+                return;
+            }
+            if (_syncDebounceTimer == null)
+                _syncDebounceTimer = new Timer(_ => TriggerPendingLiveSyncIfIdle(), null, _syncDebounceMs, Timeout.Infinite);
+            else
+                _syncDebounceTimer.Change(_syncDebounceMs, Timeout.Infinite);
+        }
+    }
+
+    public void ResolveKeepDwgEdits()
+    {
+        lock (_sync)
+        {
+            _pausedConflictHandles = null;
+        }
+        PublishWithSync(null);
+    }
+
+    public async Task ResolveOverwriteFromGraphAsync(string graphKey, long graphRevision, GraphResult? result, CancellationToken ct = default)
+    {
+        string? docId;
+        lock (_sync)
+        {
+            if (_disposed || _snapshot.State != CadLiveState.Connected || _boundDocId == null) return;
+            docId = _boundDocId;
+        }
+        if (result == null) return;
+        await ExecuteLiveSyncAsync(docId, graphKey, graphRevision, ToSyncEntities(result), overwriteConflicts: true, ct).ConfigureAwait(false);
+    }
+
+    private void TriggerPendingLiveSyncIfIdle()
+    {
+        lock (_sync) TriggerPendingLiveSyncIfIdleLocked();
+    }
+
+    private void TriggerPendingLiveSyncIfIdleLocked()
+    {
+        if (_disposed || !_autoSyncEnabled || !_hasPendingSync || _isSyncFlushing || _boundDocId == null || _snapshot.State != CadLiveState.Connected)
+            return;
+        string docId = _boundDocId;
+        string graphKey = _pendingSyncGraphKey ?? "graph";
+        long rev = _pendingSyncRevision;
+        bool overwrite = _pendingSyncOverwrite;
+        var entities = _pendingSyncEntities ?? Array.Empty<CadSyncEntity>();
+        _hasPendingSync = false;
+        _isSyncFlushing = true;
+        CancellationToken ct = _sessionCts?.Token ?? CancellationToken.None;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await ExecuteLiveSyncAsync(docId, graphKey, rev, entities, overwrite, ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_sync) _isSyncFlushing = false;
+            }
+        });
+    }
+
+    private async Task ExecuteLiveSyncAsync(
+        string docId,
+        string graphKey,
+        long graphRevision,
+        IReadOnlyList<CadSyncEntity> entities,
+        bool overwriteConflicts,
+        CancellationToken ct)
+    {
+        try
+        {
+            string reqId = $"live-{Guid.NewGuid():N}";
+            var res = await _client.ApplyLiveSyncAsync(
+                reqId, graphKey, graphRevision, CadChangeOrigins.HumanLocal,
+                entities, docId, overwriteConflicts: overwriteConflicts, skipConflicts: true, ct).ConfigureAwait(false);
+            lock (_sync)
+            {
+                _lastSyncedRevision = graphRevision;
+                _lastSyncedGraphKey = graphKey;
+                _lastSyncCreated = res.Created;
+                _lastSyncUpdated = res.Updated;
+                _pausedConflictHandles = res.PausedConflictHandles;
+            }
+            PublishWithSync(res.ConflictCount > 0 ? res.Message : null);
+        }
+        catch (CadBridgeException ex) when (ex.Code == CadBridgeErrorCodes.HostBusy)
+        {
+            // Retry cleanly once CommandEnded fires.
+            lock (_sync)
+            {
+                _pendingSyncGraphKey = graphKey;
+                _pendingSyncRevision = graphRevision;
+                _pendingSyncEntities = entities;
+                _pendingSyncOverwrite = overwriteConflicts;
+                _hasPendingSync = true;
+            }
+        }
+        catch (CadBridgeException ex) when (ex.Code is CadBridgeErrorCodes.LiveSyncDisabled or CadBridgeErrorCodes.LiveSyncForbidden)
+        {
+            lock (_sync) _autoSyncEnabled = false;
+            PublishWithSync(ex.Message);
+        }
+        catch (CadBridgeException ex) when (ex.Code is CadBridgeErrorCodes.DocumentMismatch or CadBridgeErrorCodes.NoDocument)
+        {
+            StopWithState(CadLiveState.PausedDocumentChanged,
+                "Документ в nanoCAD сменился — нажмите «Live CAD» для переподключения");
+        }
+        catch (CadBridgeException ex) when (ex.Code is CadBridgeErrorCodes.Disconnected or CadBridgeErrorCodes.Timeout)
+        {
+            StopWithState(CadLiveState.Disconnected, "Связь с мостом nanoCAD потеряна");
+        }
+        catch (Exception ex)
+        {
+            PublishWithSync($"Ошибка Auto Sync: {ex.Message}");
+        }
+    }
+
+    private void PublishWithSync(string? message)
+    {
+        CadLiveSnapshot next;
+        lock (_sync)
+        {
+            next = _snapshot with
+            {
+                ErrorMessage = message,
+                AutoSyncEnabled = _autoSyncEnabled,
+                PausedConflictHandles = _pausedConflictHandles,
+                LastSyncCreated = _lastSyncCreated,
+                LastSyncUpdated = _lastSyncUpdated
+            };
+        }
+        Publish(next);
+    }
+
     private CadLiveSnapshot StopWithState(CadLiveState state, string message)
     {
         string? docId;
@@ -595,6 +870,10 @@ internal sealed class CadLivePreviewController : IDisposable
             _pendingEntities = null;
             _hasPending = false;
             _isFlushing = false;
+            _autoSyncEnabled = false;
+            _hasPendingSync = false;
+            _isSyncFlushing = false;
+            _pausedConflictHandles = null;
             cts = _sessionCts;
             _sessionCts = null;
         }
@@ -607,6 +886,8 @@ internal sealed class CadLivePreviewController : IDisposable
     {
         _debounceTimer?.Dispose();
         _debounceTimer = null;
+        _syncDebounceTimer?.Dispose();
+        _syncDebounceTimer = null;
         _leaseTimer?.Dispose();
         _leaseTimer = null;
     }
