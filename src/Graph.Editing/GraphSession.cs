@@ -90,8 +90,8 @@ public sealed record SessionCommandDto(
 {
     public static SessionCommandDto FromCommand(GraphCommand command) => command switch
     {
-        AddNode a when a.Type == "Boolean" => new("addNode", Id: a.Id, Type: a.Type, Value: JsonSerializer.SerializeToElement(a.BoolValue)),
-        AddNode a when a.Type == "String" => new("addNode", Id: a.Id, Type: a.Type, Value: JsonSerializer.SerializeToElement(a.StringValue)),
+        AddNode a when NodeCatalog.TryDescribe(a.Type, out var d) && d!.HasBooleanValue => new("addNode", Id: a.Id, Type: a.Type, Value: JsonSerializer.SerializeToElement(a.BoolValue)),
+        AddNode a when NodeCatalog.TryDescribe(a.Type, out var d) && d!.HasStringValue => new("addNode", Id: a.Id, Type: a.Type, Value: JsonSerializer.SerializeToElement(a.StringValue)),
         AddNode a => new("addNode", Id: a.Id, Type: a.Type, Value: JsonSerializer.SerializeToElement(a.Value)),
         RemoveNode r => new("removeNode", Id: r.Id),
         RenameNode rn => new("renameNode", Id: rn.Id, NewId: rn.NewId),
@@ -125,9 +125,9 @@ public sealed record SessionCommandDto(
     {
         string id = Require(Id, "id");
         string type = Require(Type, "type");
-        if (type == "Boolean")
+        if (NodeCatalog.TryDescribe(type, out var desc) && desc!.HasBooleanValue)
             return new AddNode(id, type, BoolValue: Value is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } ? ReadBool(Value, "value") : false);
-        if (type == "String")
+        if (NodeCatalog.TryDescribe(type, out var sDesc) && sDesc!.HasStringValue)
             return new AddNode(id, type, StringValue: Value is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } ? ReadString(Value, "value") : "");
         double num = Value is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } ? ReadDouble(Value, "value") : 0;
         return new AddNode(id, type, num);

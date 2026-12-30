@@ -168,9 +168,10 @@ internal static class Program
                     var props = variant["properties"]!.AsObject();
                     var required = variant["required"]!.AsArray().Select(n => (string)n!).ToHashSet();
                     Check(required.SetEquals(props.Select(p => p.Key)) && required.Contains("id") && required.Contains("type"));
-                    if (node.Type is "Number" or "Boolean" or "String")
+                    if (node.HasNumericValue || node.HasBooleanValue || node.HasStringValue)
                     {
-                        Check((string?)props["value"]!["type"] == node.Type.ToLowerInvariant() && props["inputs"] == null);
+                        string expectedType = node.HasNumericValue ? "number" : node.HasBooleanValue ? "boolean" : "string";
+                        Check((string?)props["value"]!["type"] == expectedType && props["inputs"] == null);
                         continue;
                     }
                     if (ManualNodeSettings.IsManual(node.Type))

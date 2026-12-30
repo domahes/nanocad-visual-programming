@@ -44,7 +44,7 @@ public static class GraphMigrator
         if (project)
         {
             var data = NvpProject.Parse(content, strict: true);
-            json = NvpProject.Serialize(data.Graph, id => data.Positions[id]);
+            json = NvpProject.Serialize(data.Graph, id => data.Positions[id], data.Groups, data.Notes);
             diagnostics = data.Graph.Diagnostics;
         }
         else

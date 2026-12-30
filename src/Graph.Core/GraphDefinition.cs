@@ -84,7 +84,8 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
             throw new GraphException($"Узел «{id}» требует строковое поле type.");
         string type = kind.GetString()!;
         var inputs = new Dictionary<string, string>();
-        if (type == "Number")
+        var knownDesc = Describe(type, additional);
+        if (knownDesc is { HasNumericValue: true })
         {
             CheckFields(item, id, "id", "type", "value");
             var value = item.GetProperty("value");
@@ -92,7 +93,7 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
                 throw new GraphException($"Узел «{id}» требует конечное число в value.");
             return new Node(id, type, d, inputs);
         }
-        if (type == "Boolean")
+        if (knownDesc is { HasBooleanValue: true })
         {
             CheckFields(item, id, "id", "type", "value");
             var value = item.GetProperty("value");
@@ -100,7 +101,7 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
                 throw new GraphException($"Узел «{id}» требует логическое значение в value.");
             return new Node(id, type, 0, inputs, BoolValue: value.GetBoolean());
         }
-        if (type == "String")
+        if (knownDesc is { HasStringValue: true })
         {
             CheckFields(item, id, "id", "type", "value");
             var value = item.GetProperty("value");
@@ -115,7 +116,7 @@ internal sealed record GraphDefinition(Dictionary<string, Node> Nodes, List<stri
             return new Node(id, type, 0, inputs, Manual: manual);
         }
 
-        var descriptor = Describe(type, additional);
+        var descriptor = knownDesc;
         if (descriptor == null)
             throw new GraphException($"Узел «{id}» имеет неизвестный тип «{type}».", "unknown_type", id);
         var ports = descriptor.Inputs.Select(p => p.Name).ToArray();

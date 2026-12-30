@@ -99,7 +99,8 @@ internal sealed class Draft
                     throw new GraphException($"Достигнут предел в {GraphDefinition.MaxNodes} узлов.", "node_limit");
                 if (!NodeCatalog.Types.Contains(add.Type))
                     throw new GraphException($"Неизвестный тип «{add.Type}».", "unknown_type", add.Id);
-                if (!double.IsFinite(add.Value) || (add.Type != "Number" && add.Value != 0))
+                var desc = NodeCatalog.Describe(add.Type);
+                if (!double.IsFinite(add.Value) || (!desc.HasNumericValue && add.Value != 0))
                     throw new GraphException($"Недопустимое значение узла «{add.Id}».", "invalid_value", add.Id);
                 ManualNodeSettings? manual = null;
                 if (ManualNodeSettings.IsManual(add.Type))
@@ -118,22 +119,22 @@ internal sealed class Draft
 
             case SetNumber set:
                 var number = Get(set.Id);
-                if (number.Type != "Number" || !double.IsFinite(set.Value))
-                    throw new GraphException("Требуется узел Number и конечное число.", "invalid_value", set.Id);
+                if (!NodeCatalog.Describe(number.Type).HasNumericValue || !double.IsFinite(set.Value))
+                    throw new GraphException("Требуется числовой узел и конечное число.", "invalid_value", set.Id);
                 _nodes[set.Id] = number with { Value = set.Value };
                 break;
 
             case SetBoolean setBool:
                 var boolNode = Get(setBool.Id);
-                if (boolNode.Type != "Boolean")
-                    throw new GraphException("Требуется узел Boolean.", "invalid_value", setBool.Id);
+                if (!NodeCatalog.Describe(boolNode.Type).HasBooleanValue)
+                    throw new GraphException("Требуется логический узел.", "invalid_value", setBool.Id);
                 _nodes[setBool.Id] = boolNode with { BoolValue = setBool.Value };
                 break;
 
             case SetString setStr:
                 var strNode = Get(setStr.Id);
-                if (strNode.Type != "String" || setStr.Value == null)
-                    throw new GraphException("Требуется узел String и строка.", "invalid_value", setStr.Id);
+                if (!NodeCatalog.Describe(strNode.Type).HasStringValue || setStr.Value == null)
+                    throw new GraphException("Требуется строковый узел и строка.", "invalid_value", setStr.Id);
                 _nodes[setStr.Id] = strNode with { StringValue = setStr.Value };
                 break;
 

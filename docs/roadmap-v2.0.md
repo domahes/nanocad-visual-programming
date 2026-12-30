@@ -91,17 +91,21 @@
 
 ## 4. Фаза B · Приближение к уровню Dynamo (`v1.4`–`v2.0`)
 
-### `v1.4` · Интерактивная канва, `Code Block` и 3D-вьюпорт
+### `v1.4` · Интерактивная канва, `Code Block` и 3D-вьюпорт — **выполнено**
 
-- **Пакет `1.4.1` — Интерактивные узлы-контролы и организация графа:**
-  - Узлы на канве: `NumberSlider`, `IntegerSlider`, `Toggle`, `LayerPicker` (читает слои из моста), `Dropdown`.
-  - Визуальные группы (рамки с цветом и заголовком), текстовые аннотации, выравнивание выбранных карточек и быстрый поиск по `Ctrl+Space`.
-- **Пакет `1.4.2` — Безопасный `Code Block`:**
-  - Встроенный песочный парсер/интерпретатор математических выражений, формул, строк, списков и диапазонов `a..b..step` в `Graph.Core`.
-  - Полный запрет произвольного I/O, сетевых вызовов, процессов и рефлексии; строгие лимиты длины выражения и времени вычисления.
-- **Пакет `1.4.3` — Интерактивный 3D-вьюпорт в WPF:**
-  - Свободная орбита, зум, панорама, переключение орто/перспектива, изоляция выбранного узла.
-  - Двусторонняя подсветка: выбор узла в WPF подсвечивает объекты в DWG (через `TransientManager`), выбор объекта в DWG подсвечивает породивший узел в WPF (через `Handle` из `CadBindingStore`).
+- **Реализовано:**
+  - Безопасный парсер/вычислитель выражений без I/O, сети и рефлексии (`MaxExpressionLength = 2048`, `MaxOperations = 2048`, `MaxDepth = 64`, числа/строки/логика/тернарный `?:`, списки, диапазоны `a..b..step`, `sin`/`cos`/`tan`/`sqrt`/`abs`/`round`/`floor`/`ceil`/`min`/`max`/`pow`/`clamp`/`len`) в [CodeBlockEngine.cs](../src/Graph.Core/CodeBlockEngine.cs).
+  - 7 новых узлов (`63 → 70`, категория `Ввод` без изменений): **«Контролы»** (`NumberSlider`, `IntegerSlider`, `Toggle`, `LayerPicker`, `Dropdown`) и **«Выражения»** (`CodeBlock`, `Formula`) в [NodeCatalog.cs](../src/Graph.Core/NodeCatalog.cs), [GraphDefinition.cs](../src/Graph.Core/GraphDefinition.cs), [GraphEngine.cs](../src/Graph.Core/GraphEngine.cs); обобщены проверки значений в [Draft.cs](../src/Graph.Editing/Draft.cs), [GraphDocument.cs](../src/Graph.Editing/GraphDocument.cs) и [GraphSession.cs](../src/Graph.Editing/GraphSession.cs).
+  - Группы (`CanvasGroup`) и заметки (`CanvasNote`) в формате `.nvp` с сохранением совместимости `"Manual": null` для старых проектов в [NvpProject.cs](../src/Graph.Editing/NvpProject.cs) и [GraphMigrator.cs](../src/Graph.Editing/GraphMigrator.cs); `AlignNodes`, мультивыбор (`Ctrl+Click`), быстрый поиск `Ctrl+Space` и встроенные контролы в [Workspace.cs](../src/Graph.Editor.Wpf/Workspace.cs), [GraphCanvas.cs](../src/Graph.Editor.Wpf/GraphCanvas.cs), [EditorView.cs](../src/Graph.Editor.Wpf/EditorView.cs), [EditorActions.cs](../src/Graph.Editor.Wpf/EditorActions.cs) и [Ui.cs](../src/Graph.Editor.Wpf/Ui.cs).
+  - Интерактивный 3D-вьюпорт (орбита, панорама, зум, орто/перспектива, изоляция выбранного узла, сброс, оси XYZ) в [Projection.cs](../src/Graph.Editor.Wpf/Projection.cs).
+  - Кэш слоёв (`CachedLayers`), жёлтая подсветка выбранного узла в `TransientManager` (ACI 2) и обратный маппинг выделения DWG (`Handle → nodeId`) через `GetBindingsAsync` в [CadLivePreviewController.cs](../src/Graph.Editor.Wpf/CadLivePreviewController.cs).
+- **Проверки:** `artifacts/v1.4` (Release, 0 предупреждений), **11/11 наборов, 204/204 проверок** (`Graph.Tests`: `33/33`, `Graph.Editing.Tests`: `24/24`, `Graph.Editor.Wpf.Tests`: `67/67`, `Graph.Mcp.Server.Tests`: `18/18`, `Graph.Release.Tests`: `9/9`).
+- **Живой прогон в nanoCAD `26.0.7714.4962` (`PID = 49316`, `nvp-cad-bridge-v1`):**
+  - `HumanLocal` sync `examples/truss.json`: `status=applied, created=3, bindings=[536->leftSlope, 537->rightSlope, 538->base]`.
+  - `GetLayersAsync` (источник `LayerPicker`): `LAYERS (2): 0, Defpoints`.
+  - `GetBindingsAsync` (обратная подсветка DWG → WPF): `BINDINGS (3): [536->leftSlope, 537->rightSlope, 538->base]`.
+  - Граф `NumberSlider` (`50`) + `IntegerSlider` (`4.6→5`) + `Formula` (`x * 0.5 + y → 30`) + `CodeBlock` (`sqrt(3^2 + 4^2) → 5`) → `ShowPreviewAsync` (ACI 2): `entityCount=2, modelEntityCount=3` (без записи в DWG).
+  - `ClearPreviewAsync`: `entityCount=0, modelEntityCount=3`, `NVPLIVESYNCSTOP`, `NVPBRIDGESTOP`, процесс закрыт (`V14_LIVE_VERIFY_PASS=True`).
 
 ---
 
@@ -163,4 +167,4 @@
 
 ## 6. Следующий шаг
 
-**Фаза A · Live-режим (`v1.1`–`v1.3`) полностью завершена** и подтверждена живыми прогонами в nanoCAD `26.0.7714.4962`. Следующий блок — **Фаза B (`v1.4` · Интерактивная канва, `Code Block` и 3D-вьюпорт)**.
+**Фаза A (`v1.1`–`v1.3`) и `v1.4` завершены** и подтверждены живыми прогонами в nanoCAD `26.0.7714.4962`. Следующий шаг — **`v1.5` · Вложенные списки, `Lacing` и `List@Level`**.

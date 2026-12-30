@@ -48,6 +48,8 @@ internal sealed class GraphCanvas : Surface
     internal bool Reviewing { get; private set; }
     private Dictionary<string, string> values = new();
     private string? selected;
+    private readonly HashSet<string> selectedNodes = new(StringComparer.Ordinal);
+    public IReadOnlyCollection<string> SelectedNodes => selectedNodes;
     private IReadOnlyList<Diagnostic> diagnostics = Array.Empty<Diagnostic>();
     private Point offset, mouse, start, anchor, moving;
     private string? dragged;
@@ -57,6 +59,7 @@ internal sealed class GraphCanvas : Surface
     public double Zoom { get; private set; } = 1;
     public event Action? ViewChanged;
     public event Action<string?>? SelectNode;
+    public event Action? SelectionSetChanged;
     public event Action? EditNumber;
     public event Action<GraphCommand>? Command;
     public event Action<string, Point>? Moved;
@@ -76,6 +79,16 @@ internal sealed class GraphCanvas : Surface
         Reviewing = reviewing;
         state = workspace;
         selected = selection;
+        selectedNodes.RemoveWhere(id => !workspace.Positions.ContainsKey(id));
+        if (selection != null && selectedNodes.Count <= 1)
+        {
+            selectedNodes.Clear();
+            selectedNodes.Add(selection);
+        }
+        else if (selection == null)
+        {
+            selectedNodes.Clear();
+        }
         nodes = preview?.Nodes ?? state.Graph.Nodes;
         outputs = preview?.Outputs ?? state.Graph.Outputs;
         previewPositions = preview != null && (nodes.Count != state.Positions.Count || nodes.Any(n => !state.Positions.ContainsKey(n.Id)))
@@ -239,8 +252,24 @@ internal sealed class GraphCanvas : Surface
         }
         else if (e.ChangedButton == MouseButton.Left && node != null)
         {
+            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+            {
+                if (!selectedNodes.Remove(node.Id)) selectedNodes.Add(node.Id);
+                selected = selectedNodes.Contains(node.Id) ? node.Id : selectedNodes.FirstOrDefault();
+                SelectionSetChanged?.Invoke();
+                SelectNode?.Invoke(selected);
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
+            if (!selectedNodes.Contains(node.Id))
+            {
+                selectedNodes.Clear();
+                selectedNodes.Add(node.Id);
+                SelectionSetChanged?.Invoke();
+            }
             SelectNode?.Invoke(node.Id);
-            if (e.ClickCount == 2 && node.Type == "Number") { EditNumber?.Invoke(); return; }
+            if (e.ClickCount == 2 && NodeCatalog.Describe(node.Type).HasNumericValue) { EditNumber?.Invoke(); return; }
             dragged = node.Id;
             anchor = moving = state.Positions[node.Id];
         }
@@ -315,6 +344,43 @@ internal sealed class GraphCanvas : Surface
         }
 
         dc.PushTransform(new MatrixTransform(Zoom, 0, 0, Zoom, offset.X, offset.Y));
+        // Draw visual groups behind wires and cards.
+        foreach (var grp in state.Groups)
+        {
+            var gBounds = Rect.Empty;
+            foreach (string id in grp.NodeIds)
+            {
+                if (!nodes.Any(n => n.Id == id)) continue;
+                gBounds.Union(new Rect(At(id), new Size(W, HeightOf(id))));
+            }
+            if (gBounds.IsEmpty) continue;
+            gBounds.Inflate(18, 18);
+            gBounds.Y -= 18;
+            gBounds.Height += 18;
+            var gColor = SafeBrush(grp.ColorHex, Blue);
+            var fill = gColor is SolidColorBrush scb
+                ? new SolidColorBrush(Color.FromArgb(30, scb.Color.R, scb.Color.G, scb.Color.B))
+                : new SolidColorBrush(Color.FromArgb(24, 101, 184, 255));
+            dc.DrawRoundedRectangle(fill, new Pen(gColor, 1.3), gBounds, 10, 10);
+            Caption(dc, grp.Title, gBounds.X + 10, gBounds.Y + 12, 12.5, gColor, gBounds.Width - 20, bold: true);
+        }
+        // Draw canvas annotation notes.
+        foreach (var note in state.Notes)
+        {
+            var nr = new Rect(note.X, note.Y, note.Width, 64);
+            dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(225, 42, 36, 22)),
+                new Pen(Gold, 1.1), nr, 7, 7);
+            var ft = new FormattedText(note.Text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                new Typeface(Sans, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
+                12, Text, VisualTreeHelper.GetDpi(this).PixelsPerDip)
+            {
+                MaxTextWidth = Math.Max(40, note.Width - 20),
+                MaxTextHeight = 48,
+                Trimming = TextTrimming.CharacterEllipsis
+            };
+            dc.DrawText(ft, new Point(nr.X + 10, nr.Y + 8));
+        }
+
         var types = nodes.ToDictionary(n => n.Id, n => n.Type);
         foreach (var target in nodes)
         {
@@ -367,7 +433,7 @@ internal sealed class GraphCanvas : Surface
         var p = At(node.Id);
         double cardH = CardHeight(node);
         dc.PushTransform(new TranslateTransform(p.X, p.Y));
-        bool chosen = selected == node.Id;
+        bool chosen = selected == node.Id || selectedNodes.Contains(node.Id);
         var color = Accent(node.Type);
         var edge = diagnostics.Any(d => d.NodeId == node.Id) ? Red : chosen ? Gold : Frame;
         var rect = new Rect(0, 0, W, cardH);
@@ -385,15 +451,33 @@ internal sealed class GraphCanvas : Surface
             dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
             Caption(dc, Number(node.Value), 23, SocketY, 19, Gold, W - 46, mono: true);
         }
-        else if (node.Type == "Boolean")
+        else if (node.Type is "NumberSlider" or "IntegerSlider")
         {
             dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
-            Caption(dc, node.BoolValue ? "true" : "false", 23, SocketY, 17, node.BoolValue ? Green : Red, W - 46, mono: true);
+            double shown = node.Type == "IntegerSlider" ? Math.Round(node.Value, MidpointRounding.AwayFromZero) : node.Value;
+            Caption(dc, Number(shown), 23, 71, 16, Gold, W - 46, mono: true);
+            double max = Math.Max(100, Math.Ceiling(Math.Abs(shown) * 2 / 10) * 10);
+            double frac = Math.Clamp(shown / max, 0, 1);
+            dc.DrawRoundedRectangle(Line, null, new Rect(22, 88, W - 44, 5), 2.5, 2.5);
+            dc.DrawRoundedRectangle(Gold, null, new Rect(22, 88, Math.Max(6, (W - 44) * frac), 5), 2.5, 2.5);
         }
-        else if (node.Type == "String")
+        else if (node.Type is "Boolean" or "Toggle")
+        {
+            dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
+            string label = node.Type == "Toggle" ? (node.BoolValue ? "ON" : "OFF") : (node.BoolValue ? "true" : "false");
+            Caption(dc, label, 23, SocketY, 17, node.BoolValue ? Green : Red, W - 46, bold: node.Type == "Toggle", mono: true);
+        }
+        else if (node.Type is "String" or "LayerPicker" or "Dropdown")
         {
             dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
             Caption(dc, node.StringValue, 23, SocketY, 14, Text, W - 46, mono: true);
+        }
+        else if (node.Type == "CodeBlock")
+        {
+            dc.DrawRoundedRectangle(InputFill, null, new Rect(12, 55, W - 24, 48), 5, 5);
+            string expr = string.IsNullOrWhiteSpace(node.StringValue) ? "expr..." : node.StringValue.Replace('\r', ' ').Replace('\n', ' ');
+            Caption(dc, expr, 20, 69, 11.5, Purple, W - 40, mono: true);
+            Caption(dc, values.GetValueOrDefault(node.Id, "—"), 20, 89, 12, Text, W - 40, mono: true);
         }
         else if (ManualNodeSettings.IsManual(node.Type))
         {
@@ -427,5 +511,11 @@ internal sealed class GraphCanvas : Surface
             dc.DrawRoundedRectangle(Green, null, new Rect(W - 2, 61, 4, cardH - 86), 2, 2);
         dc.DrawEllipse(color, new Pen(Board, 1.7), new Point(W, cardH / 2 + 18), 6.3, 6.3);
         dc.Pop();
+    }
+
+    private static Brush SafeBrush(string hex, Brush fallback)
+    {
+        try { return Ink(hex.TrimStart('#')); }
+        catch { return fallback; }
     }
 }

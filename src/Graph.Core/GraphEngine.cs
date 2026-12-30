@@ -328,7 +328,8 @@ public static class GraphEngine
         "Move" or "Rotate" or "Scale" or "Mirror" or "ArrayLinear" or "ArrayRadial" or
         "Point3D" or "Points3DZip" or "Line3D" or "Polyline3D" or "Box3D" or "Extrude" or "Move3D" or "ArrayLinear3D" or
         "BimElement" or "TotalVolume" or "BimTakeoff" or
-        "SelectEntity" or "SelectEntitiesByLayer" or "GetEntityGeometry" or "GetEntityProps" or "GetBimProperty" or "FilterByLayer" or "FilterByBim" => true,
+        "SelectEntity" or "SelectEntitiesByLayer" or "GetEntityGeometry" or "GetEntityProps" or "GetBimProperty" or "FilterByLayer" or "FilterByBim" or
+        "NumberSlider" or "IntegerSlider" or "Toggle" or "LayerPicker" or "Dropdown" or "CodeBlock" or "Formula" => true,
         _ => false
     };
 
@@ -367,9 +368,12 @@ public static class GraphEngine
         return node.Type switch
         {
             // Ввод
-            "Number" => node.Value,
-            "Boolean" => node.BoolValue,
-            "String" => node.StringValue,
+            "Number" or "NumberSlider" => node.Value,
+            "IntegerSlider" => Math.Round(node.Value, MidpointRounding.AwayFromZero),
+            "Boolean" or "Toggle" => node.BoolValue,
+            "String" or "LayerPicker" or "Dropdown" => node.StringValue,
+            "CodeBlock" => CodeBlockEngine.Evaluate(node.StringValue, node.Id),
+            "Formula" => CodeBlockEngine.Evaluate(Str("expr"), node.Id, Num("x"), Num("y")),
             "AiPromptNode" or "McpToolNode" => (node.Manual ?? new ManualNodeSettings()).ReadPinned(node.Type, node.Id),
 
             // Математика

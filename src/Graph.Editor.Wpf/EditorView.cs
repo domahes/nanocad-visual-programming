@@ -40,6 +40,9 @@ internal sealed partial class EditorView : DockPanel
     internal CadLivePreviewController LivePreview => cadLive;
     private GraphSessionServer? sessionServer;
     private Border assistantBar = null!, proposalCard = null!;
+    private Border quickSearchOverlay = null!;
+    private TextBox quickSearchBox = null!;
+    private ListBox quickSearchList = null!;
     private TextBox aiPrompt = null!;
     private TextBlock proposalSummary = null!, aiPlaceholder = null!;
     private Button acceptProposalButton = null!, rejectProposalButton = null!;
@@ -93,6 +96,7 @@ internal sealed partial class EditorView : DockPanel
         canvas.Command += command => Apply(command);
         cadLive.StateChanged += OnCadLiveStateChanged;
         cadLive.ContextUpdated += OnCadContextUpdated;
+        cadLive.DwgNodeSelected += OnDwgNodeSelected;
         Loaded += (_, _) => canvas.Focus();
         PreviewKeyDown += Shortcut;
         PreviewMouseDown += (_, e) =>
@@ -277,7 +281,10 @@ internal sealed partial class EditorView : DockPanel
                 workspace.Rearrange();
                 canvas.Fit();
                 Refresh();
-            }));
+            }), Rule(true),
+            Tool("subgraph", "Сгруппировать выбранные узлы (Ctrl+клик)", AddGroupFromSelection, "Группа", Blue),
+            Tool("spark", "Добавить заметку на канву", AddNoteOnCanvas, "Заметка", Gold),
+            Tool("fit", "Выровнять выбранные узлы по вертикали", AlignSelection, "Выровнять", Muted));
         var controls = Box(buttons, Ui.Panel, 7, 3);
         controls.BorderThickness = new Thickness(1);
         controls.BorderBrush = Line;
@@ -285,6 +292,46 @@ internal sealed partial class EditorView : DockPanel
         controls.VerticalAlignment = VerticalAlignment.Bottom;
         controls.Margin = new Thickness(18);
         surface.Children.Add(controls);
+
+        // Quick node search overlay (Ctrl+Space)
+        quickSearchBox = Input();
+        quickSearchBox.FontSize = 13;
+        quickSearchBox.ToolTip = "Быстрый поиск узла (Ctrl+Space)";
+        quickSearchBox.TextChanged += (_, _) => UpdateQuickSearchResults();
+        quickSearchBox.PreviewKeyDown += QuickSearchKeyDown;
+        quickSearchList = new ListBox
+        {
+            Background = Board,
+            Foreground = Text,
+            BorderThickness = new Thickness(0),
+            MaxHeight = 220,
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+        quickSearchList.MouseDoubleClick += (_, _) => CommitQuickSearch();
+        var qsHeader = Label("Быстрый поиск узла  ·  Enter — добавить, Esc — закрыть", 11, Muted);
+        qsHeader.Margin = new Thickness(0, 0, 0, 6);
+        var qsStack = new StackPanel();
+        qsStack.Children.Add(qsHeader);
+        var qsBox = Box(quickSearchBox, Board, 6, 4);
+        qsBox.BorderBrush = Blue;
+        qsBox.BorderThickness = new Thickness(1);
+        qsStack.Children.Add(qsBox);
+        qsStack.Children.Add(quickSearchList);
+        quickSearchOverlay = new Border
+        {
+            Child = qsStack,
+            Width = 340,
+            Background = Ui.Panel,
+            BorderBrush = Line,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 64, 0, 0),
+            Visibility = Visibility.Collapsed
+        };
+        surface.Children.Add(quickSearchOverlay);
         var floor = new DockPanel { Background = Board };
         DockItem(floor, AssistantPanel(), Dock.Top);
         floor.Children.Add(surface);
@@ -364,9 +411,12 @@ internal sealed partial class EditorView : DockPanel
         var view = new StackPanel { Margin = new Thickness(14, 18, 14, 16) };
         var projHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         var modeSwitch = Row(
-            Action(Label("XY", 11, Muted, true), "Проекция XY", () => projection.Mode = ProjectionMode.XY),
-            Action(Label("XZ", 11, Muted, true), "Проекция XZ", () => projection.Mode = ProjectionMode.XZ),
-            Action(Label("Изо", 11, Muted, true), "Изометрическая проекция", () => projection.Mode = ProjectionMode.Iso));
+            Action(Label("XY", 10.5, Muted, true), "Проекция XY", () => projection.Mode = ProjectionMode.XY),
+            Action(Label("XZ", 10.5, Muted, true), "Проекция XZ", () => projection.Mode = ProjectionMode.XZ),
+            Action(Label("3D", 10.5, Muted, true), "Интерактивная 3D-проекция (ЛКМ орбита, ПКМ панорама, колесо зум)", () => projection.Mode = ProjectionMode.Iso),
+            Action(Label("Персп", 10.5, Muted, true), "Перспектива в 3D-вьюпорте", () => { projection.Mode = ProjectionMode.Iso; projection.IsPerspective = !projection.IsPerspective; }),
+            Action(Label("Изол", 10.5, Muted, true), "Изолировать выбранный узел", () => { projection.IsolateSelected = !projection.IsolateSelected; if (projection.IsolateSelected) cadLive.HighlightNodeInCad(Document.Result, selected); }),
+            Action(Label("Сброс", 10.5, Muted, true), "Сбросить 3D-камеру", () => projection.ResetCamera()));
         DockItem(projHeader, modeSwitch, Dock.Right);
         var projTitle = Label("Проекция", 16, Text, true);
         projTitle.Margin = new Thickness(3, 0, 0, 0);

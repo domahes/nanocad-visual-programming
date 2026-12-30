@@ -138,12 +138,19 @@ internal sealed class CadLivePreviewController : IDisposable
     private string? _boundDocName;
     private long _contextRevision;
     private long _eventSequence;
+    private IReadOnlyList<string> _cachedLayers = Array.Empty<string>();
     private CadLiveSnapshot _snapshot = CadLiveSnapshot.Off;
     private int _sentFrameCount;
 
     public event Action<CadLiveSnapshot>? StateChanged;
     public event Action<CadContextSnapshot>? ContextUpdated;
     public event Action<IReadOnlyList<CadBridgeEvent>>? CadEventsReceived;
+    public event Action<string>? DwgNodeSelected;
+
+    public IReadOnlyList<string> CachedLayers
+    {
+        get { lock (_sync) return _cachedLayers; }
+    }
 
     public CadLiveSnapshot Snapshot
     {
@@ -320,7 +327,8 @@ internal sealed class CadLivePreviewController : IDisposable
                 status.DbMod,
                 null));
 
-            // Prime event sequence and initial CAD context snapshot (best-effort for CAD nodes).
+            // Prime event sequence, layer list, and initial CAD context snapshot (best-effort).
+            await RefreshLayersAsync(doc.DocumentId, linked.Token).ConfigureAwait(false);
             await RefreshContextAsync(doc.DocumentId, linked.Token).ConfigureAwait(false);
             try
             {
@@ -477,6 +485,50 @@ internal sealed class CadLivePreviewController : IDisposable
         _ = Task.Run(() => FlushLoopAsync(ct));
     }
 
+    private async Task RefreshLayersAsync(string docId, CancellationToken ct)
+    {
+        try
+        {
+            var layers = await _client.GetLayersAsync(docId, ct).ConfigureAwait(false);
+            var names = layers.Select(l => l.Name).ToArray();
+            lock (_sync) _cachedLayers = names;
+        }
+        catch { /* Best-effort layer cache refresh. */ }
+    }
+
+    public static string BaseNodeIdFromOutputId(string outputId)
+    {
+        int idx = outputId.IndexOf('_');
+        return idx > 0 ? outputId.Substring(0, idx) : outputId;
+    }
+
+    public void HighlightNodeInCad(GraphResult? result, string? nodeId)
+    {
+        if (result == null || string.IsNullOrEmpty(nodeId)) return;
+        if (Snapshot.State != CadLiveState.Connected) return;
+        var all = ToPreviewEntities(result);
+        if (all.Count == 0) return;
+        // Highlight only geometry belonging to nodeId in yellow (ACI 2) when present.
+        var matching = new List<CadPreviewEntity>();
+        foreach (var l in result.Lines.Where(x => x.Id == nodeId || x.Id.StartsWith(nodeId + "_", StringComparison.Ordinal)))
+            matching.Add(new CadPreviewEntity("Line", Start: new CadPoint2(l.Start.X, l.Start.Y), End: new CadPoint2(l.End.X, l.End.Y)));
+        foreach (var c in result.Circles.Where(x => x.Id == nodeId || x.Id.StartsWith(nodeId + "_", StringComparison.Ordinal)))
+            matching.Add(new CadPreviewEntity("Circle", Center: new CadPoint2(c.Center.X, c.Center.Y), Radius: c.Radius));
+        foreach (var b in result.Boxes3D.Where(x => x.Id == nodeId || x.Id.StartsWith(nodeId + "_", StringComparison.Ordinal)))
+            matching.Add(new CadPreviewEntity("Box3D", Origin3: new CadPoint3(b.Origin.X, b.Origin.Y, b.Origin.Z), Width: b.Width, Depth: b.Depth, Height: b.Height));
+        foreach (var l3 in result.Lines3D.Where(x => x.Id == nodeId || x.Id.StartsWith(nodeId + "_", StringComparison.Ordinal)))
+            matching.Add(new CadPreviewEntity("Line3D", Start3: new CadPoint3(l3.Start.X, l3.Start.Y, l3.Start.Z), End3: new CadPoint3(l3.End.X, l3.End.Y, l3.End.Z)));
+        if (matching.Count == 0) return;
+        string? docId;
+        lock (_sync) docId = _boundDocId;
+        if (docId == null) return;
+        _ = Task.Run(async () =>
+        {
+            try { _ = await _client.ShowPreviewAsync(matching, docId, 2, _leaseMs).ConfigureAwait(false); }
+            catch { }
+        });
+    }
+
     private async Task RefreshContextAsync(string docId, CancellationToken ct)
     {
         try
@@ -486,6 +538,21 @@ internal sealed class CadLivePreviewController : IDisposable
             long rev = Interlocked.Increment(ref _contextRevision);
             var snap = CadContextMapper.FromSnapshots(sel, model, rev);
             ContextUpdated?.Invoke(snap);
+
+            // Reverse highlight: DWG selection Handle -> WPF node ID via bindings.
+            if (sel.Entities.Count > 0)
+            {
+                try
+                {
+                    var store = await _client.GetBindingsAsync(docId, ct).ConfigureAwait(false);
+                    string selectedHandle = sel.Entities[0].Handle;
+                    var binding = store.Bindings.FirstOrDefault(b =>
+                        string.Equals(b.Handle, selectedHandle, StringComparison.OrdinalIgnoreCase));
+                    if (binding != null)
+                        DwgNodeSelected?.Invoke(BaseNodeIdFromOutputId(binding.OutputId));
+                }
+                catch { /* Best-effort reverse lookup. */ }
+            }
         }
         catch (CadBridgeException ex) when (ex.Code is CadBridgeErrorCodes.DocumentMismatch or CadBridgeErrorCodes.NoDocument)
         {

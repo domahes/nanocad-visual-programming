@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using Graph.Core;
 using static Graph.Editor.Wpf.Ui;
@@ -22,13 +23,74 @@ internal sealed class Projection : Surface
     private IReadOnlyList<Extrusion3> extrusions3 = Array.Empty<Extrusion3>();
     private string? selection;
     private ProjectionMode mode = ProjectionMode.Auto;
+    private double yawDeg = 45.0;
+    private double pitchDeg = 35.264;
+    private double zoomFactor = 1.0;
+    private Vector panOffset;
+    private bool isPerspective;
+    private bool isolateSelected;
+    private Point dragStart;
+    private double dragStartYaw, dragStartPitch;
+    private Vector dragStartPan;
+    private bool orbiting, panning;
 
-    public Projection() { ClipToBounds = true; }
+    public Projection()
+    {
+        ClipToBounds = true;
+        Cursor = Cursors.Hand;
+    }
 
     public ProjectionMode Mode
     {
         get => mode;
         set { mode = value; InvalidateVisual(); }
+    }
+
+    public double YawDeg
+    {
+        get => yawDeg;
+        set { yawDeg = value; InvalidateVisual(); }
+    }
+
+    public double PitchDeg
+    {
+        get => pitchDeg;
+        set { pitchDeg = Math.Clamp(value, -85.0, 85.0); InvalidateVisual(); }
+    }
+
+    public double ZoomFactor
+    {
+        get => zoomFactor;
+        set { zoomFactor = Math.Clamp(value, 0.2, 8.0); InvalidateVisual(); }
+    }
+
+    public bool IsPerspective
+    {
+        get => isPerspective;
+        set { isPerspective = value; InvalidateVisual(); }
+    }
+
+    public bool IsolateSelected
+    {
+        get => isolateSelected;
+        set { isolateSelected = value; InvalidateVisual(); }
+    }
+
+    public void Orbit(double deltaYawDeg, double deltaPitchDeg)
+    {
+        mode = ProjectionMode.Iso;
+        yawDeg += deltaYawDeg;
+        pitchDeg = Math.Clamp(pitchDeg + deltaPitchDeg, -85.0, 85.0);
+        InvalidateVisual();
+    }
+
+    public void ResetCamera()
+    {
+        yawDeg = 45.0;
+        pitchDeg = 35.264;
+        zoomFactor = 1.0;
+        panOffset = new Vector();
+        InvalidateVisual();
     }
 
     public bool Has3D => lines3.Count > 0 || polylines3.Count > 0 || boxes3.Count > 0 || extrusions3.Count > 0;
@@ -47,12 +109,95 @@ internal sealed class Projection : Surface
         InvalidateVisual();
     }
 
-    private Point2 Project3(Point3 p, ProjectionMode active) => active switch
+    protected override void OnMouseDown(MouseButtonEventArgs e)
     {
-        ProjectionMode.XZ => new Point2(p.X, p.Z),
-        ProjectionMode.Iso => new Point2((p.X - p.Y) * 0.8660254, (p.X + p.Y) * 0.5 + p.Z),
-        _ => new Point2(p.X, p.Y)
-    };
+        if (e.ChangedButton == MouseButton.Left && e.ClickCount == 2)
+        {
+            ResetCamera();
+            e.Handled = true;
+            return;
+        }
+        dragStart = e.GetPosition(this);
+        if (e.ChangedButton == MouseButton.Left)
+        {
+            orbiting = true;
+            dragStartYaw = yawDeg;
+            dragStartPitch = pitchDeg;
+            mode = ProjectionMode.Iso;
+            CaptureMouse();
+            e.Handled = true;
+        }
+        else if (e.ChangedButton is MouseButton.Right or MouseButton.Middle)
+        {
+            panning = true;
+            dragStartPan = panOffset;
+            CaptureMouse();
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        if (!IsMouseCaptured) return;
+        Vector delta = e.GetPosition(this) - dragStart;
+        if (orbiting)
+        {
+            yawDeg = dragStartYaw + delta.X * 0.6;
+            pitchDeg = Math.Clamp(dragStartPitch + delta.Y * 0.5, -85.0, 85.0);
+            InvalidateVisual();
+        }
+        else if (panning)
+        {
+            panOffset = dragStartPan + delta;
+            InvalidateVisual();
+        }
+    }
+
+    protected override void OnMouseUp(MouseButtonEventArgs e)
+    {
+        if (!IsMouseCaptured) return;
+        orbiting = panning = false;
+        ReleaseMouseCapture();
+        e.Handled = true;
+    }
+
+    protected override void OnMouseWheel(MouseWheelEventArgs e)
+    {
+        ZoomFactor = zoomFactor * Math.Pow(1.15, e.Delta / 120.0);
+        e.Handled = true;
+    }
+
+    private static bool MatchesSelection(string id, string? sel) =>
+        sel != null && (string.Equals(id, sel, StringComparison.Ordinal) ||
+            id.StartsWith(sel + "_", StringComparison.Ordinal));
+
+    private (double X, double Y, double Z) Rotate3(Point3 p, ProjectionMode active)
+    {
+        if (active == ProjectionMode.XZ) return (p.X, p.Z, p.Y);
+        if (active == ProjectionMode.XY) return (p.X, p.Y, p.Z);
+        double yr = yawDeg * Math.PI / 180.0;
+        double pr = pitchDeg * Math.PI / 180.0;
+        double cy = Math.Cos(yr), sy = Math.Sin(yr);
+        double cp = Math.Cos(pr), sp = Math.Sin(pr);
+        double rx = p.X * cy - p.Y * sy;
+        double ry = p.X * sy + p.Y * cy;
+        double yCam = ry * sp + p.Z * cp;
+        double zCam = ry * cp - p.Z * sp;
+        return (rx, yCam, zCam);
+    }
+
+    private Point2 Project3(Point3 p, ProjectionMode active, Point3 center, double perspDist)
+    {
+        var rel = new Point3(p.X - center.X, p.Y - center.Y, p.Z - center.Z);
+        var (rx, ry, rz) = Rotate3(rel, active);
+        if (isPerspective && active == ProjectionMode.Iso && perspDist > 1e-6)
+        {
+            double denom = Math.Max(perspDist * 0.2, perspDist - rz);
+            double factor = perspDist / denom;
+            return new Point2(rx * factor, ry * factor);
+        }
+        return new Point2(rx, ry);
+    }
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -63,26 +208,45 @@ internal sealed class Projection : Surface
         for (double i = .5; i < w; i += 16) dc.DrawLine(grid, new Point(i, 0), new Point(i, h));
         for (double i = .5; i < h; i += 16) dc.DrawLine(grid, new Point(0, i), new Point(w, i));
 
-        bool has2d = segments.Count > 0 || circles.Count > 0 || arcs.Count > 0 || polylines.Count > 0;
-        if (!has2d && !Has3D)
+        bool filter = isolateSelected && selection != null;
+        var visSegs = filter ? segments.Where(s => MatchesSelection(s.Id, selection)).ToArray() : segments;
+        var visCircles = filter ? circles.Where(c => MatchesSelection(c.Id, selection)).ToArray() : circles;
+        var visArcs = filter ? arcs.Where(a => MatchesSelection(a.Id, selection)).ToArray() : arcs;
+        var visPolys = filter ? polylines.Where(p => MatchesSelection(p.Id, selection)).ToArray() : polylines;
+        var visLines3 = filter ? lines3.Where(l => MatchesSelection(l.Id, selection)).ToArray() : lines3;
+        var visPolys3 = filter ? polylines3.Where(p => MatchesSelection(p.Id, selection)).ToArray() : polylines3;
+        var visBoxes3 = filter ? boxes3.Where(b => MatchesSelection(b.Id, selection)).ToArray() : boxes3;
+        var visExts3 = filter ? extrusions3.Where(e => MatchesSelection(e.Id, selection)).ToArray() : extrusions3;
+
+        if (filter && visSegs.Count == 0 && visCircles.Count == 0 && visArcs.Count == 0 && visPolys.Count == 0 &&
+            visLines3.Count == 0 && visPolys3.Count == 0 && visBoxes3.Count == 0 && visExts3.Count == 0)
+        {
+            filter = false;
+            visSegs = segments; visCircles = circles; visArcs = arcs; visPolys = polylines;
+            visLines3 = lines3; visPolys3 = polylines3; visBoxes3 = boxes3; visExts3 = extrusions3;
+        }
+
+        bool has2d = visSegs.Count > 0 || visCircles.Count > 0 || visArcs.Count > 0 || visPolys.Count > 0;
+        bool has3d = visLines3.Count > 0 || visPolys3.Count > 0 || visBoxes3.Count > 0 || visExts3.Count > 0;
+        if (!has2d && !has3d)
         {
             Caption(dc, "Нет геометрии", 0, h / 2, 13, Muted, w, align: TextAlignment.Center);
             return;
         }
 
-        var active = mode == ProjectionMode.Auto ? (Has3D ? ProjectionMode.Iso : ProjectionMode.XY) : mode;
+        var active = mode == ProjectionMode.Auto ? (has3d ? ProjectionMode.Iso : ProjectionMode.XY) : mode;
         var edges3 = new List<(string Id, Point3 A, Point3 B, Brush Stroke)>();
-        foreach (var l3 in lines3)
-            edges3.Add((l3.Id, l3.Start, l3.End, selection == l3.Id ? Gold : Green));
-        foreach (var p3 in polylines3)
+        foreach (var l3 in visLines3)
+            edges3.Add((l3.Id, l3.Start, l3.End, MatchesSelection(l3.Id, selection) ? Gold : Green));
+        foreach (var p3 in visPolys3)
         {
-            var st = selection == p3.Id ? Gold : Green;
+            var st = MatchesSelection(p3.Id, selection) ? Gold : Green;
             for (int i = 1; i < p3.Points.Count; i++) edges3.Add((p3.Id, p3.Points[i - 1], p3.Points[i], st));
             if (p3.Closed && p3.Points.Count > 2) edges3.Add((p3.Id, p3.Points[^1], p3.Points[0], st));
         }
-        foreach (var b in boxes3)
+        foreach (var b in visBoxes3)
         {
-            var st = selection == b.Id ? Gold : Blue;
+            var st = MatchesSelection(b.Id, selection) ? Gold : Blue;
             double x0 = b.Origin.X, y0 = b.Origin.Y, z0 = b.Origin.Z;
             double x1 = x0 + b.Width, y1 = y0 + b.Depth, z1 = z0 + b.Height;
             var c = new[]
@@ -93,9 +257,9 @@ internal sealed class Projection : Surface
             foreach (var (u, v) in new[] { (0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7) })
                 edges3.Add((b.Id, c[u], c[v], st));
         }
-        foreach (var e in extrusions3)
+        foreach (var e in visExts3)
         {
-            var st = selection == e.Id ? Gold : Purple;
+            var st = MatchesSelection(e.Id, selection) ? Gold : Purple;
             int n = e.Profile.Count;
             for (int i = 0; i < n; i++)
             {
@@ -107,6 +271,28 @@ internal sealed class Projection : Surface
             }
         }
 
+        // Compute 3D centroid for clean orbiting and perspective distance.
+        double mnx = double.PositiveInfinity, mxx = double.NegativeInfinity;
+        double mny = double.PositiveInfinity, mxy = double.NegativeInfinity;
+        double mnz = double.PositiveInfinity, mxz = double.NegativeInfinity;
+        void Inc3(double x, double y, double z)
+        {
+            if (x < mnx) mnx = x;
+            if (x > mxx) mxx = x;
+            if (y < mny) mny = y;
+            if (y > mxy) mxy = y;
+            if (z < mnz) mnz = z;
+            if (z > mxz) mxz = z;
+        }
+        foreach (var s in visSegs) { Inc3(s.Start.X, s.Start.Y, 0); Inc3(s.End.X, s.End.Y, 0); }
+        foreach (var c in visCircles) { Inc3(c.Center.X - c.Radius, c.Center.Y - c.Radius, 0); Inc3(c.Center.X + c.Radius, c.Center.Y + c.Radius, 0); }
+        foreach (var a in visArcs) foreach (var pt in GeometryOps.ArcExtents(a)) Inc3(pt.X, pt.Y, 0);
+        foreach (var p in visPolys) foreach (var pt in p.Points) Inc3(pt.X, pt.Y, 0);
+        foreach (var (_, a, b, _) in edges3) { Inc3(a.X, a.Y, a.Z); Inc3(b.X, b.Y, b.Z); }
+        var center3 = new Point3((mnx + mxx) / 2, (mny + mxy) / 2, (mnz + mxz) / 2);
+        double diag = Math.Sqrt(Math.Pow(mxx - mnx, 2) + Math.Pow(mxy - mny, 2) + Math.Pow(mxz - mnz, 2));
+        double perspDist = Math.Max(1.0, diag * 2.2);
+
         double x1b = double.PositiveInfinity, x2b = double.NegativeInfinity;
         double y1b = double.PositiveInfinity, y2b = double.NegativeInfinity;
         void Include(double x, double y)
@@ -117,32 +303,40 @@ internal sealed class Projection : Surface
             if (y > y2b) y2b = y;
         }
         var dotPts = new List<Point2>();
-        foreach (var s in segments)
+        foreach (var s in visSegs)
         {
-            var a = Project3(new Point3(s.Start.X, s.Start.Y, 0), active);
-            var b = Project3(new Point3(s.End.X, s.End.Y, 0), active);
+            var a = Project3(new Point3(s.Start.X, s.Start.Y, 0), active, center3, perspDist);
+            var b = Project3(new Point3(s.End.X, s.End.Y, 0), active, center3, perspDist);
             Include(a.X, a.Y); Include(b.X, b.Y);
-            if (!Has3D) { dotPts.Add(s.Start); dotPts.Add(s.End); }
+            if (!has3d) { dotPts.Add(a); dotPts.Add(b); }
         }
-        foreach (var c in circles)
+        foreach (var c in visCircles)
         {
-            Include(c.Center.X - c.Radius, c.Center.Y - c.Radius);
-            Include(c.Center.X + c.Radius, c.Center.Y + c.Radius);
+            var cMin = Project3(new Point3(c.Center.X - c.Radius, c.Center.Y - c.Radius, 0), active, center3, perspDist);
+            var cMax = Project3(new Point3(c.Center.X + c.Radius, c.Center.Y + c.Radius, 0), active, center3, perspDist);
+            Include(cMin.X, cMin.Y); Include(cMax.X, cMax.Y);
         }
-        foreach (var a in arcs) foreach (var pt in GeometryOps.ArcExtents(a)) Include(pt.X, pt.Y);
-        foreach (var p in polylines)
+        foreach (var a in visArcs)
+        {
+            foreach (var pt in GeometryOps.ArcExtents(a))
+            {
+                var pr = Project3(new Point3(pt.X, pt.Y, 0), active, center3, perspDist);
+                Include(pr.X, pr.Y);
+            }
+        }
+        foreach (var p in visPolys)
         {
             foreach (var pt in p.Points)
             {
-                var pr = Project3(new Point3(pt.X, pt.Y, 0), active);
+                var pr = Project3(new Point3(pt.X, pt.Y, 0), active, center3, perspDist);
                 Include(pr.X, pr.Y);
-                if (!Has3D) dotPts.Add(pt);
+                if (!has3d) dotPts.Add(pr);
             }
         }
         foreach (var (_, a, b, _) in edges3)
         {
-            var pa = Project3(a, active);
-            var pb = Project3(b, active);
+            var pa = Project3(a, active, center3, perspDist);
+            var pb = Project3(b, active, center3, perspDist);
             Include(pa.X, pa.Y); Include(pb.X, pb.Y);
         }
 
@@ -151,73 +345,91 @@ internal sealed class Projection : Surface
         double extent = Math.Max(1e-9, Math.Max(dx, dy));
         double scale = Math.Min(
             dx > 1e-9 ? (w - 64) / 2 / (dx / extent) : (w - 64) / 2,
-            dy > 1e-9 ? (h - 66) / 2 / (dy / extent) : (h - 66) / 2);
+            dy > 1e-9 ? (h - 66) / 2 / (dy / extent) : (h - 66) / 2) * zoomFactor;
         double pxScale = scale / extent;
-        Point Map(Point2 p) => new(w / 2 - 8 + (p.X - cx) / extent * scale,
-            h / 2 - 8 - (p.Y - cy) / extent * scale);
+        Point Map(Point2 p) => new(w / 2 - 8 + panOffset.X + (p.X - cx) / extent * scale,
+            h / 2 - 8 + panOffset.Y - (p.Y - cy) / extent * scale);
 
-        foreach (var segment in segments)
+        foreach (var segment in visSegs)
         {
-            var stroke = selection == segment.Id ? Gold : Green;
-            var a = Project3(new Point3(segment.Start.X, segment.Start.Y, 0), active);
-            var b = Project3(new Point3(segment.End.X, segment.End.Y, 0), active);
+            var stroke = MatchesSelection(segment.Id, selection) ? Gold : Green;
+            var a = Project3(new Point3(segment.Start.X, segment.Start.Y, 0), active, center3, perspDist);
+            var b = Project3(new Point3(segment.End.X, segment.End.Y, 0), active, center3, perspDist);
             dc.DrawLine(new Pen(stroke, 2.2), Map(a), Map(b));
         }
         if (active == ProjectionMode.XY)
         {
-            foreach (var c in circles)
+            foreach (var c in visCircles)
             {
-                var stroke = selection == c.Id ? Gold : Blue;
-                dc.DrawEllipse(null, new Pen(stroke, 1.9), Map(c.Center), c.Radius * pxScale, c.Radius * pxScale);
+                var stroke = MatchesSelection(c.Id, selection) ? Gold : Blue;
+                var cc = Project3(new Point3(c.Center.X, c.Center.Y, 0), active, center3, perspDist);
+                dc.DrawEllipse(null, new Pen(stroke, 1.9), Map(cc), c.Radius * pxScale, c.Radius * pxScale);
             }
-            foreach (var a in arcs)
+            foreach (var a in visArcs)
             {
-                var pen = new Pen(selection == a.Id ? Gold : Purple, 2.0);
+                var pen = new Pen(MatchesSelection(a.Id, selection) ? Gold : Purple, 2.0);
                 double sweep = a.EndAngleDeg - a.StartAngleDeg;
                 double r = a.Radius * pxScale;
                 if (Math.Abs(sweep) >= 360)
                 {
-                    dc.DrawEllipse(null, pen, Map(a.Center), r, r);
+                    var cc = Project3(new Point3(a.Center.X, a.Center.Y, 0), active, center3, perspDist);
+                    dc.DrawEllipse(null, pen, Map(cc), r, r);
                     continue;
                 }
                 var geom = new StreamGeometry();
                 using (var g = geom.Open())
                 {
-                    g.BeginFigure(Map(GeometryOps.ArcPoint(a, a.StartAngleDeg)), false, false);
-                    g.ArcTo(Map(GeometryOps.ArcPoint(a, a.EndAngleDeg)), new Size(r, r), 0,
+                    var pStart = Project3(new Point3(GeometryOps.ArcPoint(a, a.StartAngleDeg).X, GeometryOps.ArcPoint(a, a.StartAngleDeg).Y, 0), active, center3, perspDist);
+                    var pEnd = Project3(new Point3(GeometryOps.ArcPoint(a, a.EndAngleDeg).X, GeometryOps.ArcPoint(a, a.EndAngleDeg).Y, 0), active, center3, perspDist);
+                    g.BeginFigure(Map(pStart), false, false);
+                    g.ArcTo(Map(pEnd), new Size(r, r), 0,
                         Math.Abs(sweep) > 180, sweep > 0 ? SweepDirection.Counterclockwise : SweepDirection.Clockwise,
                         true, false);
                 }
                 dc.DrawGeometry(null, pen, geom);
             }
         }
-        foreach (var pl in polylines)
+        foreach (var pl in visPolys)
         {
-            var stroke = selection == pl.Id ? Gold : Green;
+            var stroke = MatchesSelection(pl.Id, selection) ? Gold : Green;
             var geom = new StreamGeometry();
             using (var g = geom.Open())
             {
-                g.BeginFigure(Map(Project3(new Point3(pl.Points[0].X, pl.Points[0].Y, 0), active)), false, pl.Closed);
+                g.BeginFigure(Map(Project3(new Point3(pl.Points[0].X, pl.Points[0].Y, 0), active, center3, perspDist)), false, pl.Closed);
                 for (int i = 1; i < pl.Points.Count; i++)
-                    g.LineTo(Map(Project3(new Point3(pl.Points[i].X, pl.Points[i].Y, 0), active)), true, false);
+                    g.LineTo(Map(Project3(new Point3(pl.Points[i].X, pl.Points[i].Y, 0), active, center3, perspDist)), true, false);
             }
             dc.DrawGeometry(null, new Pen(stroke, 2.0), geom);
         }
         foreach (var (_, a, b, stroke) in edges3)
-            dc.DrawLine(new Pen(stroke, 1.4), Map(Project3(a, active)), Map(Project3(b, active)));
+            dc.DrawLine(new Pen(stroke, 1.4), Map(Project3(a, active, center3, perspDist)), Map(Project3(b, active, center3, perspDist)));
 
-        if (!Has3D && dotPts.Count <= 40)
+        if (!has3d && dotPts.Count <= 40)
             foreach (var p in dotPts.Distinct()) dc.DrawEllipse(Board, new Pen(Green, 1.7), Map(p), 3.7, 3.7);
 
-        if (Has3D)
+        if (has3d || active == ProjectionMode.Iso)
         {
             string modeLabel = active switch
             {
                 ProjectionMode.XZ => "XZ",
-                ProjectionMode.Iso => "ISO",
+                ProjectionMode.Iso => isPerspective ? "3D PERSP" : "3D ORTHO",
                 _ => "XY"
             };
-            Caption(dc, modeLabel, 8, 13, 10.5, Muted, 40, bold: true, mono: true);
+            if (filter) modeLabel += " · ИЗОЛ";
+            Caption(dc, modeLabel, 8, 13, 10, Muted, 140, bold: true, mono: true);
+
+            // Compact XYZ axis gizmo in bottom-right corner.
+            var origin = new Point(w - 28, h - 26);
+            void DrawAxis(Point3 dir, Brush brush, string name)
+            {
+                var r = Rotate3(dir, active);
+                var tip = new Point(origin.X + r.X * 16, origin.Y - r.Y * 16);
+                dc.DrawLine(new Pen(brush, 1.5), origin, tip);
+                Caption(dc, name, tip.X - 4, tip.Y - 6, 8.5, brush, 14, bold: true, mono: true);
+            }
+            DrawAxis(new Point3(1, 0, 0), Red, "X");
+            DrawAxis(new Point3(0, 1, 0), Green, "Y");
+            DrawAxis(new Point3(0, 0, 1), Blue, "Z");
         }
         else
         {

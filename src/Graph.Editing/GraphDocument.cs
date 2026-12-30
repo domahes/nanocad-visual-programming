@@ -93,13 +93,14 @@ public sealed class GraphDocument
 
     internal static string Serialize(GraphPreview preview)
     {
-        var nodes = preview.Nodes.Select(n => n.Type switch
+        var nodes = preview.Nodes.Select(n =>
         {
-            "Number" => (object)new { id = n.Id, type = n.Type, value = n.Value },
-            "Boolean" => new { id = n.Id, type = n.Type, value = n.BoolValue },
-            "String" => new { id = n.Id, type = n.Type, value = n.StringValue },
-            "AiPromptNode" or "McpToolNode" => new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() },
-            _ => new { id = n.Id, type = n.Type, inputs = n.Inputs }
+            var desc = NodeCatalog.Describe(n.Type);
+            if (desc.HasNumericValue) return (object)new { id = n.Id, type = n.Type, value = n.Value };
+            if (desc.HasBooleanValue) return new { id = n.Id, type = n.Type, value = n.BoolValue };
+            if (desc.HasStringValue) return new { id = n.Id, type = n.Type, value = n.StringValue };
+            if (ManualNodeSettings.IsManual(n.Type)) return new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() };
+            return new { id = n.Id, type = n.Type, inputs = n.Inputs };
         });
         var json = JsonSerializer.Serialize(new { version = 1, nodes, outputs = preview.Outputs },
             new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });

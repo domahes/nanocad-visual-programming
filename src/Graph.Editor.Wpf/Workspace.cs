@@ -14,7 +14,8 @@ namespace Graph.Editor.Wpf;
 internal sealed class Workspace : IGraphSessionHost
 {
     public const double Width = 212, Height = 122, Column = 292, Row = 184;
-    private sealed record Frame(Dictionary<string, Point> Positions, int Serial);
+    private sealed record Frame(Dictionary<string, Point> Positions, int Serial,
+        List<CanvasGroup>? Groups = null, List<CanvasNote>? Notes = null);
     private sealed record Step(Frame Before, Frame After, bool EditsGraph);
 
     private readonly List<Step> past = new();
@@ -29,6 +30,8 @@ internal sealed class Workspace : IGraphSessionHost
     public event Action? ExternalProposalReceived;
     public event Action? ExternalStateChanged;
     public IReadOnlyDictionary<string, Point> Positions => frame.Positions;
+    public IReadOnlyList<CanvasGroup> Groups => (IReadOnlyList<CanvasGroup>?)frame.Groups ?? Array.Empty<CanvasGroup>();
+    public IReadOnlyList<CanvasNote> Notes => (IReadOnlyList<CanvasNote>?)frame.Notes ?? Array.Empty<CanvasNote>();
     public bool CanUndo => past.Count != 0;
     public bool CanRedo => future.Count != 0;
     public bool Dirty => frame.Serial != saved;
@@ -38,11 +41,14 @@ internal sealed class Workspace : IGraphSessionHost
     public string? Project => Source != null && IsProject(Source) ? Source : null;
     public string Title => (Source == null ? "Новый граф" : Path.GetFileName(Source)) + (Dirty ? " *" : "");
 
-    public Workspace(GraphDocument graph, string? source = null, Dictionary<string, Point>? positions = null)
+    public Workspace(GraphDocument graph, string? source = null, Dictionary<string, Point>? positions = null,
+        IEnumerable<CanvasGroup>? groups = null, IEnumerable<CanvasNote>? notes = null)
     {
         Graph = graph;
         Source = source;
-        frame = new Frame(positions ?? Arrange(graph), 0);
+        frame = new Frame(positions ?? Arrange(graph), 0,
+            groups != null ? groups.ToList() : new List<CanvasGroup>(),
+            notes != null ? notes.ToList() : new List<CanvasNote>());
     }
 
     public GraphChangeSet Changes(params GraphCommand[] commands) => new(Graph.Id, Graph.Revision, commands);
@@ -71,6 +77,68 @@ internal sealed class Workspace : IGraphSessionHost
     {
         var next = Arrange(Graph);
         if (next.Any(kv => kv.Value != Positions[kv.Key])) Record(next, false);
+    }
+
+    public CanvasGroup AddGroup(string title, string colorHex, IEnumerable<string> nodeIds)
+    {
+        var ids = nodeIds.Where(Positions.ContainsKey).Distinct(StringComparer.Ordinal).ToArray();
+        if (ids.Length == 0) throw new InvalidOperationException("Выберите хотя бы один узел для группы.");
+        var group = new CanvasGroup("grp-" + Guid.NewGuid().ToString("N")[..8],
+            string.IsNullOrWhiteSpace(title) ? "Группа" : title.Trim(),
+            string.IsNullOrWhiteSpace(colorHex) ? "65B8FF" : colorHex.TrimStart('#'),
+            ids);
+        var nextGroups = (frame.Groups ?? new List<CanvasGroup>()).ToList();
+        nextGroups.Add(group);
+        Record(new Dictionary<string, Point>(frame.Positions), false, nextGroups, frame.Notes);
+        return group;
+    }
+
+    public bool RemoveGroup(string id)
+    {
+        var existing = frame.Groups;
+        if (existing == null || !existing.Any(g => g.Id == id)) return false;
+        var nextGroups = existing.Where(g => g.Id != id).ToList();
+        Record(new Dictionary<string, Point>(frame.Positions), false, nextGroups, frame.Notes);
+        return true;
+    }
+
+    public CanvasNote AddNote(string text, Point position, double width = 220)
+    {
+        var note = new CanvasNote("note-" + Guid.NewGuid().ToString("N")[..8],
+            string.IsNullOrWhiteSpace(text) ? "Заметка" : text.Trim(),
+            position.X, position.Y, Math.Clamp(width, 120, 600));
+        var nextNotes = (frame.Notes ?? new List<CanvasNote>()).ToList();
+        nextNotes.Add(note);
+        Record(new Dictionary<string, Point>(frame.Positions), false, frame.Groups, nextNotes);
+        return note;
+    }
+
+    public bool RemoveNote(string id)
+    {
+        var existing = frame.Notes;
+        if (existing == null || !existing.Any(n => n.Id == id)) return false;
+        var nextNotes = existing.Where(n => n.Id != id).ToList();
+        Record(new Dictionary<string, Point>(frame.Positions), false, frame.Groups, nextNotes);
+        return true;
+    }
+
+    public void AlignNodes(IEnumerable<string> nodeIds, bool horizontal)
+    {
+        var ids = nodeIds.Where(Positions.ContainsKey).Distinct(StringComparer.Ordinal).ToArray();
+        if (ids.Length < 2) return;
+        var next = new Dictionary<string, Point>(frame.Positions);
+        if (horizontal)
+        {
+            double anchorY = ids.Min(id => next[id].Y);
+            foreach (string id in ids) next[id] = new Point(next[id].X, anchorY);
+        }
+        else
+        {
+            double anchorX = ids.Min(id => next[id].X);
+            foreach (string id in ids) next[id] = new Point(anchorX, next[id].Y);
+        }
+        if (ids.Any(id => next[id] != frame.Positions[id]))
+            Record(next, false);
     }
 
     public PendingWorkspaceProposal Propose(GraphChangeSet changes, string description)
@@ -159,13 +227,14 @@ internal sealed class Workspace : IGraphSessionHost
         string? graphJson = null;
         if (proposal.Preview.Error == null)
         {
-            var nodes = proposal.Preview.Nodes.Select(n => n.Type switch
+            var nodes = proposal.Preview.Nodes.Select(n =>
             {
-                "Number" => (object)new { id = n.Id, type = n.Type, value = n.Value },
-                "Boolean" => new { id = n.Id, type = n.Type, value = n.BoolValue },
-                "String" => new { id = n.Id, type = n.Type, value = n.StringValue },
-                "AiPromptNode" or "McpToolNode" => new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() },
-                _ => new { id = n.Id, type = n.Type, inputs = n.Inputs }
+                var desc = NodeCatalog.Describe(n.Type);
+                if (desc.HasNumericValue) return (object)new { id = n.Id, type = n.Type, value = n.Value };
+                if (desc.HasBooleanValue) return new { id = n.Id, type = n.Type, value = n.BoolValue };
+                if (desc.HasStringValue) return new { id = n.Id, type = n.Type, value = n.StringValue };
+                if (ManualNodeSettings.IsManual(n.Type)) return new { id = n.Id, type = n.Type, manual = n.Manual ?? new ManualNodeSettings() };
+                return new { id = n.Id, type = n.Type, inputs = n.Inputs };
             }).ToArray();
             graphJson = JsonSerializer.Serialize(
                 new { version = 1, nodes, outputs = proposal.Preview.Outputs },
@@ -222,9 +291,12 @@ internal sealed class Workspace : IGraphSessionHost
 
     public void RejectProposal() => PendingProposal = null;
 
-    private void Record(Dictionary<string, Point> positions, bool editsGraph)
+    private void Record(Dictionary<string, Point> positions, bool editsGraph,
+        List<CanvasGroup>? groups = null, List<CanvasNote>? notes = null)
     {
-        var next = new Frame(positions, ++serial);
+        var nextGroups = (groups ?? frame.Groups)?.ToList();
+        var nextNotes = (notes ?? frame.Notes)?.ToList();
+        var next = new Frame(positions, ++serial, nextGroups, nextNotes);
         past.Add(new Step(frame, next, editsGraph));
         if (past.Count > GraphDocument.HistoryLimit) past.RemoveAt(0);
         future.Clear();
@@ -326,13 +398,13 @@ internal sealed class Workspace : IGraphSessionHost
 
         var data = NvpProject.Parse(json);
         var positions = data.Positions.ToDictionary(pair => pair.Key, pair => new Point(pair.Value.X, pair.Value.Y));
-        return new Workspace(data.Graph, path, positions);
+        return new Workspace(data.Graph, path, positions, data.Groups, data.Notes);
     }
 
     public void Save(string path)
     {
         if (!IsProject(path)) throw new InvalidDataException("Используйте расширение .nvp.");
-        Write(path, NvpProject.Serialize(Graph, id => (Positions[id].X, Positions[id].Y)));
+        Write(path, NvpProject.Serialize(Graph, id => (Positions[id].X, Positions[id].Y), Groups, Notes));
         Source = Path.GetFullPath(path);
         saved = frame.Serial;
     }

@@ -55,6 +55,7 @@ internal static class Program
             ("Переполнение координат сетки", GridOverflow),
             ("Повторное использование общих ветвей с кэшем и без", SharedInputs),
             ("CAD-узлы v1.2 и выборочная инвалидация кэша при смене ревизии снимка", CadNodesAndCache),
+            ("CodeBlock, Formula и узлы-контролы v1.4", CodeBlockAndControls),
         };
 
         int failed = 0;
@@ -105,7 +106,7 @@ internal static class Program
 
     private static void CatalogMetadata()
     {
-        Check(NodeCatalog.All.Count == 63);
+        Check(NodeCatalog.All.Count == 70);
         var point = NodeCatalog.Describe("Point");
         Check(point.Category == "Геометрия" && point.DisplayName == "Точка");
         Check(NodeCatalog.InputType("Point", "x") == "Number");
@@ -119,7 +120,7 @@ internal static class Program
         var root = doc.RootElement;
         Check(root.GetProperty("schemaVersion").GetInt32() == 1);
         var nodes = root.GetProperty("nodes");
-        Check(nodes.GetArrayLength() == 63);
+        Check(nodes.GetArrayLength() == 70);
         var line = nodes.EnumerateArray().Single(n => n.GetProperty("type").GetString() == "Line");
         var inputs = line.GetProperty("inputs").EnumerateArray().ToList();
         Check(inputs.Count == 2 &&
@@ -308,6 +309,44 @@ internal static class Program
         Check(r2.Nodes.Single(n => n.Id == "dy").FromCache);
         Check(!r2.Nodes.Single(n => n.Id == "allEnts").FromCache);
         Check(!r2.Nodes.Single(n => n.Id == "moved").FromCache);
+    }
+
+    private static void CodeBlockAndControls()
+    {
+        var range = (IReadOnlyList<double>)CodeBlockEngine.Evaluate("0..100..25", "cb1");
+        Check(range.SequenceEqual(new double[] { 0, 25, 50, 75, 100 }));
+        Check(Math.Abs((double)CodeBlockEngine.Evaluate("sqrt(3^2 + 4^2)", "cb2") - 5.0) < 1e-9);
+        Check(Math.Abs((double)CodeBlockEngine.Evaluate("pi * 2", "cb3") - Math.PI * 2) < 1e-9);
+        Check((string)CodeBlockEngine.Evaluate("\"K\" + 1", "cb4") == "K1");
+        Check((double)CodeBlockEngine.Evaluate("x > 5 ? x * 2 : y", "cb5", x: 10, y: 1) == 20);
+        Check((double)CodeBlockEngine.Evaluate("len([1, 2, 3, 4])", "cb6") == 4);
+        Expect<GraphException>(() => CodeBlockEngine.Evaluate("1 / 0", "cbDiv"), "Деление на ноль");
+        Expect<GraphException>(() => CodeBlockEngine.Evaluate("0..10000..1", "cbLim"), "предел");
+        Expect<GraphException>(() => CodeBlockEngine.Evaluate("unknownVar + 1", "cbUnk"), "идентификатор");
+
+        string json = @"{
+          ""version"": 1,
+          ""nodes"": [
+            { ""id"": ""s1"", ""type"": ""NumberSlider"", ""value"": 12.5 },
+            { ""id"": ""s2"", ""type"": ""IntegerSlider"", ""value"": 3.6 },
+            { ""id"": ""tg"", ""type"": ""Toggle"", ""value"": true },
+            { ""id"": ""lp"", ""type"": ""LayerPicker"", ""value"": ""BIM_Columns"" },
+            { ""id"": ""dd"", ""type"": ""Dropdown"", ""value"": ""Concrete B25"" },
+            { ""id"": ""cb"", ""type"": ""CodeBlock"", ""value"": ""sqrt(3^2 + 4^2)"" },
+            { ""id"": ""fx"", ""type"": ""String"", ""value"": ""x * 2 + y"" },
+            { ""id"": ""fm"", ""type"": ""Formula"", ""inputs"": { ""expr"": ""fx"", ""x"": ""s2"", ""y"": ""cb"" } },
+            { ""id"": ""p0"", ""type"": ""Point"", ""inputs"": { ""x"": ""s1"", ""y"": ""fm"" } },
+            { ""id"": ""p1"", ""type"": ""Point"", ""inputs"": { ""x"": ""fm"", ""y"": ""s1"" } },
+            { ""id"": ""ln"", ""type"": ""Line"", ""inputs"": { ""start"": ""p0"", ""end"": ""p1"" } }
+          ],
+          ""outputs"": [""ln""]
+        }";
+        var res = GraphEngine.Evaluate(json);
+        Check((double)res.Nodes.Single(n => n.Id == "s2").Value! == 4.0);
+        Check((bool)res.Nodes.Single(n => n.Id == "tg").Value!);
+        Check((string)res.Nodes.Single(n => n.Id == "lp").Value! == "BIM_Columns");
+        Check((string)res.Nodes.Single(n => n.Id == "dd").Value! == "Concrete B25");
+        Check(Math.Abs((double)res.Nodes.Single(n => n.Id == "fm").Value! - 13.0) < 1e-9);
     }
 
     private static JsonObject Sample() => JsonNode.Parse(File.ReadAllText(Example))!.AsObject();

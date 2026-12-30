@@ -141,6 +141,111 @@ internal sealed partial class EditorView
         else _ = Dispatcher.BeginInvoke(new Action(Apply));
     }
 
+    private void OnDwgNodeSelected(string nodeId)
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+        void Apply()
+        {
+            if (Document.Nodes.Any(n => string.Equals(n.Id, nodeId, StringComparison.Ordinal)))
+                Select(nodeId, reveal: true);
+        }
+        if (Dispatcher.CheckAccess()) Apply();
+        else _ = Dispatcher.BeginInvoke(new Action(Apply));
+    }
+
+    internal void OpenQuickSearch()
+    {
+        quickSearchOverlay.Visibility = Visibility.Visible;
+        quickSearchBox.Text = "";
+        UpdateQuickSearchResults();
+        quickSearchBox.Focus();
+    }
+
+    internal void CloseQuickSearch()
+    {
+        quickSearchOverlay.Visibility = Visibility.Collapsed;
+        canvas.Focus();
+    }
+
+    private void UpdateQuickSearchResults()
+    {
+        if (quickSearchList == null || quickSearchBox == null) return;
+        var items = NodeCatalog.Search(quickSearchBox.Text).Take(16).ToList();
+        quickSearchList.Items.Clear();
+        foreach (var d in items)
+        {
+            var item = new ListBoxItem
+            {
+                Content = $"{d.DisplayName}  ({d.Type})  ·  {d.Category}",
+                Tag = d.Type,
+                Foreground = Text,
+                Padding = new Thickness(6, 4, 6, 4)
+            };
+            quickSearchList.Items.Add(item);
+        }
+        if (quickSearchList.Items.Count > 0) quickSearchList.SelectedIndex = 0;
+    }
+
+    private void QuickSearchKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) { CloseQuickSearch(); e.Handled = true; }
+        else if (e.Key == Key.Enter) { CommitQuickSearch(); e.Handled = true; }
+        else if (e.Key == Key.Down && quickSearchList.Items.Count > 0)
+        {
+            quickSearchList.SelectedIndex = Math.Min(quickSearchList.Items.Count - 1, quickSearchList.SelectedIndex + 1);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Up && quickSearchList.Items.Count > 0)
+        {
+            quickSearchList.SelectedIndex = Math.Max(0, quickSearchList.SelectedIndex - 1);
+            e.Handled = true;
+        }
+    }
+
+    private void CommitQuickSearch()
+    {
+        if (quickSearchList.SelectedItem is ListBoxItem { Tag: string type })
+        {
+            CloseQuickSearch();
+            Add(type);
+        }
+    }
+
+    private void AddGroupFromSelection()
+    {
+        var ids = canvas.SelectedNodes.Count > 0
+            ? canvas.SelectedNodes.ToArray()
+            : selected != null ? new[] { selected } : Array.Empty<string>();
+        if (ids.Length == 0)
+        {
+            Message("Выберите один или несколько узлов (Ctrl+клик) для создания группы.", true);
+            return;
+        }
+        workspace.AddGroup($"Группа {workspace.Groups.Count + 1}", "65B8FF", ids);
+        Refresh();
+        Message($"Создана группа ({ids.Length} узлов)", false);
+    }
+
+    private void AddNoteOnCanvas()
+    {
+        var pos = canvas.FreePosition("String");
+        workspace.AddNote($"Заметка {workspace.Notes.Count + 1}", pos);
+        Refresh();
+        Message("Добавлена заметка на канву", false);
+    }
+
+    private void AlignSelection()
+    {
+        if (canvas.SelectedNodes.Count < 2)
+        {
+            Message("Выберите 2+ узлов (Ctrl+клик) для выравнивания.", true);
+            return;
+        }
+        workspace.AlignNodes(canvas.SelectedNodes, horizontal: false);
+        Refresh();
+        Message($"Выровнено {canvas.SelectedNodes.Count} узлов по левому краю", false);
+    }
+
     private string CurrentGraphKey() =>
         string.IsNullOrWhiteSpace(workspace.Source)
             ? "graph"
@@ -531,13 +636,13 @@ internal sealed partial class EditorView
         description.Margin = new Thickness(30, 0, 0, 10);
         properties.Children.Add(description);
         NameField(node.Id);
-        if (desc.HasNumericValue) NumberField(node.Value);
+        if (desc.HasNumericValue) NumberField(node.Value, isInteger: node.Type == "IntegerSlider");
         else if (desc.HasBooleanValue)
         {
             Subheading("Значение");
             var toggle = new CheckBox
             {
-                Content = node.BoolValue ? "Истина (true)" : "Ложь (false)",
+                Content = node.BoolValue ? "Вкл (true)" : "Выкл (false)",
                 IsChecked = node.BoolValue,
                 Foreground = Text,
                 Margin = new Thickness(0, 2, 0, 10),
@@ -545,6 +650,67 @@ internal sealed partial class EditorView
             };
             toggle.Click += (_, _) => Apply(new SetBoolean(node.Id, !node.BoolValue));
             properties.Children.Add(toggle);
+        }
+        else if (node.Type is "LayerPicker" or "Dropdown")
+        {
+            Subheading(node.Type == "LayerPicker" ? "Слой DWG" : "Значение из списка");
+            var combo = new ComboBox
+            {
+                IsEditable = true,
+                Text = node.StringValue,
+                Margin = new Thickness(0, 2, 0, 10),
+                FontSize = 13
+            };
+            var choices = node.Type == "LayerPicker"
+                ? (cadLive.CachedLayers.Count > 0 ? cadLive.CachedLayers : new[] { "0", "BIM_Columns", "BIM_Slabs", "BIM_Braces", "Wall" })
+                : new[] { "Concrete B25", "Concrete B30", "Steel S245", "Steel S345", "Column", "Slab", "Brace", "Wall" };
+            foreach (string ch in choices) combo.Items.Add(ch);
+            combo.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter) { Apply(new SetString(node.Id, combo.Text)); e.Handled = true; }
+            };
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (combo.SelectedItem is string s && s != node.StringValue)
+                    Apply(new SetString(node.Id, s));
+            };
+            combo.LostKeyboardFocus += (_, _) =>
+            {
+                if (Current?.Id == node.Id && combo.Text != node.StringValue)
+                    Apply(new SetString(node.Id, combo.Text));
+            };
+            properties.Children.Add(combo);
+        }
+        else if (node.Type == "CodeBlock")
+        {
+            Subheading("Выражение (Code Block)");
+            var hint = Label("0..100..10, sqrt(3^2+4^2), pi * 12^2", 10.5, Muted);
+            hint.Margin = new Thickness(0, -4, 0, 4);
+            properties.Children.Add(hint);
+            var textBox = Input();
+            textBox.FontFamily = Mono;
+            textBox.AcceptsReturn = true;
+            textBox.TextWrapping = TextWrapping.Wrap;
+            textBox.MinHeight = 56;
+            textBox.Text = node.StringValue;
+            textBox.KeyDown += (_, e) =>
+            {
+                if (e.Key == Key.Enter && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+                {
+                    Apply(new SetString(node.Id, textBox.Text));
+                    e.Handled = true;
+                }
+            };
+            textBox.LostKeyboardFocus += (_, _) =>
+            {
+                if (Current?.Id == node.Id && textBox.Text != node.StringValue)
+                    Apply(new SetString(node.Id, textBox.Text));
+            };
+            var box = Box(textBox, Board, 6, 3);
+            box.BorderBrush = Purple;
+            box.BorderThickness = new Thickness(1);
+            box.Margin = new Thickness(0, 0, 0, 10);
+            properties.Children.Add(box);
         }
         else if (desc.HasStringValue)
         {
@@ -710,7 +876,7 @@ internal sealed partial class EditorView
         }
     }
 
-    private void NumberField(double value)
+    private void NumberField(double value, bool isInteger = false)
     {
         Subheading("Значение");
         var panel = new DockPanel();
@@ -759,7 +925,8 @@ internal sealed partial class EditorView
             Value = value,
             SmallChange = 1,
             LargeChange = 10,
-            IsSnapToTickEnabled = false,
+            TickFrequency = 1,
+            IsSnapToTickEnabled = isInteger,
             IsMoveToPointEnabled = true,
             Margin = new Thickness(0, 2, 0, 2),
             ToolTip = "Ползунок числа: мгновенный предпросмотр, один шаг Undo при отпускании"
@@ -924,6 +1091,7 @@ internal sealed partial class EditorView
                 case Key.O: Open(); break;
                 case Key.S: Save(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)); break;
                 case Key.E: Export(); break;
+                case Key.Space: OpenQuickSearch(); break;
                 case Key.D0: canvas.Fit(); break;
                 default: return;
             }

@@ -311,7 +311,29 @@ public static class NodeCatalog
             PortsOf(
                 P("entities", "Any", "Объект или список объектов CAD"),
                 P("category", "String", "Категория BIM (или пусто)"),
-                P("mark", "String", "Марка BIM (или пусто)")))
+                P("mark", "String", "Марка BIM (или пусто)"))),
+
+        // Контролы (5)
+        new("NumberSlider", "Ползунок", "Контролы", "Вещественное число с интерактивным ползунком на канве.", "Number",
+            PortsOf(), HasNumericValue: true, Constraints: Rules("Конечное число")),
+        new("IntegerSlider", "Целый ползунок", "Контролы", "Целое число с интерактивным ползунком (шаг 1).", "Number",
+            PortsOf(), HasNumericValue: true, Constraints: Rules("Округляется до целого")),
+        new("Toggle", "Переключатель", "Контролы", "Логический переключатель (Вкл / Выкл).", "Boolean",
+            PortsOf(), HasBooleanValue: true),
+        new("LayerPicker", "Выбор слоя", "Контролы", "Выбор имени слоя из активного чертежа nanoCAD или ручной ввод.", "String",
+            PortsOf(), HasStringValue: true),
+        new("Dropdown", "Выпадающий список", "Контролы", "Выбор значения из инженерного пресета или ручной ввод.", "String",
+            PortsOf(), HasStringValue: true),
+
+        // Выражения (2)
+        new("CodeBlock", "Блок кода", "Выражения", "Выражение, формула, список или диапазон Dynamo-стиля (0..100..10, sqrt(3^2+4^2)).", "Any",
+            PortsOf(), HasStringValue: true, Constraints: Rules("Без I/O, сети и рефлексии")),
+        new("Formula", "Формула (x, y)", "Выражения", "Вычисляет выражение с входными переменными x и y.", "Any",
+            PortsOf(
+                P("expr", "String", "Выражение (например x * 2 + y)"),
+                P("x", "Number", "Переменная x"),
+                P("y", "Number", "Переменная y")),
+            Constraints: Rules("Без I/O, сети и рефлексии"))
     };
 
     // Publish a complete batch at once. Existing readers can safely finish enumerating

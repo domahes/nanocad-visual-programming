@@ -4,9 +4,13 @@ using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Graph.Core;
 
 namespace Graph.Editing;
+
+public sealed record CanvasGroup(string Id, string Title, string ColorHex, IReadOnlyList<string> NodeIds);
+public sealed record CanvasNote(string Id, string Text, double X, double Y, double Width = 220);
 
 /// <summary>Version 1 editor project, including incomplete graphs and canvas coordinates.</summary>
 public sealed class NvpProject
@@ -17,18 +21,25 @@ public sealed class NvpProject
         IReadOnlyDictionary<string, string> Inputs, double X, double Y,
         bool BoolValue = false, string StringValue = "", ManualNodeSettings? Manual = null);
 
-    private sealed record ProjectData(int Version, PlacedNode[] Nodes, string[] Outputs);
+    private sealed record ProjectData(int Version, PlacedNode[] Nodes, string[] Outputs,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasGroup[]? Groups = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CanvasNote[]? Notes = null);
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
-    private NvpProject(GraphDocument graph, Dictionary<string, (double X, double Y)> positions)
+    private NvpProject(GraphDocument graph, Dictionary<string, (double X, double Y)> positions,
+        IReadOnlyList<CanvasGroup>? groups = null, IReadOnlyList<CanvasNote>? notes = null)
     {
         Graph = graph;
         Positions = new ReadOnlyDictionary<string, (double X, double Y)>(positions);
+        Groups = groups ?? Array.Empty<CanvasGroup>();
+        Notes = notes ?? Array.Empty<CanvasNote>();
     }
 
     public GraphDocument Graph { get; }
     public IReadOnlyDictionary<string, (double X, double Y)> Positions { get; }
+    public IReadOnlyList<CanvasGroup> Groups { get; }
+    public IReadOnlyList<CanvasNote> Notes { get; }
 
     public static NvpProject Parse(string json) => Parse(json, strict: false);
 
@@ -37,7 +48,7 @@ public sealed class NvpProject
         if (strict)
         {
             using var parsed = JsonDocument.Parse(json);
-            ValidateFields(parsed.RootElement, "NVP", new[] { "Version", "Nodes", "Outputs" });
+            ValidateFields(parsed.RootElement, "NVP", new[] { "Version", "Nodes", "Outputs" }, "Groups", "Notes");
             if (parsed.RootElement.GetProperty("Nodes").ValueKind == JsonValueKind.Array)
             {
                 int index = 0;
@@ -76,17 +87,24 @@ public sealed class NvpProject
         if (data.Outputs.Distinct(StringComparer.Ordinal).Count() != data.Outputs.Length)
             throw new GraphException("В проекте повторяются выходы.", "invalid_project");
         foreach (string id in data.Outputs) commands.Add(new SetOutput(id, true));
-        return new NvpProject(GraphDocument.FromDraft(commands), positions);
+        var groups = data.Groups?.Where(g => g != null && !string.IsNullOrWhiteSpace(g.Id) && g.NodeIds != null).ToArray()
+            ?? Array.Empty<CanvasGroup>();
+        var notes = data.Notes?.Where(n => n != null && !string.IsNullOrWhiteSpace(n.Id) && double.IsFinite(n.X) && double.IsFinite(n.Y)).ToArray()
+            ?? Array.Empty<CanvasNote>();
+        return new NvpProject(GraphDocument.FromDraft(commands), positions, groups, notes);
     }
 
-    public static string Serialize(GraphDocument graph, Func<string, (double X, double Y)> position)
+    public static string Serialize(GraphDocument graph, Func<string, (double X, double Y)> position,
+        IReadOnlyList<CanvasGroup>? groups = null, IReadOnlyList<CanvasNote>? notes = null)
     {
         var nodes = graph.Nodes.Select(n =>
         {
             var (x, y) = position(n.Id);
             return new PlacedNode(n.Id, n.Type, n.Value, n.Inputs, x, y, n.BoolValue, n.StringValue, n.Manual);
         }).ToArray();
-        string json = JsonSerializer.Serialize(new ProjectData(1, nodes, graph.Outputs.ToArray()), Options);
+        var groupArr = groups is { Count: > 0 } ? groups.ToArray() : null;
+        var noteArr = notes is { Count: > 0 } ? notes.ToArray() : null;
+        string json = JsonSerializer.Serialize(new ProjectData(1, nodes, graph.Outputs.ToArray(), groupArr, noteArr), Options);
         if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
             throw new GraphException("Проект NVP больше 4 МиБ.", "file_too_large");
         return json;

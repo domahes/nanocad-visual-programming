@@ -41,7 +41,8 @@ internal static class Program
             ("Boolean/String узлы, ProposeChanges и GraphAssistant", AssistantAndProposals),
             ("Сравнение габаритов дуги и SVG полного оборота", ArcPreview),
             ("Неподдерживаемый запрос и ошибочная замена графа", InvalidProposal),
-            ("Предложения: diff геометрии, отклонение, принятие (1 Undo) и устаревшая ревизия", ProposalLifecycle)
+            ("Предложения: diff геометрии, отклонение, принятие (1 Undo) и устаревшая ревизия", ProposalLifecycle),
+            ("Проект NVP: группы и заметки (round-trip и совместимость)", ProjectGroupsAndNotes)
         };
         int failed = 0;
         foreach (var (name, run) in tests)
@@ -55,7 +56,7 @@ internal static class Program
 
     private static void Catalog()
     {
-        Check(NodeCatalog.Types.Count == 63 && NodeCatalog.Ports("Number").Count == 0);
+        Check(NodeCatalog.Types.Count == 70 && NodeCatalog.Ports("Number").Count == 0);
         Check(NodeCatalog.Ports("Point").SequenceEqual(new[] { "x", "y" }));
         Check(NodeCatalog.OutputType("Add") == NodeCatalog.InputType("Point", "x"));
         Check(NodeCatalog.OutputType("Point") == NodeCatalog.InputType("Line", "end"));
@@ -494,6 +495,22 @@ internal static class Program
         var cmp = app.CompareGraphs(beforePath: "examples/truss.json", afterPath: "examples/parametric-truss.json");
         Check(cmp.Geometry.Before.Lines == 3 && cmp.Geometry.After.Lines == 13);
         Check(cmp.Diff.AddedNodes.Count > 0);
+    }
+
+    private static void ProjectGroupsAndNotes()
+    {
+        var doc = Truss();
+        string plain = NvpProject.Serialize(doc, _ => (10, 20));
+        Check(!plain.Contains("\"Groups\"") && !plain.Contains("\"Notes\""));
+        var plainParsed = NvpProject.Parse(plain);
+        Check(plainParsed.Groups.Count == 0 && plainParsed.Notes.Count == 0);
+
+        var groups = new[] { new CanvasGroup("g1", "Пояс", "#FF3B82F6", new[] { "half", "rise" }) };
+        var notes = new[] { new CanvasNote("n1", "Пролёт задаётся параметром half", 120, 80, 240) };
+        string json = NvpProject.Serialize(doc, id => (id.Length * 10, 20), groups, notes);
+        var parsed = NvpProject.Parse(json);
+        Check(parsed.Groups.Count == 1 && parsed.Groups[0].Title == "Пояс" && parsed.Groups[0].NodeIds.SequenceEqual(new[] { "half", "rise" }));
+        Check(parsed.Notes.Count == 1 && parsed.Notes[0].Text == "Пролёт задаётся параметром half" && parsed.Notes[0].X == 120 && parsed.Notes[0].Width == 240);
     }
 
     private static void Reject(string code, Action action)

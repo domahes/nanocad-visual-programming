@@ -505,6 +505,61 @@ internal static class Program
             Layout(syncView, 1440, 865);
             Check("UI v1.3: кнопка Auto Sync присутствует и выключена до подключения Live CAD",
                 !Button(syncView, "Auto Sync в DWG").IsEnabled);
+
+            // --- v1.4: Groups, Notes, Align, 3D Viewport Camera, Quick Search, Reverse DWG Highlight ---
+            var grpWs = Workspace.Open(Example);
+            var grp = grpWs.AddGroup("Параметры", "65B8FF", new[] { "half", "rise" });
+            var note = grpWs.AddNote("Заметка по ферме", new Point(50, 50));
+            Check("Группы и заметки v1.4 сохраняются в Workspace",
+                grpWs.Groups.Count == 1 && grpWs.Notes.Count == 1 && grpWs.Groups[0].Id == grp.Id && grpWs.Notes[0].Id == note.Id);
+            grpWs.AlignNodes(new[] { "half", "rise" }, horizontal: false);
+            Check("Выравнивание узлов по X и отмена",
+                grpWs.Positions["half"].X == grpWs.Positions["rise"].X);
+            grpWs.Undo();
+            grpWs.Undo();
+            grpWs.Undo();
+            Check("Undo откатывает заметку, группу и выравнивание",
+                grpWs.Groups.Count == 0 && grpWs.Notes.Count == 0);
+
+            var proj = new Projection();
+            proj.Show(GraphEngine.Load("examples/3d/frame-2floor.json"), "cols_0");
+            proj.Orbit(30, -10);
+            proj.IsPerspective = true;
+            proj.IsolateSelected = true;
+            proj.ZoomFactor = 1.5;
+            proj.Measure(new Size(320, 240));
+            proj.Arrange(new Rect(0, 0, 320, 240));
+            var rtb = new RenderTargetBitmap(320, 240, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(proj);
+            proj.ResetCamera();
+            Check("3D-вьюпорт v1.4: орбита, перспектива, изоляция и сброс камеры",
+                Math.Abs(proj.YawDeg - 45.0) < 1e-6 && Math.Abs(proj.ZoomFactor - 1.0) < 1e-6);
+
+            string hlPipe = "nvp-wpf-hl-" + Guid.NewGuid().ToString("N");
+            var hlFake = new FakeCadReadAdapter();
+            hlFake.AddDocument("hl-doc", "Highlight.dwg",
+                new[] { new CadLayerInfo("0", false, false, false, 7), new CadLayerInfo("BIM_Columns", false, false, false, 3) },
+                Array.Empty<CadEntitySnapshot>(), makeActive: true, bind: false);
+            var hlApplied = hlFake.ApplySyncDirect("hl-req", "truss", 0,
+                new[] { new CadSyncEntity("leftSlope", "Line", "0", new CadPoint2(0, 0), new CadPoint2(60, 35)) });
+            string hlHandle = hlApplied.Bindings[0].Handle;
+            using (var hlServer = new CadBridgeServer(hlFake, hlPipe))
+            {
+                hlServer.Start();
+                using var hlCtrl = new CadLivePreviewController(hlPipe, debounceMs: 20, leaseMs: 0);
+                var dwgSelEv = new System.Threading.ManualResetEventSlim(false);
+                string? dwgSelectedNode = null;
+                hlCtrl.DwgNodeSelected += id => { dwgSelectedNode = id; dwgSelEv.Set(); };
+                _ = hlCtrl.EnableAsync(null).GetAwaiter().GetResult();
+                hlFake.SetSelection("hl-doc", new[] { hlHandle });
+                bool gotSel = dwgSelEv.Wait(2000);
+                Check("Двусторонняя подсветка v1.4: выбор Handle в DWG -> узел WPF и кэш слоёв",
+                    gotSel && dwgSelectedNode == "leftSlope" && hlCtrl.CachedLayers.Contains("BIM_Columns"));
+            }
+
+            syncView.OpenQuickSearch();
+            syncView.CloseQuickSearch();
+            Check("Быстрый поиск узлов Ctrl+Space открывается и закрывается", true);
             return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

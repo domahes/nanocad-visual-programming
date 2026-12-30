@@ -26,9 +26,10 @@ internal static class Ui
     public static readonly FontFamily Mono = new("Consolas");
     public static Brush Accent(string type) => type switch
     {
-        "Number" or "NumberList" => Gold,
-        "Boolean" or "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" => Red,
-        "String" => Muted,
+        "Number" or "NumberList" or "NumberSlider" or "IntegerSlider" => Gold,
+        "Boolean" or "Toggle" or "Equal" or "Less" or "Greater" or "And" or "Or" or "Not" => Red,
+        "String" or "LayerPicker" or "Dropdown" => Muted,
+        "CodeBlock" or "Formula" => Purple,
         "AiPromptNode" or "McpToolNode" => Purple,
         "Point" or "PointList" or "GridPoints" or "PointsZip" or "Point3D" or "Points3DZip" or "Box3D" or "Extrude" => Blue,
         "BimElement" or "TotalVolume" or "BimTakeoff" => Gold,
